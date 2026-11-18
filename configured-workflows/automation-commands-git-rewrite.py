@@ -21,7 +21,7 @@ def git_rewrite(argv):
         commands = [
             f"echo This has not been tested yet, run it with --dry-run to see the commented commands",
             f"echo Merge base is: \"$(git merge-base HEAD {base_branch})\"",
-            f"git switch -c {new_branch} {old_branch} && git rebase --exec 'git commit --amend --no-edit --date=now' \"$(git merge-base HEAD {base_branch})\""
+            f"git switch -c {new_branch} {old_branch} && git rebase --exec 'git commit --amend --reset-author --no-edit --date=now' \"$(git merge-base HEAD {base_branch})\""
         ]
 
     execute_command_array(commands)
