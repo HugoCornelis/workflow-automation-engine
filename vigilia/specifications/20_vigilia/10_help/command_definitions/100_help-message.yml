@@ -63,7 +63,7 @@ command_tests:
           --show-command-tests         Show all the command definitions that would be run during test execution, including the input to those commands.
           --show-images                Show the docker images and containers that are referenced by the test harnesses.
           --show-modules               Show the selected test modules and their descriptions.
-          --tags                       Only test test modules that have been tagged with these tags (default: all tags).
+          --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
           --timeout-multiplier         Multiply all timeout values with this constant.
           --timings                    Add timing information about the tests to the report.
           --trace                      Enable tracing using the given unix shell command (eg. 'strace -f', 'retsnoop', 'RRLOG=/tmp/rr.log rr record' or syzbot/syzkaller, https://hackerbikepacker.com/syzbot).
