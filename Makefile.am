@@ -21,7 +21,11 @@ HTML_SOURCE_DIR = vigilia/html
 
 dist_bin_SCRIPTS = \
 	bin/vigilia \
-	bin/workflow
+	bin/workflow \
+	bin/cpu_trace_2_timeline \
+	bin/cpu_timeline_compare \
+	bin/ftrace_2_annotated \
+	bin/cpu_timeline_2_figure
 
 workflowautomationtestdir=$(prefix)/neurospaces/workflow-automation
 nobase_dist_workflowautomationtest_DATA=@TEST_SPECIFICATION_FILES@
@@ -46,7 +50,8 @@ EXTRA_DIST = \
 	bin/workflow-files/neurospaces-configuration \
 	cpan \
 	vigilia \
-	license.txt
+	license.txt \
+	cpu_trace_2_timeline.md
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 

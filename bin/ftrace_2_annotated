@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""ftrace_2_annotated -- prepend the ARINC 653 process header to a raw ftrace.
+
+First stage of the vigilia "CPU timeline" conversion chain for multi-process
+runs. A raw ftrace (sched_switch + arinc653_* events) carries pids and kernel
+priorities but not the logical process identity. cpu_trace_2_timeline needs a
+
+    # Processes (by ARINC priority, highest first): P0(pid<N>,prio<A>), ...
+
+header to map each pid to a stable logical id (P0 = highest ARINC priority) with
+no pid reaching the output. This tool reads the run log (which carries the
+authoritative mapping in its
+
+    Configured APEX process <i>: PID <N> CPU=<c> SCHED_RR priority=<A> ...
+
+lines), builds that header, and writes it followed by the raw trace verbatim.
+That is the only annotation cpu_trace_2_timeline requires; the human-readable
+'-> ...' per-event annotations are deliberately out of scope.
+
+It is an external "_2_" conversion stage, invoked by vigilia like the other
+chain programs; it holds no state. Self-check with --selftest.
+"""
+
+import argparse
+import os
+import re
+import sys
+
+PROG = "ftrace_2_annotated"
+
+# "Configured APEX process 0: PID 179438 CPU=3 SCHED_RR priority=120 ..."
+_RE_CONFIGURED = re.compile(
+    r"Configured APEX process \d+:\s*PID\s+(\d+)\b.*?priority=(\d+)")
+
+
+def processes_header(log_text):
+    """Build the '# Processes (by ARINC priority, highest first): ...' line from a
+    run log, or raise SystemExit if no APEX processes are found."""
+    procs = []  # (pid, priority)
+    for line in log_text.splitlines():
+        m = _RE_CONFIGURED.search(line)
+        if m:
+            procs.append((int(m.group(1)), int(m.group(2))))
+
+    if not procs:
+        raise SystemExit(
+            "%s: no 'Configured APEX process ...' lines in the log; this stage is"
+            " for multi-process ftrace runs." % PROG)
+
+    # highest ARINC priority first; stable for equal priorities (keep log order)
+    ordered = sorted(enumerate(procs), key=lambda e: (-e[1][1], e[0]))
+
+    parts = ["P%d(pid%d,prio%d)" % (n, pid, prio)
+             for n, (_i, (pid, prio)) in enumerate(ordered)]
+
+    return ("# Processes (by ARINC priority, highest first): "
+            + ", ".join(parts)
+            + "; pid0 = idle task (swapper).")
+
+
+def annotate(trace_text, log_text, trace_name=""):
+    header = processes_header(log_text)
+    title = "# ANNOTATED TRACE  --  %s" % trace_name if trace_name else "# ANNOTATED TRACE"
+    return title + "\n" + header + "\n" + trace_text
+
+
+def _default_log_for(trace_path):
+    """<base>.trace -> <base>.log ; otherwise append .log."""
+    if trace_path.endswith(".trace"):
+        return trace_path[:-len(".trace")] + ".log"
+    return trace_path + ".log"
+
+
+# --- built-in self-test (synthetic) -------------------------------------------
+_SELFTEST_LOG = (
+    "Configured APEX process 0: PID 100 CPU=3 SCHED_RR priority=120 runtime=5 ms\n"
+    "Configured APEX process 1: PID 101 CPU=3 SCHED_RR priority=119 runtime=5 ms\n")
+_SELFTEST_TRACE = "# tracer: nop\n      worker-100 [003] d..2. 1.0: sched_switch: x\n"
+_SELFTEST_EXPECTED_HEADER = (
+    "# Processes (by ARINC priority, highest first): "
+    "P0(pid100,prio120), P1(pid101,prio119); pid0 = idle task (swapper).")
+
+
+def selftest():
+    ok = True
+    got = processes_header(_SELFTEST_LOG)
+    if got == _SELFTEST_EXPECTED_HEADER:
+        print("selftest header: OK")
+    else:
+        ok = False
+        print("selftest header: FAIL\n  expected: %s\n  got:      %s"
+              % (_SELFTEST_EXPECTED_HEADER, got))
+    # priority ordering (give them out of order) must still sort highest-first
+    reordered = ("Configured APEX process 0: PID 9 CPU=3 SCHED_RR priority=50\n"
+                 "Configured APEX process 1: PID 8 CPU=3 SCHED_RR priority=90\n")
+    h = processes_header(reordered)
+    if h.startswith("# Processes (by ARINC priority, highest first): P0(pid8,prio90), P1(pid9,prio50)"):
+        print("selftest ordering: OK")
+    else:
+        ok = False
+        print("selftest ordering: FAIL\n  got: %s" % h)
+    out = annotate(_SELFTEST_TRACE, _SELFTEST_LOG, "t.trace")
+    if out.splitlines()[1] == _SELFTEST_EXPECTED_HEADER and out.endswith(_SELFTEST_TRACE):
+        print("selftest annotate: OK")
+    else:
+        ok = False
+        print("selftest annotate: FAIL")
+    return 0 if ok else 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Prepend the ARINC 653 process header to a raw ftrace.")
+    parser.add_argument("trace", nargs="?", default="-",
+                        help="raw ftrace file, or '-' for stdin")
+    parser.add_argument("--log",
+                        help="run log with 'Configured APEX process' lines "
+                             "(default: the trace's sibling <base>.log)")
+    parser.add_argument("-o", "--output", default="-",
+                        help="output file, or '-' for stdout (default)")
+    parser.add_argument("--selftest", action="store_true",
+                        help="run the built-in self-test and exit")
+    args = parser.parse_args(argv)
+
+    if args.selftest:
+        raise SystemExit(selftest())
+
+    if args.trace == "-":
+        trace_text = sys.stdin.read()
+        trace_name = ""
+        if not args.log:
+            raise SystemExit("%s: --log is required when reading the trace from stdin" % PROG)
+        log_path = args.log
+    else:
+        trace_text = open(args.trace).read()
+        trace_name = os.path.basename(args.trace)
+        log_path = args.log or _default_log_for(args.trace)
+
+    if not os.path.exists(log_path):
+        raise SystemExit("%s: log '%s' not found (use --log)" % (PROG, log_path))
+
+    result = annotate(trace_text, open(log_path).read(), trace_name)
+
+    if args.output == "-":
+        sys.stdout.write(result)
+    else:
+        with open(args.output, "w") as fh:
+            fh.write(result)
+
+
+if __name__ == "__main__":
+    main()
