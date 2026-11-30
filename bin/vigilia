@@ -3155,6 +3155,10 @@ sub cd_run
 
 	$command_test->ct_run_complete($execution_context, $executor);
 
+	#t it is not ok to call a main:: sub from within this package
+
+	#t should this be done with a registered call back?
+
 	main::ct_conversion_verify($command_test, $execution_context);
     }
 
@@ -15429,7 +15433,7 @@ sub yaml_dump_string
 package main;
 
 # ======================================================================
-# Phase 1b: conversion dispatch + chain runner.
+# Conversion dispatch + chain runner.
 #
 # A command_test may carry a 'conversion:' block:
 #
@@ -15438,15 +15442,17 @@ package main;
 #     input: <file>                 # raw artifact the command under test produced
 #     options: { format: ftrace, quantise_ms: 0.1 }
 #
-# vigilia dispatches the 'type' to a package (mirroring figure_class_2_package)
-# that runs an ordered chain of external "_2_" programs, writing each stage into
+# vigilia dispatches the 'type' to a package (mirroring
+# figure_class_2_package) that runs an ordered chain of external "_2_"
+# programs, writing each stage into
 # <output>/derived-and-generated/<mirror>/<stage>/ with a mandatory
-# descriptor.yml, and surfacing the benchmark stage under
-# <output>/benchmarks/<mirror>/<stage>/ (the assumed vigilia directory
-# hierarchy).  <mirror> mirrors the specification path so committed golden data
-# and regenerated data share the same paths.  The 'derive' subcommand runs the
-# chain either for an explicit input or for every selected command_test that
-# carries a conversion block.
+# descriptor.yml and surfacing the benchmark stage under
+# <output>/benchmarks/<mirror>/<stage>/.
+#
+# <mirror> mirrors the specification path so committed golden
+# benchmark data and regenerated data share the same paths.  The
+# 'derive' subcommand runs the chain either for an explicit input or
+# for every selected command_test that carries a conversion block.
 # ======================================================================
 
 my $option_derive_help;
@@ -15760,9 +15766,10 @@ sub chain
 
     my @stages;
 
-    # For ftrace input, annotate first: prepend the ARINC 653 process header the
-    # timeline converter needs (ftrace_2_annotated reads the raw trace and its
-    # sibling .log). Gap-log input needs no annotation.
+    # For ftrace input, annotate first: prepend the process header the
+    # timeline converter needs (ftrace_2_annotated reads the raw trace
+    # and its sibling .log).  Gap-log input needs no annotation.
+
     if ($format eq 'ftrace')
     {
 	push @stages,
@@ -15770,8 +15777,8 @@ sub chain
 	     name => 'annotated',
 	     program => 'ftrace_2_annotated',
 	     benchmark => 0,
-	     description => 'ARINC653-annotated ftrace',
-	     explanation => 'Raw ftrace with the "# Processes (by ARINC priority ...)" header prepended by ftrace_2_annotated (from the run log).',
+	     description => 'annotated ftrace',
+	     explanation => 'Raw ftrace with the "# Processes (by priority ...)" header prepended by ftrace_2_annotated (from the run log).',
 	     make_args => sub {
 		 my ($self, $input, $output_file) = @_;
 
@@ -15785,7 +15792,7 @@ sub chain
 	 name => 'cpu-timeline',
 	 program => 'cpu_trace_2_timeline',
 	 benchmark => 1,
-	 description => 'Canonical ARINC 653 CPU timeline',
+	 description => 'Canonical CPU timeline',
 	 explanation => 'Per-process run intervals (or a gap series) folded from the raw scheduler result by cpu_trace_2_timeline.',
 	 make_args => sub {
 	     my ($self, $input, $output_file) = @_;
@@ -15936,12 +15943,12 @@ sub _tldoc_write_html
     open(my $fh, '>', $path) or die "$0: cannot write $path\n";
 
     print $fh "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n";
-    print $fh "<title>ARINC 653 CPU timelines -- $side</title>\n";
+    print $fh "<title>CPU timelines -- $side</title>\n";
     print $fh "<style>body{font-family:sans-serif;margin:2rem;max-width:1000px}"
 	. "h1{font-size:1.4rem}section{margin:1.5rem 0;padding:1rem;border:1px solid #ddd;border-radius:6px}"
 	. "h2{font-size:1.1rem;margin:0 0 .3rem}.meta{color:#555;font-size:.9rem;margin:0 0 .6rem}"
 	. ".missing{color:#a00}</style>\n</head><body>\n";
-    print $fh "<h1>ARINC 653 CPU timelines &mdash; " . _tldoc_html_escape($side) . "</h1>\n";
+    print $fh "<h1>CPU timelines &mdash; " . _tldoc_html_escape($side) . "</h1>\n";
 
     foreach my $case (@$cases)
     {
