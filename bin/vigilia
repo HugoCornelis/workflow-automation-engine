@@ -15485,6 +15485,22 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
 		  },
       };
 
+my $option_template_selftest_help;
+
+$global_command_line_configuration->{command_configuration}->{known_commands}->{"template-selftest"}
+    = {
+       description => "Self-test the declarative-chain string interpolation (timeline phase G0).",
+       executor => "main::harness_command_template_selftest",
+       capture_stdout => 0,
+       help => {
+		synopsis => "$0 template-selftest",
+		description => "Run the built-in interpolation checks and print pass/fail.  No side effects;\nnothing else uses this module yet (it is the foundation for the declarative\nconversion chains).\n",
+	       },
+       options => {
+		   "help!" => \$option_template_selftest_help,
+		  },
+      };
+
 our $global_conversion_type_2_package
     = {
        'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu',
@@ -15507,6 +15523,78 @@ sub _derive_run_conversion
 
     return $object->run($input, $output_directory, $mirror);
 }
+
+sub harness_command_template_selftest
+{
+    my $harness_command_definition = shift;
+    my $command = shift;
+    my $arguments = shift;
+    my $reporter = shift;
+
+    my $fails = 0;
+
+    my $check = sub {
+	my ($label, $got, $want) = @_;
+
+	my $g = defined $got ? $got : '<undef>';
+
+	if ($g ne $want)
+	{
+	    print "template-selftest: FAIL $label: got '$g' want '$want'\n";
+	    $fails++;
+	}
+    };
+
+    my $check_dies = sub {
+	my ($label, $code) = @_;
+
+	my $ok = eval { $code->(); 1; };
+
+	if ($ok)
+	{
+	    print "template-selftest: FAIL $label: expected a fatal error, got none\n";
+	    $fails++;
+	}
+    };
+
+    my $ctx
+	= {
+	   'input'  => '/raw/TG6-case1.trace',
+	   'output' => '/d/TG6-case1.cpu-timeline',
+	   'stem'   => 'TG6-case1',
+	   'opt.quantise_ms' => 0.1,
+	  };
+
+    $check->('plain',         Heterarch::Test::Template::interpolate('{input}', $ctx), '/raw/TG6-case1.trace');
+    $check->('dotted',        Heterarch::Test::Template::interpolate('{opt.quantise_ms}', $ctx), '0.1');
+    $check->('default-used',  Heterarch::Test::Template::interpolate('{opt.format:ftrace}', $ctx), 'ftrace');
+    $check->('default-skip',  Heterarch::Test::Template::interpolate('{stem:X}', $ctx), 'TG6-case1');
+    $check->('literal-brace', Heterarch::Test::Template::interpolate('a{{b}}c', $ctx), 'a{b}c');
+    $check->('mixed',         Heterarch::Test::Template::interpolate('--o={output}', $ctx), '--o=/d/TG6-case1.cpu-timeline');
+
+    $check_dies->('undefined-no-default', sub { Heterarch::Test::Template::interpolate('{opt.missing}', $ctx); });
+    $check_dies->('stray-close',          sub { Heterarch::Test::Template::interpolate('a}b', $ctx); });
+    $check_dies->('unterminated',         sub { Heterarch::Test::Template::interpolate('a{b', $ctx); });
+
+    my @args = Heterarch::Test::Template::expand_args
+	([ '{input}', '-o', '{output}', '--quantise-ms', '{opt.quantise_ms:0.1}' ], $ctx);
+
+    $check->('expand_args', join(' ', @args),
+	     '/raw/TG6-case1.trace -o /d/TG6-case1.cpu-timeline --quantise-ms 0.1');
+    $check->('arg-count', scalar(@args), '5');
+
+    if ($fails)
+    {
+	print "template-selftest: $fails failure(s)\n";
+
+	return "template-selftest: $fails check(s) failed";
+    }
+
+    print "template-selftest: all checks passed\n";
+
+    return '';
+}
+
 
 sub harness_command_derive
 {
@@ -15619,6 +15707,137 @@ sub harness_command_derive
     print "$0: derive: ran $count conversion(s) under '$output_base'.\n";
 
     return '';
+}
+
+
+package Heterarch::Test::Template;
+
+# Flat string interpolation for declarative conversion chains (timeline phase G0).
+#
+# Placeholders:  {name}  or  {name:default}, where <name> is a context key, which
+# may be dotted (e.g. opt.quantise_ms).  {{ and }} are literal braces.  An unknown
+# key with no default is a fatal error (fail loud).
+#
+# This is interpolation ONLY -- there is no expression language, no conditional,
+# and no iteration (see the analysis doc, "No conditional logic in the declarative
+# layer").  An args list is expanded element by element; each element yields
+# exactly one argument (no splitting, no shell).
+#
+# No 'use strict'/'use warnings' here on purpose: those are file-scoped pragmas and
+# must not be imposed on the rest of this (pre-strict) script.  Every sub below is
+# lexical-clean regardless.
+
+sub interpolate
+{
+    my ($template, $context) = @_;
+
+    $context = {} if not defined $context;
+
+    my $out = '';
+    my $i = 0;
+    my $len = length $template;
+
+    while ($i < $len)
+    {
+	my $c = substr($template, $i, 1);
+
+	if ($c eq '{' and substr($template, $i + 1, 1) eq '{')
+	{
+	    $out .= '{'; $i += 2; next;
+	}
+
+	if ($c eq '}' and substr($template, $i + 1, 1) eq '}')
+	{
+	    $out .= '}'; $i += 2; next;
+	}
+
+	if ($c eq '{')
+	{
+	    my $close = index($template, '}', $i + 1);
+
+	    if ($close < 0)
+	    {
+		die "template: unterminated '{' in '$template'\n";
+	    }
+
+	    my $spec = substr($template, $i + 1, $close - $i - 1);
+
+	    my ($key, $default);
+	    my $colon = index($spec, ':');
+
+	    if ($colon >= 0)
+	    {
+		$key = substr($spec, 0, $colon);
+		$default = substr($spec, $colon + 1);
+	    }
+	    else
+	    {
+		$key = $spec;
+	    }
+
+	    $key =~ s/^\s+//;
+	    $key =~ s/\s+$//;
+
+	    if (exists $context->{$key} and defined $context->{$key})
+	    {
+		$out .= Heterarch::Test::Template::_stringify($context->{$key});
+	    }
+	    elsif (defined $default)
+	    {
+		$out .= $default;
+	    }
+	    else
+	    {
+		die "template: undefined placeholder '{$key}' and no default (in '$template')\n";
+	    }
+
+	    $i = $close + 1;
+	    next;
+	}
+
+	if ($c eq '}')
+	{
+	    die "template: stray '}' in '$template' (use '}}' for a literal)\n";
+	}
+
+	$out .= $c;
+	$i++;
+    }
+
+    return $out;
+}
+
+sub _stringify
+{
+    my $v = shift;
+
+    if (ref $v)
+    {
+	die "template: cannot interpolate a " . ref($v) . " reference\n";
+    }
+
+    return "$v";
+}
+
+# Expand a list of template-strings into an argument list: one argument per element,
+# no groups and no iteration.  A non-string element is a spec error.
+sub expand_args
+{
+    my ($templates, $context) = @_;
+
+    my @out;
+
+    foreach my $t (@{ $templates || [] })
+    {
+	if (ref $t)
+	{
+	    die "template: args element must be a string (no groups/iteration), got a " . ref($t) . "\n";
+	}
+
+	push @out, Heterarch::Test::Template::interpolate($t, $context);
+    }
+
+    return @out;
 }
 
 
