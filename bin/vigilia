@@ -16537,6 +16537,86 @@ sub _conversion_shell_quote
     return "'$s'";
 }
 
+# Which stage's output is the comparison subject: compare.subject if given, else
+# the chain's single benchmark stage.  Returns ({ name, ext }, undef) or
+# (undef, error).  This de-hardcodes the old cpu-timeline/.cpu-timeline paths.
+sub _conversion_subject_stage
+{
+    my ($object, $compare) = @_;
+
+    my $chain = eval { $object->chain(); };
+
+    if ($@ or ref $chain ne 'ARRAY')
+    {
+	return (undef, "compare: cannot determine chain" . ($@ ? ": $@" : ""));
+    }
+
+    my $want = (ref $compare eq 'HASH' and defined $compare->{subject}) ? $compare->{subject} : undef;
+
+    my $stage;
+
+    if (defined $want)
+    {
+	($stage) = grep { defined $_->{name} and $_->{name} eq $want } @$chain;
+
+	return (undef, "compare: subject stage '$want' not found in chain") if not $stage;
+    }
+    else
+    {
+	my @benchmark_stages = grep { $_->{benchmark} } @$chain;
+
+	return (undef, "compare: chain has no benchmark stage (set compare.subject)") if not @benchmark_stages;
+	return (undef, "compare: chain has several benchmark stages (set compare.subject)") if @benchmark_stages > 1;
+
+	$stage = $benchmark_stages[0];
+    }
+
+    my $name = $stage->{name};
+    my $ext = exists $stage->{extension} ? $stage->{extension} : $name;
+
+    return ({ name => $name, ext => $ext }, undef);
+}
+
+# Run a command as an argument list (no shell), capturing stdout+stderr combined.
+# Returns ($output, $exit_status).
+sub _conversion_run_captured
+{
+    my @cmd = @_;
+
+    # Reap our own child here, not via any harness SIGCHLD/Expect reaper, so the
+    # comparator's exit status is ours to read and no stray-child error is logged.
+    local $SIG{CHLD} = 'DEFAULT';
+
+    my $pid = open(my $fh, '-|');
+
+    if (not defined $pid)
+    {
+	return ("fork failed: $!", -1);
+    }
+
+    if ($pid == 0)
+    {
+	# child: fold stderr into stdout, then exec the program (block form => no shell)
+	open(STDERR, '>&', \*STDOUT);
+
+	exec { $cmd[0] } @cmd
+	    or do
+	    {
+		print "exec failed: $cmd[0]: $!\n";
+
+		POSIX::_exit(127);
+	    };
+    }
+
+    local $/;
+    my $output = <$fh>;
+    $output = '' if not defined $output;
+
+    close($fh);
+
+    return ($output, $?);
+}
+
 sub ct_conversion_verify
 {
     my ($command_test, $execution_context) = @_;
@@ -16584,9 +16664,31 @@ sub ct_conversion_verify
 
     ( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
 
-    # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/cpu-timeline/<stem>.cpu-timeline
+    # resolve the conversion up front: we need its chain to locate the
+    # comparison-subject stage (which de-hardcodes cpu-timeline/.cpu-timeline).
+    my ($object, $resolve_error) = _resolve_conversion_object($conversion);
+
+    if ($resolve_error or not $object)
+    {
+	$fail->($resolve_error || "unknown conversion type");
+
+	return;
+    }
+
+    my $compare = (ref $conversion->{compare} eq 'HASH') ? $conversion->{compare} : {};
+
+    my ($subject, $subject_error) = _conversion_subject_stage($object, $compare);
+
+    if ($subject_error)
+    {
+	$fail->($subject_error);
+
+	return;
+    }
+
+    # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/<subject>/<stem>.<ext>
     my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
-    my $expected = "$benchmarks_base/benchmarks/$mirror/cpu-timeline/$stem.cpu-timeline";
+    my $expected = "$benchmarks_base/benchmarks/$mirror/$subject->{name}/$stem.$subject->{ext}";
 
     if (not -e $expected)
     {
@@ -16621,16 +16723,7 @@ sub ct_conversion_verify
 	}
     }
 
-    # run the conversion chain on the actual
-    my ($object, $resolve_error) = _resolve_conversion_object($conversion);
-
-    if ($resolve_error or not $object)
-    {
-	$fail->($resolve_error || "unknown conversion type");
-
-	return;
-    }
-
+    # run the conversion chain on the actual (object resolved above)
     my $chain_error = $object->run($local_trace, $workdir, $mirror);
 
     if ($chain_error)
@@ -16640,33 +16733,67 @@ sub ct_conversion_verify
 	return;
     }
 
-    my $actual_timeline = "$workdir/derived-and-generated/$mirror/cpu-timeline/$stem.cpu-timeline";
+    my $actual_timeline = "$workdir/derived-and-generated/$mirror/$subject->{name}/$stem.$subject->{ext}";
 
-    # compare with tolerance
-    my @cmp = ( _conversion_program('cpu_timeline_compare'), '--expected', $expected, '--actual', $actual_timeline );
+    # compare: a declared comparator + tolerance (opaque to vigilia), or the
+    # built-in cpu_timeline_compare flag mapping when compare.args is absent.
+    my $tolerance = (ref $compare->{tolerance} eq 'HASH') ? $compare->{tolerance}
+                  : ((ref $conversion->{tolerance} eq 'HASH') ? $conversion->{tolerance} : {});
 
-    my $tolerance = $conversion->{tolerance} || {};
+    my $program = _conversion_program(defined $compare->{program} ? $compare->{program} : 'cpu_timeline_compare');
 
-    if (defined $tolerance->{default_ms})
+    my @cmp;
+
+    if (ref $compare->{args} eq 'ARRAY')
     {
-	push @cmp, '--default-ms', $tolerance->{default_ms};
-    }
+	# declared CLI: flat template-strings expanded with the compare context
+	my %ctx = ( 'expected' => $expected, 'actual' => $actual_timeline );
 
-    if (ref $tolerance->{columns} eq 'HASH')
-    {
-	foreach my $column (sort keys %{ $tolerance->{columns} })
+	if ((join "\x00", @{ $compare->{args} }) =~ /\{tolerance_file\}/)
 	{
-	    push @cmp, '--column-ms', "$column=$tolerance->{columns}->{$column}";
+	    my $tolerance_file = "$workdir/tolerance.yml";
+
+	    Utilities::yaml_dump_file($tolerance_file, $tolerance);
+
+	    $ctx{'tolerance_file'} = $tolerance_file;
+	}
+
+	my @expanded = eval { Heterarch::Test::Template::expand_args($compare->{args}, \%ctx); };
+
+	if ($@)
+	{
+	    $fail->("compare args: $@");
+
+	    return;
+	}
+
+	@cmp = ( $program, @expanded );
+    }
+    else
+    {
+	# built-in mapping for cpu_timeline_compare (the Perl escape hatch)
+	@cmp = ( $program, '--expected', $expected, '--actual', $actual_timeline );
+
+	if (defined $tolerance->{default_ms})
+	{
+	    push @cmp, '--default-ms', $tolerance->{default_ms};
+	}
+
+	if (ref $tolerance->{columns} eq 'HASH')
+	{
+	    foreach my $column (sort keys %{ $tolerance->{columns} })
+	    {
+		push @cmp, '--column-ms', "$column=$tolerance->{columns}->{$column}";
+	    }
 	}
     }
 
-    my $command = join ' ', map { _conversion_shell_quote($_) } @cmp;
+    # run the comparator as an argument list (no shell), capturing stdout+stderr
+    my ($report, $status) = _conversion_run_captured(@cmp);
 
-    my $report = `$command 2>&1`;
-
-    if ($? != 0)
+    if ($status != 0)
     {
-	$fail->("timeline differs from benchmark beyond tolerance:\n$report");
+	$fail->("comparison ($test_name) failed beyond tolerance:\n$report");
     }
     else
     {
