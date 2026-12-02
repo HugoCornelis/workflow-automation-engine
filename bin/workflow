@@ -14203,9 +14203,15 @@ sub _init_do_eval_perl_file
 
     if (not -r "$filename")
     {
-	$status = "$global_program_name: *** Error: file '$filename' not found (because the file cannot be read)\n";
+	# A file that exists but cannot be read is a real misconfiguration
+	# (usually a permission problem) and must not be swallowed, or it later
+	# surfaces as a misleading "no targets".  An absent file stays silent,
+	# because some callers treat the configuration file as optional.
+	$status = (-e "$filename")
+	    ? "$global_program_name: *** Error: configuration file '$filename' exists but is not readable (permission problem?)\n"
+	    : undef;
 
-	return (undef, undef);
+	return (undef, $status);
     }
 
     # make sure perl does not complain about '.' not in the INC path
@@ -17007,6 +17013,13 @@ options:
 
 ";
 
+	# Surface a deferred configuration error on the top-level --help path too:
+	# this exit is reached before the fp_status check further down.
+	if ($FieldProject::fp_status)
+	{
+	    print STDERR $FieldProject::fp_status;
+	}
+
 	exit 0;
     }
 
@@ -17186,6 +17199,15 @@ options:
 	}
 
 	print YAML::PP::Dump( { targets => $targets, }, );
+
+	# Surface a deferred configuration error (for example an unreadable
+	# <name>-configuration) before this early exit: it is reached before the
+	# fp_status check at the end of parse_command_line(), so the error would
+	# otherwise be lost and the user sees only the builtin target.
+	if ($FieldProject::fp_status)
+	{
+	    print STDERR $FieldProject::fp_status;
+	}
 
 	exit 0;
     }
