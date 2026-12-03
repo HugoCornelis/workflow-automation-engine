@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""cpu_trace_2_timeline -- fold an ARINC 653 CPU-scheduler test run into a
+canonical, comparable, plottable timeline.
+
+This is the last stage of the vigilia "CPU timeline" conversion chain (see the
+timeline-diagrams design): it turns a run's declarative result into a
+deterministic, volatile-field-free representation that can serve at once as the
+subject of a numerical compare with tolerance and as the input to a figure
+renderer (data_2_figure). It is an external command, invoked by vigilia the way
+data_2_figure is; it keeps no state and touches no git repository.
+
+Two input formats are understood (auto-detected, or forced with --format):
+
+  ftrace  -- an annotated ftrace from a multi-process run
+             (arinc653-trace-annotated-*.txt). Folded into per-process run
+             intervals (a Gantt-style schedule).
+
+  gaplog  -- a single-process arinc653-sched-test log with an
+             "Observed >1 ms execution gaps" section. Folded into a gap series.
+
+Design rules (see the analysis document):
+  * times are RELATIVE to the first period start -- never absolute monotonic
+    clocks;
+  * no PIDs, no filenames, no absolute timestamps appear in the output -- the
+    process identity is the logical id (P0, P1, ...) taken from the annotated
+    trace header;
+  * fixed column order and units, with a self-describing "# columns:" header,
+    so a numerical comparator lines the numbers up and a renderer can plot them;
+  * --quantise-ms rounds the times so run-to-run jitter stays small (the compare
+    tolerance of a later stage absorbs the rest).
+
+Output is written to stdout (or --output). Self-check with --selftest.
+"""
+
+import argparse
+import re
+import sys
+
+SCHEMA_VERSION = "1"
+PROG = "cpu_trace_2_timeline"
+
+# --- annotated-trace header: logical id <-> pid <-> ARINC priority -------------
+# "# Processes (by ARINC priority, highest first): P0(pid179438,prio120), ..."
+_RE_PROC_MAP = re.compile(r"P(\d+)\(pid(\d+),prio(\d+)\)")
+
+# --- raw ftrace event lines ---------------------------------------------------
+_RE_CPU = re.compile(r"\[(\d+)\]")
+_RE_TS = re.compile(r"\s(\d+)\.(\d+):\s")
+# Any arinc653 stat event carries the CURRENT period as its first two numbers
+# (period_start_ns, deadline_ns), then a third number, then eventually pid=.
+# This captures the per-period boundary on every tick, not just at initial setup
+# (setup_new_rt_entity fires only once at release). enq_entity_start carries
+# "0 0 0" and is skipped via the period_start_ns == 0 guard in the caller.
+_RE_A653_EVENT = re.compile(r"arinc653_\w+:\s+(\d+)\s+(\d+)\s+-?\d+\s+.*?pid=(\d+)")
+_RE_RT_RUNTIME = re.compile(r"rt_runtime=(\d+)")
+_RE_SW_PREV_PID = re.compile(r"prev_pid=(\d+)")
+_RE_SW_NEXT_PID = re.compile(r"next_pid=(\d+)")
+
+# --- gap-log lines ------------------------------------------------------------
+_RE_TEST_OPTIONS = re.compile(
+    r"CPU=(\d+)\s+priority=(\d+)\s+runtime=(\d+)\s+ms\s+deadline=(\d+)\s+ms"
+    r"\s+period=(\d+)\s+ms"
+)
+_RE_GAP = re.compile(r"gap\[(\d+)\]\s*=\s*([0-9.]+)\s*ms")
+
+
+def _ts_to_ns(seconds_str, frac_str):
+    """Convert an ftrace 'seconds.fraction' timestamp to integer nanoseconds,
+    without going through float (which loses precision at ~1e15 ns)."""
+    return int(seconds_str) * 1_000_000_000 + int(frac_str.ljust(9, "0")[:9])
+
+
+def _quantise(value_ms, quantise_ms):
+    if quantise_ms and quantise_ms > 0.0:
+        value_ms = round(value_ms / quantise_ms) * quantise_ms
+    return value_ms + 0.0  # normalise -0.0 to 0.0
+
+
+def detect_format(text):
+    if "sched_switch:" in text or "ANNOTATED TRACE" in text:
+        return "ftrace"
+    if "execution gaps" in text or re.search(r"gap\[\d+\]", text):
+        return "gaplog"
+    return None
+
+
+def parse_process_map(lines):
+    """Return {pid: ('P<n>', prio)} from the annotated-trace header."""
+    pid_to_logical = {}
+    for line in lines:
+        if "Processes (by ARINC priority" in line:
+            for n, pid, prio in _RE_PROC_MAP.findall(line):
+                pid_to_logical[int(pid)] = ("P" + n, int(prio))
+            break
+    return pid_to_logical
+
+
+def convert_ftrace(lines, quantise_ms, coalesce_ms=0.1):
+    pid_to_logical = parse_process_map(lines)
+    if not pid_to_logical:
+        raise SystemExit(
+            PROG + ": no '# Processes (by ARINC priority ...)' header found; "
+            "this converter folds the ANNOTATED trace, not a raw ftrace."
+        )
+    tracked = set(pid_to_logical)
+
+    period_deadline = {pid: {} for pid in tracked}  # pid -> {period_start_ns: deadline_ns}
+    rt_runtime_ns = {}                              # pid -> configured budget (ns)
+    intervals = []                                 # (pid, start_ns, end_ns, cpu)
+    open_start = {}                                # pid -> start_ns
+    open_cpu = {}                                  # pid -> cpu
+    last_ts_ns = None
+    origin_ns = None
+
+    for line in lines:
+        if line.startswith("#"):
+            continue
+        m_ts = _RE_TS.search(line)
+        ts_ns = _ts_to_ns(m_ts.group(1), m_ts.group(2)) if m_ts else None
+        if ts_ns is not None:
+            last_ts_ns = ts_ns
+        m_cpu = _RE_CPU.search(line)
+        cpu = int(m_cpu.group(1)) if m_cpu else -1
+
+        m_evt = _RE_A653_EVENT.search(line)
+        if m_evt:
+            period_start_ns = int(m_evt.group(1))
+            deadline_ns = int(m_evt.group(2))
+            pid = int(m_evt.group(3))
+            if pid in tracked and period_start_ns > 0:
+                period_deadline[pid][period_start_ns] = deadline_ns
+                if origin_ns is None or period_start_ns < origin_ns:
+                    origin_ns = period_start_ns
+                m_rt = _RE_RT_RUNTIME.search(line)
+                if m_rt and pid not in rt_runtime_ns:
+                    rt_runtime_ns[pid] = int(m_rt.group(1))
+            continue
+
+        if "sched_switch:" in line and ts_ns is not None:
+            m_prev = _RE_SW_PREV_PID.search(line)
+            m_next = _RE_SW_NEXT_PID.search(line)
+            prev_pid = int(m_prev.group(1)) if m_prev else None
+            next_pid = int(m_next.group(1)) if m_next else None
+            if prev_pid in open_start:
+                start_ns = open_start.pop(prev_pid)
+                intervals.append((prev_pid, start_ns, ts_ns, open_cpu.pop(prev_pid, cpu)))
+            if next_pid in tracked:
+                open_start[next_pid] = ts_ns
+                open_cpu[next_pid] = cpu
+
+    for pid, start_ns in list(open_start.items()):
+        intervals.append((pid, start_ns, last_ts_ns, open_cpu.get(pid, -1)))
+
+    # Coalesce per-process runs to remove startup context-switch noise: a
+    # spurious sub-quantum run of another process can split a run into two rows.
+    # Per process, merge runs separated by a gap <= coalesce_ms, then drop runs
+    # shorter than coalesce_ms. Real preemption (a non-trivial other-process run
+    # between two runs) leaves a gap > coalesce_ms and is preserved; the
+    # multi-period reference run (ms-scale runs, >1 ms inter-period gaps) is
+    # unaffected.
+    _coalesce_ns = int(coalesce_ms * 1_000_000) if coalesce_ms and coalesce_ms > 0 else 0
+    if _coalesce_ns:
+        from collections import defaultdict
+        _by_pid = defaultdict(list)
+        for pid, s_ns, e_ns, cpu in intervals:
+            if e_ns is not None and e_ns > s_ns:
+                _by_pid[pid].append((s_ns, e_ns, cpu))
+        intervals = []
+        for pid, ivs in _by_pid.items():
+            ivs.sort()
+            merged = []
+            for s_ns, e_ns, cpu in ivs:
+                if merged and cpu == merged[-1][2] and s_ns - merged[-1][1] <= _coalesce_ns:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], e_ns), cpu)
+                else:
+                    merged.append((s_ns, e_ns, cpu))
+            for s_ns, e_ns, cpu in merged:
+                if e_ns - s_ns >= _coalesce_ns:
+                    intervals.append((pid, s_ns, e_ns, cpu))
+
+    periods_sorted = {pid: sorted(d.items()) for pid, d in period_deadline.items()}
+
+    if origin_ns is None:
+        origin_ns = min((s for _, s, _, _ in intervals), default=0)
+
+    def rel_ms(ns):
+        return _quantise((ns - origin_ns) / 1_000_000.0, quantise_ms)
+
+    def period_for(pid, start_ns):
+        chosen = None
+        for idx, (ps, dl) in enumerate(periods_sorted[pid]):
+            if ps <= start_ns:
+                chosen = (idx, ps, dl)
+            else:
+                break
+        if chosen is None and periods_sorted[pid]:
+            ps, dl = periods_sorted[pid][0]
+            chosen = (0, ps, dl)
+        return chosen
+
+    rows = []
+    for pid, start_ns, end_ns, cpu in intervals:
+        if end_ns is None or end_ns <= start_ns:
+            continue
+        logical, _prio = pid_to_logical[pid]
+        p = period_for(pid, start_ns)
+        if p is None:
+            continue
+        idx, ps, dl = p
+        budget_ns = rt_runtime_ns.get(pid, dl - ps)
+        rows.append((
+            logical, cpu, idx,
+            rel_ms(ps), rel_ms(dl), rel_ms(start_ns), rel_ms(end_ns),
+            _quantise((end_ns - start_ns) / 1_000_000.0, quantise_ms),
+            _quantise(budget_ns / 1_000_000.0, quantise_ms),
+        ))
+
+    rows.sort(key=lambda r: (r[5], r[0]))  # by run_start_ms, then process
+
+    out = [
+        "# arinc653-timeline v%s" % SCHEMA_VERSION,
+        "# source: ftrace",
+        "# columns: process cpu period_index period_start_ms deadline_ms "
+        "run_start_ms run_end_ms run_ms budget_ms",
+    ]
+    for r in rows:
+        out.append("%s %d %d %.3f %.3f %.3f %.3f %.3f %.3f" % r)
+    return "\n".join(out) + "\n"
+
+
+def convert_gaplog(lines, quantise_ms):
+    cpu = priority = runtime = deadline = period = None
+    gaps = []
+    for line in lines:
+        m_opt = _RE_TEST_OPTIONS.search(line)
+        if m_opt:
+            cpu, priority, runtime, deadline, period = (int(x) for x in m_opt.groups())
+            continue
+        m_gap = _RE_GAP.search(line)
+        if m_gap:
+            gaps.append((int(m_gap.group(1)), float(m_gap.group(2))))
+
+    if not gaps:
+        raise SystemExit(PROG + ": no 'gap[NN] = ... ms' lines found.")
+
+    gaps.sort(key=lambda g: g[0])
+
+    out = ["# arinc653-timeline v%s" % SCHEMA_VERSION, "# source: gaplog"]
+    if cpu is not None:
+        out.append(
+            "# params: cpu=%d priority=%d runtime_ms=%d deadline_ms=%d period_ms=%d"
+            % (cpu, priority, runtime, deadline, period)
+        )
+    out.append("# columns: gap_index gap_ms")
+    for idx, gap_ms in gaps:
+        out.append("%d %.3f" % (idx, _quantise(gap_ms, quantise_ms)))
+    return "\n".join(out) + "\n"
+
+
+def convert(text, fmt, quantise_ms, coalesce_ms=0.1):
+    if fmt == "auto":
+        fmt = detect_format(text)
+    if fmt is None:
+        raise SystemExit(PROG + ": could not detect input format; use --format.")
+    lines = text.splitlines()
+    if fmt == "ftrace":
+        return convert_ftrace(lines, quantise_ms, coalesce_ms)
+    return convert_gaplog(lines, quantise_ms)
+
+
+# --- built-in self-test (synthetic, no external files) ------------------------
+_SELFTEST_FTRACE = """\
+# ANNOTATED TRACE -- synthetic
+# Processes (by ARINC priority, highest first): P0(pid100,prio120), P1(pid101,prio119).
+          <idle>-0    [003] d.h2. 1000.000000: arinc653_setup_new_rt_entity: 1000000000000 1000005000000 5000000 pid=100 now=0 rt_period=20000000 rt_runtime=5000000 flags=..
+          <idle>-0    [003] d.h2. 1000.001000: arinc653_setup_new_rt_entity: 1000001000000 1000006000000 5000000 pid=101 now=0 rt_period=20000000 rt_runtime=5000000 flags=..
+          <idle>-0    [003] d..2. 1000.002000: sched_switch: prev_comm=swapper/3 prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=w next_pid=100 next_prio=-21
+ w-100    [003] d..2. 1000.007000: sched_switch: prev_comm=w prev_pid=100 prev_prio=-21 prev_state=R ==> next_comm=w next_pid=101 next_prio=-20
+ w-101    [003] d..2. 1000.008000: sched_switch: prev_comm=w prev_pid=101 prev_prio=-20 prev_state=R ==> next_comm=swapper/3 next_pid=0 next_prio=120
+"""
+
+_SELFTEST_FTRACE_EXPECTED = """\
+# arinc653-timeline v1
+# source: ftrace
+# columns: process cpu period_index period_start_ms deadline_ms run_start_ms run_end_ms run_ms budget_ms
+P0 3 0 0.000 5.000 2.000 7.000 5.000 5.000
+P1 3 0 1.000 6.000 7.000 8.000 1.000 5.000
+"""
+
+_SELFTEST_GAPLOG = """\
+Test options: CPU=1 priority=80 runtime=5 ms deadline=5 ms period=20 ms duration=1000 ms wait=no
+Observed >1 ms execution gaps: 2
+  gap[00] =   15.125 ms
+  gap[01] =   15.135 ms  (sample timeline 35.136 ms)
+"""
+
+_SELFTEST_GAPLOG_EXPECTED = """\
+# arinc653-timeline v1
+# source: gaplog
+# params: cpu=1 priority=80 runtime_ms=5 deadline_ms=5 period_ms=20
+# columns: gap_index gap_ms
+0 15.125
+1 15.135
+"""
+
+
+def selftest():
+    ok = True
+    for name, src, want in (
+        ("ftrace", _SELFTEST_FTRACE, _SELFTEST_FTRACE_EXPECTED),
+        ("gaplog", _SELFTEST_GAPLOG, _SELFTEST_GAPLOG_EXPECTED),
+    ):
+        got = convert(src, "auto", 0.001)
+        if got == want:
+            print("selftest %s: OK" % name)
+        else:
+            ok = False
+            print("selftest %s: FAIL\n--- expected ---\n%s--- got ---\n%s" % (name, want, got))
+    return 0 if ok else 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Fold an ARINC 653 CPU-scheduler run into a canonical timeline.",
+    )
+    parser.add_argument("input", nargs="?", default="-",
+                        help="input trace/log file, or '-' for stdin (default)")
+    parser.add_argument("-o", "--output", default="-",
+                        help="output file, or '-' for stdout (default)")
+    parser.add_argument("--format", choices=("auto", "ftrace", "gaplog"),
+                        default="auto", help="input format (default: auto-detect)")
+    parser.add_argument("--quantise-ms", type=float, default=0.001,
+                        help="round all millisecond values to this step "
+                             "(default 0.001 = 1 us; 0 disables)")
+    parser.add_argument("--coalesce-ms", type=float, default=0.1,
+                        help="ftrace: merge same-process runs across gaps <= this "
+                             "and drop runs shorter than this, to remove startup "
+                             "context-switch noise (default 0.1; 0 disables)")
+    parser.add_argument("--selftest", action="store_true",
+                        help="run the built-in self-test and exit")
+    args = parser.parse_args(argv)
+
+    if args.selftest:
+        raise SystemExit(selftest())
+
+    text = sys.stdin.read() if args.input == "-" else open(args.input).read()
+    result = convert(text, args.format, args.quantise_ms, args.coalesce_ms)
+
+    if args.output == "-":
+        sys.stdout.write(result)
+    else:
+        with open(args.output, "w") as fh:
+            fh.write(result)
+
+
+if __name__ == "__main__":
+    main()
