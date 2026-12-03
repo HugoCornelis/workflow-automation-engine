@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""cpu_timeline_compare -- compare two canonical ARINC 653 timelines with tolerance.
+"""cpu_timeline_compare -- compare two canonical timelines with tolerance.
 
-Phase 3-core of the "timeline diagrams from vigilia" plan. Given an expected
-(golden benchmark) and an actual canonical timeline -- both produced by
-cpu_trace_2_timeline -- this reports whether the actual matches the expected
-within a configurable per-column tolerance, and exits 0 (match) or 1 (differ).
+Core of the "timeline diagrams from vigilia" function.  Given an
+expected (golden benchmark) and an actual canonical timeline -- both
+produced by cpu_trace_2_timeline -- this reports whether the actual
+matches the expected within a configurable per-column tolerance, and
+exits 0 (match) or 1 (differ).
 
-The canonical quantization has already been applied by the converter; this tool
-only applies the comparison tolerance: a numeric column value passes iff
-|actual - expected| <= tolerance (tolerance should be >= one quantum). Non-numeric
-key columns (the process id, cpu, period/gap index) and the column structure must
-match exactly; numeric columns (those whose name ends in _ms) get the tolerance.
+The canonical quantization has already been applied by the converter;
+this tool only applies the comparison tolerance: a numeric column
+value passes iff |actual - expected| <= tolerance (tolerance should be
+>= one quantum).  Non-numeric key columns (the process id, cpu,
+period/gap index) and the column structure must match exactly; numeric
+columns (those whose name ends in _ms) get the tolerance.
 
-Rows are aligned by their key columns (the non-_ms columns). Repeated keys -- a
-process preempted and resumed within a period -- are paired in order of
-appearance. Missing/extra keys and per-key count mismatches are reported.
+Rows are aligned by their key columns (the non-_ms columns). Repeated
+keys -- a process preempted and resumed within a period -- are paired
+in order of appearance.  Missing/extra keys and per-key count
+mismatches are reported.
 
-It is an external command, invoked by vigilia (phase 3-wire) the way
-cpu_trace_2_timeline and data_2_figure are; it holds no state. Self-check with
---selftest.
+It is an external command, invoked by vigilia the way
+cpu_trace_2_timeline and data_2_figure are; it holds no
+state. Self-check with --selftest.
+
 """
 
 import argparse
@@ -157,7 +161,7 @@ def compare(expected_text, actual_text, default_ms=0.0, column_ms=None, quantum_
 
 
 # --- built-in self-test -------------------------------------------------------
-_HEADER = ("# arinc653-timeline v1\n# source: ftrace\n"
+_HEADER = ("# CPU-timeline v1\n# source: ftrace\n"
            "# columns: process cpu period_index period_start_ms deadline_ms "
            "run_start_ms run_end_ms run_ms budget_ms\n")
 _EXP = _HEADER + "P0 3 0 0.000 5.000 2.200 5.000 2.900 5.000\n" \
@@ -199,7 +203,7 @@ def _parse_overrides(pairs):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="Compare two canonical ARINC 653 timelines with tolerance.")
+        description="Compare two canonical timelines with tolerance.")
     parser.add_argument("--expected", help="expected (golden benchmark) timeline file")
     parser.add_argument("--actual", help="actual timeline file")
     parser.add_argument("--default-ms", type=float, default=0.0,

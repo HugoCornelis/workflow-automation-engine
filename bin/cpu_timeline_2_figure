@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""cpu_timeline_2_figure -- render a canonical ARINC 653 timeline as an SVG.
+"""cpu_timeline_2_figure -- render a timeline as an SVG.
 
-A presentation stage of the vigilia "CPU timeline" conversion chain: it turns the
-canonical timeline produced by cpu_trace_2_timeline into a self-contained SVG
-diagram, with no external rendering dependencies (it emits SVG XML directly), so
-it needs no matplotlib/gnuplot and embeds natively in HTML documents.
+A presentation stage of the vigilia "CPU timeline" conversion chain:
+it turns the canonical timeline produced by cpu_trace_2_timeline into
+a self-contained SVG diagram, with no external rendering dependencies
+(it emits SVG XML directly), so it needs no matplotlib/gnuplot and
+embeds natively in HTML documents.
 
   ftrace source -> a Gantt chart: one horizontal lane per process (P0 at top),
       each run interval a rectangle on a shared millisecond time axis, with faint
@@ -12,7 +13,8 @@ it needs no matplotlib/gnuplot and embeds natively in HTML documents.
   gaplog source -> a simple bar chart of gap_ms by gap_index.
 
 It is an external command, invoked by vigilia like the other chain programs; it
-holds no state. Self-check with --selftest.
+holds no state.  Self-check with --selftest.
+
 """
 
 import argparse
@@ -189,7 +191,7 @@ def render(text, title=None, width=900):
     if not rows:
         raise SystemExit("%s: no data rows to render" % PROG)
     if title is None:
-        title = "ARINC 653 CPU timeline" + (" (%s)" % source if source else "")
+        title = "CPU timeline" + (" (%s)" % source if source else "")
     if source == "gaplog" or "gap_ms" in columns:
         return render_bars(rows, title, width)
     return render_gantt(rows, title, width)
@@ -198,7 +200,7 @@ def render(text, title=None, width=900):
 def selftest():
     import xml.etree.ElementTree as ET
     ok = True
-    ft = ("# arinc653-timeline v1\n# source: ftrace\n"
+    ft = ("# timeline v1\n# source: ftrace\n"
           "# columns: process cpu period_index period_start_ms deadline_ms "
           "run_start_ms run_end_ms run_ms budget_ms\n"
           "P0 3 0 0.000 5.000 2.200 302.700 300.500 5.000\n"
@@ -228,7 +230,7 @@ def selftest():
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog=PROG, description="Render a canonical ARINC 653 timeline as SVG.")
+    p = argparse.ArgumentParser(prog=PROG, description="Render a canonical timeline as SVG.")
     p.add_argument("input", nargs="?", default="-", help="timeline file, or '-' for stdin")
     p.add_argument("-o", "--output", default="-", help="output SVG file, or '-' for stdout")
     p.add_argument("--width", type=int, default=900, help="SVG width in px (default 900)")
