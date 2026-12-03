@@ -15501,6 +15501,11 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
 		  },
       };
 
+# Built-in Perl conversion packages, keyed by type.  DEPRECATED as the way to add
+# a *new* domain: prefer a declarative chain (an inline conversion.chain or an entry
+# in %global_conversion_chains below), which needs no change to this file.  The
+# entries here remain the built-in reference (linux-cpu-timeline keeps its dual
+# ftrace/gap-log handling); a declarative chain of the same type shadows them.
 our $global_conversion_type_2_package
     = {
        'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu',
@@ -16096,6 +16101,7 @@ sub chain
 	 extension => 'svg',
 	 program => 'cpu_timeline_2_figure',
 	 benchmark => 0,
+	 render => { media_type => 'image/svg+xml' },
 	 description => 'CPU timeline figure (SVG)',
 	 explanation => 'Gantt/step SVG of the canonical timeline, rendered by cpu_timeline_2_figure.',
 	 make_args => sub {
