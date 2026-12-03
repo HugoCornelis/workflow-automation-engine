@@ -16205,6 +16205,7 @@ sub chain
 	$stage_entry->{explanation}      = $s->{explanation}      if defined $s->{explanation};
 	$stage_entry->{documentation}    = $s->{documentation}    if defined $s->{documentation};
 	$stage_entry->{tags}             = $s->{tags}             if defined $s->{tags};
+	$stage_entry->{render}           = $s->{render}           if defined $s->{render};
 
 	push @stages, $stage_entry;
 
@@ -16313,20 +16314,25 @@ sub _tldoc_slurp
 
 sub _tldoc_find_actual
 {
-    my ($root, $mirror, $stem) = @_;
+    my ($root, $mirror, $stem, $render) = @_;
 
     return undef if not defined $root;
+    return undef if not $render;
+
+    my $name = $render->{name};
+    my $ext = $render->{ext};
+    my $leaf = "$stem.$ext";
 
     foreach my $candidate (
-	"$root/$mirror/figure/$stem.svg",
-	"$root/timeline-actual/$mirror/derived-and-generated/$mirror/figure/$stem.svg",
-	"$root/$mirror/derived-and-generated/$mirror/figure/$stem.svg",
+	"$root/$mirror/$name/$leaf",
+	"$root/timeline-actual/$mirror/derived-and-generated/$mirror/$name/$leaf",
+	"$root/$mirror/derived-and-generated/$mirror/$name/$leaf",
        )
     {
 	return $candidate if -e $candidate;
     }
 
-    # recursive fallback: a <stem>.svg inside a 'figure' directory
+    # recursive fallback: a <stem>.<ext> inside a '<name>' directory
     my $found;
 
     use File::Find;
@@ -16336,7 +16342,7 @@ sub _tldoc_find_actual
 	 sub {
 	     return if $found;
 
-	     if ($_ eq "$stem.svg" and $File::Find::dir =~ m{/figure$})
+	     if ($_ eq $leaf and $File::Find::dir =~ m{/\Q$name\E$})
 	     {
 		 $found = $File::Find::name;
 	     }
@@ -16347,19 +16353,81 @@ sub _tldoc_find_actual
     return $found;
 }
 
+# Read a file's raw bytes and base64-encode them on a single line (for data URIs).
+sub _tldoc_base64
+{
+    my $path = shift;
+
+    open(my $fh, '<:raw', $path) or return '';
+
+    local $/;
+    my $data = <$fh>;
+
+    close($fh);
+
+    require MIME::Base64;
+
+    return MIME::Base64::encode_base64(defined $data ? $data : '', '');
+}
+
+# Embed one artifact inline by media type, keeping the document self-contained.
+sub _tldoc_embed
+{
+    my ($path, $media_type, $alt) = @_;
+
+    $media_type = '' if not defined $media_type;
+
+    if ($media_type eq 'image/svg+xml')
+    {
+	my $svg = _tldoc_slurp($path);
+
+	# drop the XML/doctype preamble if any; inline the <svg> element
+	$svg =~ s/^.*?(<svg)/$1/s;
+
+	return $svg;
+    }
+
+    if ($media_type eq 'text/html')
+    {
+	my $html = _tldoc_slurp($path);
+
+	return "<iframe sandbox style=\"width:100%;height:400px;border:1px solid #ccc\" srcdoc=\""
+	    . _tldoc_html_escape($html) . "\"></iframe>\n";
+    }
+
+    if ($media_type =~ m{^image/})
+    {
+	my $b64 = _tldoc_base64($path);
+
+	return "<img alt=\"" . _tldoc_html_escape($alt) . "\" src=\"data:$media_type;base64,$b64\">\n";
+    }
+
+    if ($media_type eq 'application/pdf')
+    {
+	my $b64 = _tldoc_base64($path);
+
+	return "<object type=\"application/pdf\" data=\"data:application/pdf;base64,$b64\" style=\"width:100%;height:600px\">"
+	    . "<a href=\"data:application/pdf;base64,$b64\">PDF</a></object>\n";
+    }
+
+    return "<p class=\"missing\">(unrecognised media type " . _tldoc_html_escape($media_type) . ")</p>\n";
+}
+
 sub _tldoc_write_html
 {
-    my ($path, $side, $cases) = @_;
+    my ($path, $side, $cases, $heading) = @_;
+
+    $heading = 'timelines' if not defined $heading;
 
     open(my $fh, '>', $path) or die "$0: cannot write $path\n";
 
     print $fh "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n";
-    print $fh "<title>CPU timelines -- $side</title>\n";
+    print $fh "<title>" . _tldoc_html_escape("$heading -- $side") . "</title>\n";
     print $fh "<style>body{font-family:sans-serif;margin:2rem;max-width:1000px}"
 	. "h1{font-size:1.4rem}section{margin:1.5rem 0;padding:1rem;border:1px solid #ddd;border-radius:6px}"
 	. "h2{font-size:1.1rem;margin:0 0 .3rem}.meta{color:#555;font-size:.9rem;margin:0 0 .6rem}"
-	. ".missing{color:#a00}</style>\n</head><body>\n";
-    print $fh "<h1>CPU timelines &mdash; " . _tldoc_html_escape($side) . "</h1>\n";
+	. "img,object{max-width:100%}.missing{color:#a00}</style>\n</head><body>\n";
+    print $fh "<h1>" . _tldoc_html_escape($heading) . " &mdash; " . _tldoc_html_escape($side) . "</h1>\n";
 
     foreach my $case (@$cases)
     {
@@ -16368,20 +16436,15 @@ sub _tldoc_write_html
 	print $fh "<p class=\"meta\">" . _tldoc_html_escape($case->{description})
 	    . " &middot; type " . _tldoc_html_escape($case->{type}) . "</p>\n";
 
-	my $svg_path = $case->{"${side}_svg"};
+	my $artifact = $case->{"${side}_artifact"};
 
-	if (defined $svg_path and -e $svg_path)
+	if (defined $artifact and defined $artifact->{path} and -e $artifact->{path})
 	{
-	    my $svg = _tldoc_slurp($svg_path);
-
-	    # drop the XML/doctype preamble if any; inline the <svg> element
-	    $svg =~ s/^.*?(<svg)/$1/s;
-
-	    print $fh $svg;
+	    print $fh _tldoc_embed($artifact->{path}, $artifact->{media_type}, $case->{mirror});
 	}
 	else
 	{
-	    print $fh "<p class=\"missing\">(no $side timeline available)</p>\n";
+	    print $fh "<p class=\"missing\">(no $side artifact available)</p>\n";
 	}
 
 	print $fh "</section>\n";
@@ -16450,32 +16513,42 @@ sub harness_command_timelines_document
 		( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
 
 		# expected: derive the chain on the committed raw
-		my $expected_svg;
+		my $expected_artifact;
+		my $actual_artifact;
 
 		my ($object, $resolve_error) = _resolve_conversion_object($conversion);
+
+		# the renderable stage (render:, else legacy figure/.svg) gives both the
+		# path to look for and the media type to embed it with
+		my $render = ($object and not $resolve_error) ? _conversion_render_stage($object) : undef;
 
 		if ($object and not $resolve_error)
 		{
 		    my $chain_error = $object->run($conversion->{input}, $expected_work, $mirror);
 
-		    if (not $chain_error)
+		    if (not $chain_error and $render)
 		    {
-			my $candidate = "$expected_work/derived-and-generated/$mirror/figure/$stem.svg";
+			my $candidate = "$expected_work/derived-and-generated/$mirror/$render->{name}/$stem.$render->{ext}";
 
-			$expected_svg = $candidate if -e $candidate;
+			$expected_artifact = { path => $candidate, media_type => $render->{media_type} } if -e $candidate;
 		    }
 		}
 
-		# actual: locate the figure produced by a run
-		my $actual_svg = _tldoc_find_actual($actual_root, $mirror, $stem);
+		# actual: locate the rendered artifact produced by a run
+		if ($render)
+		{
+		    my $actual_path = _tldoc_find_actual($actual_root, $mirror, $stem, $render);
+
+		    $actual_artifact = { path => $actual_path, media_type => $render->{media_type} } if defined $actual_path;
+		}
 
 		push @cases,
 		    {
 		     mirror => $mirror,
 		     type => (defined $conversion->{type} ? $conversion->{type} : ''),
 		     description => (defined $command_test->{description} ? $command_test->{description} : ''),
-		     expected_svg => $expected_svg,
-		     actual_svg => $actual_svg,
+		     expected_artifact => $expected_artifact,
+		     actual_artifact => $actual_artifact,
 		    };
 	    }
 	}
@@ -16487,8 +16560,10 @@ sub harness_command_timelines_document
     my $expected_html = "$out_dir/$package_name-expected.html";
     my $actual_html = "$out_dir/$package_name-actual.html";
 
-    _tldoc_write_html($expected_html, 'expected', \@cases);
-    _tldoc_write_html($actual_html, 'actual', \@cases);
+    my $heading = "$package_name figures";
+
+    _tldoc_write_html($expected_html, 'expected', \@cases, $heading);
+    _tldoc_write_html($actual_html, 'actual', \@cases, $heading);
 
     print "$0: timelines-document: wrote $expected_html and $actual_html (" . scalar(@cases) . " case(s)).\n";
 
@@ -16535,6 +16610,65 @@ sub _conversion_shell_quote
     $s =~ s/'/'\\''/g;
 
     return "'$s'";
+}
+
+# Map a file extension to an embeddable media type (undef if unknown).
+sub _media_type_for_ext
+{
+    my $ext = lc(defined $_[0] ? $_[0] : '');
+
+    my %map
+	= (
+	   'svg'  => 'image/svg+xml',
+	   'png'  => 'image/png',
+	   'jpg'  => 'image/jpeg',
+	   'jpeg' => 'image/jpeg',
+	   'gif'  => 'image/gif',
+	   'webp' => 'image/webp',
+	   'pdf'  => 'application/pdf',
+	   'html' => 'text/html',
+	   'htm'  => 'text/html',
+	  );
+
+    return $map{$ext};
+}
+
+# Which stage is the embeddable artifact for a document: the stage with a truthy
+# 'render' (media type from render.media_type or inferred from the extension),
+# else the legacy 'figure'/.svg convention.  Returns { name, ext, media_type } or
+# undef if the chain has no renderable.
+sub _conversion_render_stage
+{
+    my ($object) = @_;
+
+    my $chain = eval { $object->chain(); };
+
+    return undef if $@ or ref $chain ne 'ARRAY';
+
+    my ($stage) = grep { $_->{render} } @$chain;
+
+    if (not $stage)
+    {
+	# legacy fallback: a 'figure' stage emitting svg
+	($stage) = grep { defined $_->{name} and $_->{name} eq 'figure' } @$chain;
+
+	return undef if not $stage;
+
+	my $ext = exists $stage->{extension} ? $stage->{extension} : $stage->{name};
+
+	return { name => $stage->{name}, ext => $ext, media_type => 'image/svg+xml' };
+    }
+
+    my $name = $stage->{name};
+    my $ext = exists $stage->{extension} ? $stage->{extension} : $name;
+
+    my $render = $stage->{render};
+
+    my $media_type = (ref $render eq 'HASH' and defined $render->{media_type})
+	? $render->{media_type}
+	: _media_type_for_ext($ext);
+
+    return { name => $name, ext => $ext, media_type => $media_type };
 }
 
 # Which stage's output is the comparison subject: compare.subject if given, else
