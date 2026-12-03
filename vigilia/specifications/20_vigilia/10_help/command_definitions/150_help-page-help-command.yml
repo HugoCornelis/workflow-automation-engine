@@ -25,6 +25,7 @@ command_tests:
           module-update        Update the given module with the given arguments and directives.
           report-summaries     Report the summary filenames of the previously generated vigilia report.
           run-tests            Run the tests, possibly with an executor that converts the tests rather than running them.
+          template-selftest    Self-test the declarative-chain string interpolation (timeline phase G0).
           timelines-document   Assemble expected and actual timeline HTML documents from the conversion cases.
       
       options:
