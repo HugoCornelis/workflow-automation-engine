@@ -15506,20 +15506,78 @@ our $global_conversion_type_2_package
        'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu',
       };
 
-sub _derive_run_conversion
-{
-    my ($type, $input, $output_directory, $mirror, $options) = @_;
+# Declarative (data) chains, keyed by conversion type.  Empty by default, so the
+# built-in Perl packages above stay authoritative; a project populates this (or
+# uses an inline conversion.chain) to add a domain without touching bin/vigilia.
+# A declarative chain, or an inline chain, shadows a Perl package of the same name.
+our $global_conversion_chains
+    = {
+      };
 
+# Resolve a conversion block to a runnable object, in precedence order: an inline
+# declarative chain, a named declarative chain (shadows a Perl package of the same
+# type), else the built-in Perl package.  Returns ($object, $error_string).
+sub _resolve_conversion_object
+{
+    my ($conversion) = @_;
+
+    my $type = defined $conversion->{type} ? $conversion->{type} : '';
+    my $options = $conversion->{options} || {};
+
+    # 1. inline declarative chain
+    if (ref $conversion->{chain} eq 'ARRAY')
+    {
+	my $object = eval {
+	    Heterarch::Test::Conversion::Declarative->new
+		({ type => ($type ne '' ? $type : 'inline'), options => $options, stages => $conversion->{chain}, });
+	};
+
+	return (undef, "conversion: $@") if $@;
+
+	# build the chain now so a malformed chain fails here, not mid-run
+	eval { $object->chain(); 1; } or return (undef, "conversion: $@");
+
+	return ($object, undef);
+    }
+
+    # 2. named declarative chain
+    if ($type ne '' and ref $global_conversion_chains->{$type} eq 'ARRAY')
+    {
+	my $object = eval {
+	    Heterarch::Test::Conversion::Declarative->new
+		({ type => $type, options => $options, stages => $global_conversion_chains->{$type}, });
+	};
+
+	return (undef, "conversion: $@") if $@;
+
+	eval { $object->chain(); 1; } or return (undef, "conversion: $@");
+
+	return ($object, undef);
+    }
+
+    # 3. built-in Perl package
     my $package = $global_conversion_type_2_package->{$type};
 
     if (not $package)
     {
-	print "$0: derive: unknown conversion type '$type'.\n";
-
-	return "derive: unknown conversion type '$type'";
+	return (undef, "derive: unknown conversion type '$type'");
     }
 
-    my $object = $package->new({ type => $type, options => $options, });
+    return ($package->new({ type => $type, options => $options, }), undef);
+}
+
+sub _derive_run_conversion
+{
+    my ($conversion, $input, $output_directory, $mirror) = @_;
+
+    my ($object, $error) = _resolve_conversion_object($conversion);
+
+    if ($error)
+    {
+	print "$0: derive: $error\n";
+
+	return $error;
+    }
 
     return $object->run($input, $output_directory, $mirror);
 }
@@ -15617,11 +15675,10 @@ sub harness_command_derive
 
 	my $error = _derive_run_conversion
 	    (
-	     $option_derive_conversion_type,
+	     { type => $option_derive_conversion_type, options => \%option_derive_options, },
 	     $option_derive_input,
 	     $option_derive_output_directory,
 	     (defined $option_derive_mirror ? $option_derive_mirror : ''),
-	     \%option_derive_options,
 	    );
 
 	if ($error)
@@ -15685,11 +15742,10 @@ sub harness_command_derive
 
 		my $error = _derive_run_conversion
 		    (
-		     $conversion->{type},
+		     $conversion,
 		     $conversion->{input},
 		     $output_base,
 		     $mirror,
-		     ($conversion->{options} || {}),
 		    );
 
 		if ($error)
@@ -16052,6 +16108,142 @@ sub chain
     return \@stages;
 }
 
+
+package Heterarch::Test::Conversion::Declarative;
+
+# A conversion whose chain is declared as data (timeline phase G1) rather than
+# coded in Perl.  It lowers each declared stage into the same stage hash
+# Conversion::run already consumes, so the run loop, descriptor writing and
+# benchmark copy are entirely unchanged.  Stage 'args' are flat template-strings
+# expanded by Heterarch::Test::Template -- no conditionals, no iteration.
+
+our @ISA = ( "Heterarch::Test::Conversion" );
+
+use File::Basename qw( );   # use the fully-qualified File::Basename::basename below
+
+# The base run() signature does not carry the mirror into make_args; stash it on
+# the object so the per-stage template context can expose {mirror}.
+sub run
+{
+    my ($self, $input, $output_base, $mirror) = @_;
+
+    $self->{current_mirror} = defined $mirror ? $mirror : '';
+
+    return $self->SUPER::run($input, $output_base, $mirror);
+}
+
+sub chain
+{
+    my $self = shift;
+
+    my $declared = $self->{definition}->{stages};
+
+    if (ref $declared ne 'ARRAY' or not @$declared)
+    {
+	die "declarative chain: 'stages' must be a non-empty list\n";
+    }
+
+    my $previous_produces;
+    my @stages;
+
+    foreach my $s (@$declared)
+    {
+	if (ref $s ne 'HASH')
+	{
+	    die "declarative chain: each stage must be a mapping\n";
+	}
+
+	my $name = $s->{name};
+
+	if (not defined $name or $name !~ m{^[A-Za-z0-9._-]+$})
+	{
+	    die "declarative chain: a stage is missing a valid 'name'\n";
+	}
+
+	my $program = $s->{program};
+
+	if (not defined $program or $program !~ m{^[A-Za-z0-9._-]+$})
+	{
+	    die "declarative chain: stage '$name' needs a bare 'program' (no slashes)\n";
+	}
+
+	if (ref $s->{args} ne 'ARRAY')
+	{
+	    die "declarative chain: stage '$name' needs an 'args' list\n";
+	}
+
+	my $extension = exists $s->{extension} ? $s->{extension} : $name;
+	my $produces  = defined $s->{produces} ? $s->{produces} : $name;
+
+	# typed pipeline: a declared 'consumes' must match the upstream 'produces'
+	if (defined $previous_produces
+	    and defined $s->{consumes}
+	    and $s->{consumes} ne $previous_produces)
+	{
+	    die "declarative chain: stage '$name' consumes '$s->{consumes}' but the previous stage produces '$previous_produces'\n";
+	}
+
+	my $stage_args = $s->{args};
+
+	my $stage_entry
+	    = {
+	       name => $name,
+	       program => $program,
+	       extension => $extension,
+	       benchmark => ($s->{benchmark} ? 1 : 0),
+	       make_args => sub {
+		   my ($conv, $stage_input, $stage_output) = @_;
+
+		   my $ctx = $conv->_template_context($stage_input, $stage_output, $name, $extension, $produces);
+
+		   return Heterarch::Test::Template::expand_args($stage_args, $ctx);
+	       },
+	      };
+
+	$stage_entry->{benchmark_reason} = $s->{benchmark_reason} if defined $s->{benchmark_reason};
+	$stage_entry->{description}      = $s->{description}      if defined $s->{description};
+	$stage_entry->{explanation}      = $s->{explanation}      if defined $s->{explanation};
+	$stage_entry->{documentation}    = $s->{documentation}    if defined $s->{documentation};
+	$stage_entry->{tags}             = $s->{tags}             if defined $s->{tags};
+
+	push @stages, $stage_entry;
+
+	$previous_produces = $produces;
+    }
+
+    return \@stages;
+}
+
+# Build the interpolation context for one stage's args.
+sub _template_context
+{
+    my ($self, $input, $output, $stage_name, $extension, $produces) = @_;
+
+    ( my $stem = File::Basename::basename($input) ) =~ s/\.[^.]+$//;
+
+    my $ctx
+	= {
+	   'input'    => $input,
+	   'output'   => $output,
+	   'stem'     => $stem,
+	   'mirror'   => (defined $self->{current_mirror} ? $self->{current_mirror} : ''),
+	   'type'     => (defined $self->{definition}->{type} ? $self->{definition}->{type} : ''),
+	   'stage'    => $stage_name,
+	   'ext'      => $extension,
+	   'produces' => $produces,
+	  };
+
+    my $options = $self->{options} || {};
+
+    foreach my $k (keys %$options)
+    {
+	$ctx->{"opt.$k"} = $options->{$k};
+    }
+
+    return $ctx;
+}
+
+
 package main;
 
 # ======================================================================
@@ -16260,12 +16452,10 @@ sub harness_command_timelines_document
 		# expected: derive the chain on the committed raw
 		my $expected_svg;
 
-		my $package = $global_conversion_type_2_package->{defined $conversion->{type} ? $conversion->{type} : ''};
+		my ($object, $resolve_error) = _resolve_conversion_object($conversion);
 
-		if ($package)
+		if ($object and not $resolve_error)
 		{
-		    my $object = $package->new({ type => $conversion->{type}, options => ($conversion->{options} || {}), });
-
 		    my $chain_error = $object->run($conversion->{input}, $expected_work, $mirror);
 
 		    if (not $chain_error)
@@ -16432,16 +16622,14 @@ sub ct_conversion_verify
     }
 
     # run the conversion chain on the actual
-    my $package = $global_conversion_type_2_package->{defined $conversion->{type} ? $conversion->{type} : ''};
+    my ($object, $resolve_error) = _resolve_conversion_object($conversion);
 
-    if (not $package)
+    if ($resolve_error or not $object)
     {
-	$fail->("unknown conversion type '" . (defined $conversion->{type} ? $conversion->{type} : '') . "'");
+	$fail->($resolve_error || "unknown conversion type");
 
 	return;
     }
-
-    my $object = $package->new({ type => $conversion->{type}, options => ($conversion->{options} || {}), });
 
     my $chain_error = $object->run($local_trace, $workdir, $mirror);
 
