@@ -2357,15 +2357,32 @@ use warnings;
 
 require YAML::PP;
 
-my \$workflow_filenames = eval { YAML::PP::LoadFile('$configuration_data_directory/workflow_filenames.yml'); };
+# Load an optional YAML configuration file.  An absent file is skipped silently;
+# a file that exists but has invalid YAML is a hard error (die), so its
+# definitions (targets, roles, ...) are never silently dropped.  The die is
+# caught by the engine's _init_do_eval_perl_file and surfaced via fp_status.
+sub _load_yaml_config
+{
+    my (\$path) = \@_;
 
-my \$node_configuration = eval { YAML::PP::LoadFile('$configuration_data_directory/node_configuration.yml'); };
+    return undef if not -e \$path;
 
-my \$project_settings = eval { YAML::PP::LoadFile('$configuration_data_directory/project_settings.yml'); };
+    my \$data = eval { YAML::PP::LoadFile(\$path); };
 
-my \$roles = eval { YAML::PP::LoadFile('$configuration_data_directory/roles.yml'); };
+    die \"*** Error: invalid YAML in '\$path': \$\@\" if \$\@;
 
-my \$targets = eval { YAML::PP::LoadFile('$configuration_data_directory/targets.yml'); };
+    return \$data;
+}
+
+my \$workflow_filenames = _load_yaml_config('$configuration_data_directory/workflow_filenames.yml');
+
+my \$node_configuration = _load_yaml_config('$configuration_data_directory/node_configuration.yml');
+
+my \$project_settings = _load_yaml_config('$configuration_data_directory/project_settings.yml');
+
+my \$roles = _load_yaml_config('$configuration_data_directory/roles.yml');
+
+my \$targets = _load_yaml_config('$configuration_data_directory/targets.yml');
 
 my \$configuration = {
 		      \%{ ref \$workflow_filenames eq 'HASH' ? \$workflow_filenames : {}; },
