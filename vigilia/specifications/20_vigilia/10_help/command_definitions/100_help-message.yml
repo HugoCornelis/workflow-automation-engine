@@ -20,12 +20,14 @@ command_tests:
           command-correct      Correct an existing command's expected output based on the information in the given error report directory.
           command-update       Update the given command under the given module by inserting its current output as the expected output.
           configuration-create Create an initial test configuration with instructions how to expand it to a full test suite.
+          derive               Run a specification's conversion chain to derive timelines / benchmarks from a result.
           help                 Show the help page. 
           module-create        Create a new module with the given name.
           module-renumber      Renumber the command_definitions of the given module.
           module-update        Update the given module with the given arguments and directives.
           report-summaries     Report the summary filenames of the previously generated vigilia report.
           run-tests            Run the tests, possibly with an executor that converts the tests rather than running them.
+          timelines-document   Assemble expected and actual timeline HTML documents from the conversion cases.
       
       options:
           --config-filename            The name of the file with the configuration (default is: ./vigilia.config).
