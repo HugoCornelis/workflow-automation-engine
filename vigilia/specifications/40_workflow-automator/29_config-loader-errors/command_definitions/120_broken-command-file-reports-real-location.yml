@@ -1,0 +1,10 @@
+---
+command: cd ~/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/broken-config-testing && workflow builtin
+command_tests:
+  - description: a command file that fails at load time reports the plugin's real path and the correct source line (line 8 of the fixture), not a '<string>' location with a shifted line number
+    read:
+      - -re
+      - 'broken-config-testing-commands-broken\.py", line 8, in <module>'
+    white_space: convert seen 0a to 0d 0a newlines
+    timeout: 15
+description: the config-loader reports the real plugin path and correct line for a load-time failure
