@@ -16269,6 +16269,7 @@ package main;
 my $option_tldoc_help;
 my $option_tldoc_output_directory;
 my $option_tldoc_actual_from;
+my $option_tldoc_expected_only;
 
 $global_command_line_configuration->{command_configuration}->{known_commands}->{"timelines-document"}
     = {
@@ -16276,17 +16277,20 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
        executor => "main::harness_command_timelines_document",
        capture_stdout => 0,
        help => {
-		synopsis => "$0 timelines-document --output-directory <dir> [--actual-from <root>]",
+		synopsis => "$0 timelines-document --output-directory <dir> [--actual-from <root>] [--expected-only]",
 		usage => "Walks the specifications' 'conversion:' cases and writes two HTML\n"
 		    . "documents: <package>-expected.html (expected timelines, derived from the\n"
 		    . "committed raws) and <package>-actual.html (actual timelines located under\n"
 		    . "--actual-from, default the reporting directory's timeline-actual tree).\n"
+		    . "With --expected-only, only the expected document is written and the actual\n"
+		    . "side is not located (for headless / CI use, where no run is available).\n"
 		    . "Each case's SVG is inlined; HTML only.\n",
 	       },
        options => {
 		   "help!" => \$option_tldoc_help,
 		   "output-directory=s" => \$option_tldoc_output_directory,
 		   "actual-from=s" => \$option_tldoc_actual_from,
+		   "expected-only!" => \$option_tldoc_expected_only,
 		  },
       };
 
@@ -16541,7 +16545,7 @@ sub harness_command_timelines_document
 		}
 
 		# actual: locate the rendered artifact produced by a run
-		if ($render)
+		if ($render and not $option_tldoc_expected_only)
 		{
 		    my $actual_path = _tldoc_find_actual($actual_root, $mirror, $stem, $render);
 
@@ -16569,9 +16573,17 @@ sub harness_command_timelines_document
     my $heading = "$package_name figures";
 
     _tldoc_write_html($expected_html, 'expected', \@cases, $heading);
-    _tldoc_write_html($actual_html, 'actual', \@cases, $heading);
 
-    print "$0: timelines-document: wrote $expected_html and $actual_html (" . scalar(@cases) . " case(s)).\n";
+    if ($option_tldoc_expected_only)
+    {
+        print "$0: timelines-document: wrote $expected_html (" . scalar(@cases) . " case(s), expected only).\n";
+    }
+    else
+    {
+        _tldoc_write_html($actual_html, 'actual', \@cases, $heading);
+
+        print "$0: timelines-document: wrote $expected_html and $actual_html (" . scalar(@cases) . " case(s)).\n";
+    }
 
     return '';
 }
