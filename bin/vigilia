@@ -16617,6 +16617,118 @@ sub _conversion_run_captured
     return ($output, $?);
 }
 
+# Run a command as an argument list (no shell), with its stdout redirected to a
+# file.  Returns undef on success, an error string otherwise.
+#
+# The child's stdin/stdout/stderr are detached from the harness's Expect pty
+# (stdin+stderr to /dev/null, stdout to the file): a transport child that kept the
+# pty would disturb the next command_test's Expect session.
+sub _conversion_spawn_to_file
+{
+    my ($outfile, @cmd) = @_;
+
+    local $SIG{CHLD} = 'DEFAULT';
+
+    my $pid = fork();
+
+    return "fork failed: $!" if not defined $pid;
+
+    if ($pid == 0)
+    {
+	open(STDIN,  '<', '/dev/null');
+	open(STDOUT, '>', $outfile) or POSIX::_exit(126);
+	open(STDERR, '>', '/dev/null');
+
+	exec { $cmd[0] } @cmd
+	    or POSIX::_exit(127);
+    }
+
+    waitpid($pid, 0);
+
+    return ($? == 0) ? undef : "command failed (status $?): @cmd";
+}
+
+# Run a command as an argument list (no shell), detached from the Expect pty.
+# Returns undef on success.
+sub _conversion_spawn
+{
+    my @cmd = @_;
+
+    local $SIG{CHLD} = 'DEFAULT';
+
+    my $pid = fork();
+
+    return "fork failed: $!" if not defined $pid;
+
+    if ($pid == 0)
+    {
+	open(STDIN,  '<', '/dev/null');
+	open(STDOUT, '>', '/dev/null');
+	open(STDERR, '>', '/dev/null');
+
+	exec { $cmd[0] } @cmd
+	    or POSIX::_exit(127);
+    }
+
+    waitpid($pid, 0);
+
+    return ($? == 0) ? undef : "command failed (status $?): @cmd";
+}
+
+# Fetch one actual artifact <from> -> <to>, via the declared transport, else the
+# built-in ssh transport (string = one controlled shell; token list = shell-free),
+# else a local file copy.  Returns undef on success, an error string otherwise.
+sub _conversion_fetch
+{
+    my ($from, $to, $actual, $base_ctx) = @_;
+
+    # 1. explicit declared transport
+    if (ref $actual->{transport} eq 'HASH')
+    {
+	my $transport = $actual->{transport};
+	my $mode = defined $transport->{mode} ? $transport->{mode} : '';
+
+	if ($mode ne 'stdout' and $mode ne 'copy')
+	{
+	    return "transport.mode must be 'stdout' or 'copy'";
+	}
+
+	if (ref $transport->{args} ne 'ARRAY')
+	{
+	    return "transport needs an 'args' list";
+	}
+
+	my %ctx = (%$base_ctx, 'from' => $from, 'to' => $to);
+
+	my @cmd = eval { Heterarch::Test::Template::expand_args($transport->{args}, \%ctx); };
+
+	return "transport args: $@" if $@;
+
+	return ($mode eq 'stdout')
+	    ? _conversion_spawn_to_file($to, @cmd)
+	    : _conversion_spawn(@cmd);
+    }
+
+    # 2. built-in ssh transport: stdout of `<ssh> cat <from>` -> <to>
+    my $ssh = $actual->{ssh};
+
+    if (defined $ssh)
+    {
+	if (ref $ssh eq 'ARRAY')
+	{
+	    return _conversion_spawn_to_file($to, @$ssh, 'cat', $from);
+	}
+
+	# legacy string form: one controlled shell (back-compat)
+	my $command = "$ssh cat " . _conversion_shell_quote($from) . " > " . _conversion_shell_quote($to);
+
+	return (system($command) == 0) ? undef : "ssh fetch failed: $command";
+    }
+
+    # 3. built-in local copy (shell-free)
+    return (File::Copy::copy($from, $to)) ? undef : "copy '$from' -> '$to' failed: $!";
+}
+
 sub ct_conversion_verify
 {
     my ($command_test, $execution_context) = @_;
@@ -16701,30 +16813,81 @@ sub ct_conversion_verify
     my $workdir = (defined $global_config->{reporting_directory} ? $global_config->{reporting_directory} : '.') . "/timeline-actual/$mirror";
     make_path($workdir);
 
-    # fetch the actual raw (.trace + .log) as siblings <stem>.trace / <stem>.log
-    my $ssh = $actual->{ssh};
-    my $base = $actual->{base};
-    my $local_trace = "$workdir/$stem.trace";
-    my $local_log = "$workdir/$stem.log";
+    # fetch the actual artifact(s): a declared 'fetch' list, else the default
+    # <base>.trace (chain input) + <base>.log sibling.
+    my %fetch_ctx
+	= (
+	   'base'   => (defined $actual->{base} ? $actual->{base} : ''),
+	   'stem'   => $stem,
+	   'mirror' => $mirror,
+	   'type'   => (defined $conversion->{type} ? $conversion->{type} : ''),
+	  );
 
-    foreach my $pair ([ "$base.trace", $local_trace ], [ "$base.log", $local_log ])
     {
-	my ($remote, $local) = @$pair;
+	my $options = $conversion->{options} || {};
 
-	my $fetch = $ssh
-	    ? "$ssh cat " . _conversion_shell_quote($remote) . " > " . _conversion_shell_quote($local)
-	    : "cp "        . _conversion_shell_quote($remote) . " "   . _conversion_shell_quote($local);
-
-	if (system($fetch) != 0)
+	foreach my $k (keys %$options)
 	{
-	    $fail->("failed to fetch actual result: $fetch");
-
-	    return;
+	    $fetch_ctx{"opt.$k"} = $options->{$k};
 	}
     }
 
+    my $fetch_list = (ref $actual->{fetch} eq 'ARRAY' and @{ $actual->{fetch} })
+	? $actual->{fetch}
+	: [ { from => '{base}.trace', to => '{stem}.trace', input => 1 },
+	    { from => '{base}.log',   to => '{stem}.log' }, ];
+
+    my @inputs = grep { ref $_ eq 'HASH' and $_->{input} } @$fetch_list;
+
+    if (@inputs != 1)
+    {
+	$fail->("actual.fetch: exactly one entry must set 'input: true' (found " . scalar(@inputs) . ")");
+
+	return;
+    }
+
+    my $chain_input;
+
+    foreach my $entry (@$fetch_list)
+    {
+	if (ref $entry ne 'HASH' or not defined $entry->{from} or not defined $entry->{to})
+	{
+	    $fail->("actual.fetch: each entry needs 'from' and 'to'");
+
+	    return;
+	}
+
+	my $from = eval { Heterarch::Test::Template::interpolate($entry->{from}, \%fetch_ctx); };
+
+	if ($@) { $fail->("actual.fetch 'from': $@"); return; }
+
+	my $to_rel = eval { Heterarch::Test::Template::interpolate($entry->{to}, \%fetch_ctx); };
+
+	if ($@) { $fail->("actual.fetch 'to': $@"); return; }
+
+	if ($to_rel =~ m{^/} or $to_rel =~ m{(^|/)\.\.(/|$)})
+	{
+	    $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
+
+	    return;
+	}
+
+	my $to = "$workdir/$to_rel";
+
+	my $fetch_error = _conversion_fetch($from, $to, $actual, \%fetch_ctx);
+
+	if ($fetch_error)
+	{
+	    $fail->("failed to fetch actual result: $fetch_error");
+
+	    return;
+	}
+
+	$chain_input = $to if $entry->{input};
+    }
+
     # run the conversion chain on the actual (object resolved above)
-    my $chain_error = $object->run($local_trace, $workdir, $mirror);
+    my $chain_error = $object->run($chain_input, $workdir, $mirror);
 
     if ($chain_error)
     {
