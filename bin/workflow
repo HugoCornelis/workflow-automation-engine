@@ -2357,15 +2357,32 @@ use warnings;
 
 require YAML::PP;
 
-my \$workflow_filenames = eval { YAML::PP::LoadFile('$configuration_data_directory/workflow_filenames.yml'); };
+# Load an optional YAML configuration file.  An absent file is skipped silently;
+# a file that exists but has invalid YAML is a hard error (die), so its
+# definitions (targets, roles, ...) are never silently dropped.  The die is
+# caught by the engine's _init_do_eval_perl_file and surfaced via fp_status.
+sub _load_yaml_config
+{
+    my (\$path) = \@_;
 
-my \$node_configuration = eval { YAML::PP::LoadFile('$configuration_data_directory/node_configuration.yml'); };
+    return undef if not -e \$path;
 
-my \$project_settings = eval { YAML::PP::LoadFile('$configuration_data_directory/project_settings.yml'); };
+    my \$data = eval { YAML::PP::LoadFile(\$path); };
 
-my \$roles = eval { YAML::PP::LoadFile('$configuration_data_directory/roles.yml'); };
+    die \"*** Error: invalid YAML in '\$path': \$\@\" if \$\@;
 
-my \$targets = eval { YAML::PP::LoadFile('$configuration_data_directory/targets.yml'); };
+    return \$data;
+}
+
+my \$workflow_filenames = _load_yaml_config('$configuration_data_directory/workflow_filenames.yml');
+
+my \$node_configuration = _load_yaml_config('$configuration_data_directory/node_configuration.yml');
+
+my \$project_settings = _load_yaml_config('$configuration_data_directory/project_settings.yml');
+
+my \$roles = _load_yaml_config('$configuration_data_directory/roles.yml');
+
+my \$targets = _load_yaml_config('$configuration_data_directory/targets.yml');
 
 my \$configuration = {
 		      \%{ ref \$workflow_filenames eq 'HASH' ? \$workflow_filenames : {}; },
@@ -14203,9 +14220,15 @@ sub _init_do_eval_perl_file
 
     if (not -r "$filename")
     {
-	$status = "$global_program_name: *** Error: file '$filename' not found (because the file cannot be read)\n";
+	# A file that exists but cannot be read is a real misconfiguration
+	# (usually a permission problem) and must not be swallowed, or it later
+	# surfaces as a misleading "no targets".  An absent file stays silent,
+	# because some callers treat the configuration file as optional.
+	$status = (-e "$filename")
+	    ? "$global_program_name: *** Error: configuration file '$filename' exists but is not readable (permission problem?)\n"
+	    : undef;
 
-	return (undef, undef);
+	return (undef, $status);
     }
 
     # make sure perl does not complain about '.' not in the INC path
@@ -14454,15 +14477,6 @@ sub _init_do_eval_python_file
 
     if (not $error)
     {
-	# read the python file
-
-	my $python_code
-	    = do {
-		open my $fh, '<', $input_pathname;
-		local $/;
-		<$fh>;
-	    };
-
 	my $sources_configuration_directory = $global_field_project_configuration->{sources_configuration_directory};
 	# insert the code into a perl command file in the cache directory that binds it to the workflow core.
 
@@ -14573,6 +14587,41 @@ def assign_api_functions(exe_command, exe_command_array, exe_command_schedule, e
 
 ";
 
+	$api_bind_code .= <<'PYTHON_WORKFLOW_PLUGIN_LOADER';
+
+import sys as _workflow_sys
+import traceback as _workflow_traceback
+
+
+def _workflow_report_plugin_error(path):
+    # Print a clean Python traceback for a plugin load error: the real
+    # filename and line numbers, and only the frames inside the plugin (the
+    # loader's own '<string>' frame is dropped).
+    exc_type, exc_value, exc_tb = _workflow_sys.exc_info()
+    frames = [frame for frame in _workflow_traceback.extract_tb(exc_tb)
+              if frame.filename != '<string>']
+    _workflow_sys.stderr.write('*** Error in workflow plugin %s:\n' % path)
+    if frames:
+        _workflow_sys.stderr.write(''.join(_workflow_traceback.format_list(frames)))
+    _workflow_sys.stderr.write(''.join(_workflow_traceback.format_exception_only(exc_type, exc_value)))
+
+
+def _workflow_load_plugin(path):
+    # Load a workflow plugin by its real path, compiling it with that path so
+    # syntax and run-time errors report the correct file and line instead of
+    # the '<string>' location of the embedded Inline::Python block.  The plugin
+    # runs in the shared module namespace (so it sees
+    # global_technical_project_configuration and the bound API functions) and
+    # its functions are discovered and bound by Inline::Python as before.
+    try:
+        with open(path, 'r', encoding='utf-8') as plugin_file:
+            source = plugin_file.read()
+        exec(compile(source, path, 'exec'), globals())
+    except BaseException:
+        _workflow_report_plugin_error(path)
+        raise RuntimeError('workflow plugin %s failed to load (see traceback above)' % path) from None
+PYTHON_WORKFLOW_PLUGIN_LOADER
+
 	my $api_bind_call_code = "
 assign_api_functions(\\&Command::execute_shell_command, \\&Command::execute_shell_command_array, \\&Command::execute_command_schedule, \\&Command::execute_command_schedule_array, \\&Command::execute_shell_script_remote, \\&_python_print_to_stdout, \\&_python_print_to_stderr, \\&Command::_python_completor_generic_expander, \\&Command::_python_global_execution_context_get, \\&Command::_python_global_execution_context_set, \\&Command::_python_global_execution_context_exists, \\&Command::_python_global_execution_context_keys, \\&Command::_python_global_execution_context_is_mapping);
 
@@ -14640,7 +14689,19 @@ ___API_BIND_CALL_CODE___
 	    $commands_template_code =~ s(___API_BIND_CALL_CODE___)();
 	}
 
-	$commands_template_code =~ s(___YOUR_PYTHON_CODE_HERE___)($python_code);
+	# Embed a call to the shared loader instead of the plugin source itself, so
+	# errors report the plugin's real path and line rather than a '<string>'
+	# location with a line number shifted by the api-bind preamble.  Use the
+	# absolute path because the Inline build runs with the cache directory as cwd.
+	use Cwd qw(abs_path);
+
+	my $python_plugin_absolute_path = abs_path($input_pathname) || $input_pathname;
+	$python_plugin_absolute_path =~ s(\\)(\\\\)g;
+	$python_plugin_absolute_path =~ s(')(\\')g;
+
+	my $python_loader_call = "_workflow_load_plugin('$python_plugin_absolute_path')\n";
+
+	$commands_template_code =~ s(___YOUR_PYTHON_CODE_HERE___)($python_loader_call);
 
 	$input_pathname =~ m(.*/(.*));
 
@@ -17007,6 +17068,13 @@ options:
 
 ";
 
+	# Surface a deferred configuration error on the top-level --help path too:
+	# this exit is reached before the fp_status check further down.
+	if ($FieldProject::fp_status)
+	{
+	    print STDERR $FieldProject::fp_status;
+	}
+
 	exit 0;
     }
 
@@ -17186,6 +17254,15 @@ options:
 	}
 
 	print YAML::PP::Dump( { targets => $targets, }, );
+
+	# Surface a deferred configuration error (for example an unreadable
+	# <name>-configuration) before this early exit: it is reached before the
+	# fp_status check at the end of parse_command_line(), so the error would
+	# otherwise be lost and the user sees only the builtin target.
+	if ($FieldProject::fp_status)
+	{
+	    print STDERR $FieldProject::fp_status;
+	}
 
 	exit 0;
     }

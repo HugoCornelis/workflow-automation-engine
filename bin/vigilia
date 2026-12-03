@@ -3154,6 +3154,12 @@ sub cd_run
 	$command_test->rebless();
 
 	$command_test->ct_run_complete($execution_context, $executor);
+
+	#t it is not ok to call a main:: sub from within this package
+
+	#t should this be done with a registered call back?
+
+	main::ct_conversion_verify($command_test, $execution_context);
     }
 
     # repair the command test environment
@@ -15421,6 +15427,1693 @@ sub yaml_dump_string
     my $result = $processor->dump_string($data);
 
     return $result;
+}
+
+
+package main;
+
+# ======================================================================
+# Conversion dispatch + chain runner.
+#
+# A command_test may carry a 'conversion:' block:
+#
+#   conversion:
+#     type: linux-cpu-timeline      # names a package in %conversion_type_2_package
+#     input: <file>                 # raw artifact the command under test produced
+#     options: { format: ftrace, quantise_ms: 0.1 }
+#
+# vigilia dispatches the 'type' to a package (mirroring
+# figure_class_2_package) that runs an ordered chain of external "_2_"
+# programs, writing each stage into
+# <output>/derived-and-generated/<mirror>/<stage>/ with a mandatory
+# descriptor.yml and surfacing the benchmark stage under
+# <output>/benchmarks/<mirror>/<stage>/.
+#
+# <mirror> mirrors the specification path so committed golden
+# benchmark data and regenerated data share the same paths.  The
+# 'derive' subcommand runs the chain either for an explicit input or
+# for every selected command_test that carries a conversion block.
+# ======================================================================
+
+my $option_derive_help;
+my $option_derive_conversion_type;
+my $option_derive_input;
+my $option_derive_output_directory;
+my $option_derive_mirror;
+my %option_derive_options;
+
+$global_command_line_configuration->{command_configuration}->{known_commands}->{"derive"}
+    = {
+       description => "Run a specification's conversion chain to derive timelines / benchmarks from a result.",
+       executor => "main::harness_command_derive",
+       capture_stdout => 0,
+       help => {
+		synopsis => "$0 derive --conversion-type <type> --input <file> --output-directory <dir> [--mirror <path>] [--option k=v]...\n       $0 derive --output-directory <dir> [selection]   # walk specifications' conversion: blocks",
+		usage => "Runs the external conversion chain named by a conversion 'type'.\n"
+		    . "Explicit mode converts one --input (placed under --mirror); otherwise every\n"
+		    . "selected command_test carrying a 'conversion:' block is converted, mirrored\n"
+		    . "by its specification path.  Output goes under\n"
+		    . "<output-directory>/derived-and-generated/<mirror>/ and benchmarks/<mirror>/.\n",
+	       },
+       options => {
+		   "help!" => \$option_derive_help,
+		   "conversion-type=s" => \$option_derive_conversion_type,
+		   "input=s" => \$option_derive_input,
+		   "output-directory=s" => \$option_derive_output_directory,
+		   "mirror=s" => \$option_derive_mirror,
+		   "option=s%" => \%option_derive_options,
+		  },
+      };
+
+my $option_template_selftest_help;
+
+$global_command_line_configuration->{command_configuration}->{known_commands}->{"template-selftest"}
+    = {
+       description => "Self-test the declarative-chain string interpolation (timeline phase G0).",
+       executor => "main::harness_command_template_selftest",
+       capture_stdout => 0,
+       help => {
+		synopsis => "$0 template-selftest",
+		description => "Run the built-in interpolation checks and print pass/fail.  No side effects;\nnothing else uses this module yet (it is the foundation for the declarative\nconversion chains).\n",
+	       },
+       options => {
+		   "help!" => \$option_template_selftest_help,
+		  },
+      };
+
+# Built-in Perl conversion packages, keyed by type.  DEPRECATED as the way to add
+# a *new* domain: prefer a declarative chain (an inline conversion.chain or an entry
+# in %global_conversion_chains below), which needs no change to this file.  The
+# entries here remain the built-in reference (linux-cpu-timeline keeps its dual
+# ftrace/gap-log handling); a declarative chain of the same type shadows them.
+our $global_conversion_type_2_package
+    = {
+       'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu',
+      };
+
+# Declarative (data) chains, keyed by conversion type.  Empty by default, so the
+# built-in Perl packages above stay authoritative; a project populates this (or
+# uses an inline conversion.chain) to add a domain without touching bin/vigilia.
+# A declarative chain, or an inline chain, shadows a Perl package of the same name.
+our $global_conversion_chains
+    = {
+      };
+
+# Resolve a conversion block to a runnable object, in precedence order: an inline
+# declarative chain, a named declarative chain (shadows a Perl package of the same
+# type), else the built-in Perl package.  Returns ($object, $error_string).
+sub _resolve_conversion_object
+{
+    my ($conversion) = @_;
+
+    my $type = defined $conversion->{type} ? $conversion->{type} : '';
+    my $options = $conversion->{options} || {};
+
+    # 1. inline declarative chain
+    if (ref $conversion->{chain} eq 'ARRAY')
+    {
+	my $object = eval {
+	    Heterarch::Test::Conversion::Declarative->new
+		({ type => ($type ne '' ? $type : 'inline'), options => $options, stages => $conversion->{chain}, });
+	};
+
+	return (undef, "conversion: $@") if $@;
+
+	# build the chain now so a malformed chain fails here, not mid-run
+	eval { $object->chain(); 1; } or return (undef, "conversion: $@");
+
+	return ($object, undef);
+    }
+
+    # 2. named declarative chain
+    if ($type ne '' and ref $global_conversion_chains->{$type} eq 'ARRAY')
+    {
+	my $object = eval {
+	    Heterarch::Test::Conversion::Declarative->new
+		({ type => $type, options => $options, stages => $global_conversion_chains->{$type}, });
+	};
+
+	return (undef, "conversion: $@") if $@;
+
+	eval { $object->chain(); 1; } or return (undef, "conversion: $@");
+
+	return ($object, undef);
+    }
+
+    # 3. built-in Perl package
+    my $package = $global_conversion_type_2_package->{$type};
+
+    if (not $package)
+    {
+	return (undef, "derive: unknown conversion type '$type'");
+    }
+
+    return ($package->new({ type => $type, options => $options, }), undef);
+}
+
+sub _derive_run_conversion
+{
+    my ($conversion, $input, $output_directory, $mirror) = @_;
+
+    my ($object, $error) = _resolve_conversion_object($conversion);
+
+    if ($error)
+    {
+	print "$0: derive: $error\n";
+
+	return $error;
+    }
+
+    return $object->run($input, $output_directory, $mirror);
+}
+
+sub harness_command_template_selftest
+{
+    my $harness_command_definition = shift;
+    my $command = shift;
+    my $arguments = shift;
+    my $reporter = shift;
+
+    my $fails = 0;
+
+    my $check = sub {
+	my ($label, $got, $want) = @_;
+
+	my $g = defined $got ? $got : '<undef>';
+
+	if ($g ne $want)
+	{
+	    print "template-selftest: FAIL $label: got '$g' want '$want'\n";
+	    $fails++;
+	}
+    };
+
+    my $check_dies = sub {
+	my ($label, $code) = @_;
+
+	my $ok = eval { $code->(); 1; };
+
+	if ($ok)
+	{
+	    print "template-selftest: FAIL $label: expected a fatal error, got none\n";
+	    $fails++;
+	}
+    };
+
+    my $ctx
+	= {
+	   'input'  => '/raw/TG6-case1.trace',
+	   'output' => '/d/TG6-case1.cpu-timeline',
+	   'stem'   => 'TG6-case1',
+	   'opt.quantise_ms' => 0.1,
+	  };
+
+    $check->('plain',         Heterarch::Test::Template::interpolate('{input}', $ctx), '/raw/TG6-case1.trace');
+    $check->('dotted',        Heterarch::Test::Template::interpolate('{opt.quantise_ms}', $ctx), '0.1');
+    $check->('default-used',  Heterarch::Test::Template::interpolate('{opt.format:ftrace}', $ctx), 'ftrace');
+    $check->('default-skip',  Heterarch::Test::Template::interpolate('{stem:X}', $ctx), 'TG6-case1');
+    $check->('literal-brace', Heterarch::Test::Template::interpolate('a{{b}}c', $ctx), 'a{b}c');
+    $check->('mixed',         Heterarch::Test::Template::interpolate('--o={output}', $ctx), '--o=/d/TG6-case1.cpu-timeline');
+
+    $check_dies->('undefined-no-default', sub { Heterarch::Test::Template::interpolate('{opt.missing}', $ctx); });
+    $check_dies->('stray-close',          sub { Heterarch::Test::Template::interpolate('a}b', $ctx); });
+    $check_dies->('unterminated',         sub { Heterarch::Test::Template::interpolate('a{b', $ctx); });
+
+    my @args = Heterarch::Test::Template::expand_args
+	([ '{input}', '-o', '{output}', '--quantise-ms', '{opt.quantise_ms:0.1}' ], $ctx);
+
+    $check->('expand_args', join(' ', @args),
+	     '/raw/TG6-case1.trace -o /d/TG6-case1.cpu-timeline --quantise-ms 0.1');
+    $check->('arg-count', scalar(@args), '5');
+
+    if ($fails)
+    {
+	print "template-selftest: $fails failure(s)\n";
+
+	return "template-selftest: $fails check(s) failed";
+    }
+
+    print "template-selftest: all checks passed\n";
+
+    return '';
+}
+
+
+sub harness_command_derive
+{
+    my $harness_command_definition = shift;
+    my $command = shift;
+    my $arguments = shift;
+    my $reporter = shift;
+
+    # --- explicit single-conversion mode --------------------------------
+    if (defined $option_derive_conversion_type or defined $option_derive_input)
+    {
+	if (not (defined $option_derive_conversion_type
+		 and defined $option_derive_input
+		 and defined $option_derive_output_directory))
+	{
+	    print "$0: derive: --conversion-type, --input and --output-directory are all required in explicit mode.\n";
+
+	    return "derive: missing required option";
+	}
+
+	my $error = _derive_run_conversion
+	    (
+	     { type => $option_derive_conversion_type, options => \%option_derive_options, },
+	     $option_derive_input,
+	     $option_derive_output_directory,
+	     (defined $option_derive_mirror ? $option_derive_mirror : ''),
+	    );
+
+	if ($error)
+	{
+	    print "$0: derive: $error\n";
+
+	    return $error;
+	}
+
+	print "$0: derive: wrote conversion of '$option_derive_input' under '$option_derive_output_directory'.\n";
+
+	return '';
+    }
+
+    # --- specification-walking mode -------------------------------------
+    my $output_base = defined $option_derive_output_directory
+	? $option_derive_output_directory
+	: ($global_config->{reporting_directory} || '.');
+
+    my $test_library = Heterarch::Test::Library->new($global_config->{tests_directory}, $reporter, );
+
+    $test_library->tl_construct($arguments);
+
+    $test_library->tl_expand($reporter);
+
+    my $library_error = $test_library->tl_validate();
+
+    if ($library_error)
+    {
+	die "$0: *** Test Library Error: $library_error";
+    }
+
+    my $count = 0;
+
+    foreach my $module_definition (@{ $test_library->{test_modules} || [] })
+    {
+	# mirror the specification path: the module name (its summary path with
+	# the trailing /summary.yml removed) plus the command_test name.
+	my $module_mirror = $module_definition->{name} // '';
+
+	$module_mirror =~ s{/summary\.ya?ml$}{};
+
+	$module_mirror =~ s{\.ya?ml$}{};
+
+	foreach my $command_definition (@{ $module_definition->{command_definitions} || [] })
+	{
+	    foreach my $command_test (@{ $command_definition->{command_tests} || [] })
+	    {
+		my $conversion = $command_test->{conversion};
+
+		next if not $conversion;
+
+		my $test_name = $command_test->{name}
+		    // $command_test->{context_path}
+		    // "unnamed";
+
+		my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
+
+		# keep the mirror hierarchy (slashes) but neutralise other odd chars
+		$mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
+
+		my $error = _derive_run_conversion
+		    (
+		     $conversion,
+		     $conversion->{input},
+		     $output_base,
+		     $mirror,
+		    );
+
+		if ($error)
+		{
+		    print "$0: derive: $error\n";
+
+		    return $error;
+		}
+
+		$count++;
+	    }
+	}
+    }
+
+    print "$0: derive: ran $count conversion(s) under '$output_base'.\n";
+
+    return '';
+}
+
+
+package Heterarch::Test::Template;
+
+# Flat string interpolation for declarative conversion chains (timeline phase G0).
+#
+# Placeholders:  {name}  or  {name:default}, where <name> is a context key, which
+# may be dotted (e.g. opt.quantise_ms).  {{ and }} are literal braces.  An unknown
+# key with no default is a fatal error (fail loud).
+#
+# This is interpolation ONLY -- there is no expression language, no conditional,
+# and no iteration (see the analysis doc, "No conditional logic in the declarative
+# layer").  An args list is expanded element by element; each element yields
+# exactly one argument (no splitting, no shell).
+#
+# No 'use strict'/'use warnings' here on purpose: those are file-scoped pragmas and
+# must not be imposed on the rest of this (pre-strict) script.  Every sub below is
+# lexical-clean regardless.
+
+sub interpolate
+{
+    my ($template, $context) = @_;
+
+    $context = {} if not defined $context;
+
+    my $out = '';
+    my $i = 0;
+    my $len = length $template;
+
+    while ($i < $len)
+    {
+	my $c = substr($template, $i, 1);
+
+	if ($c eq '{' and substr($template, $i + 1, 1) eq '{')
+	{
+	    $out .= '{'; $i += 2; next;
+	}
+
+	if ($c eq '}' and substr($template, $i + 1, 1) eq '}')
+	{
+	    $out .= '}'; $i += 2; next;
+	}
+
+	if ($c eq '{')
+	{
+	    my $close = index($template, '}', $i + 1);
+
+	    if ($close < 0)
+	    {
+		die "template: unterminated '{' in '$template'\n";
+	    }
+
+	    my $spec = substr($template, $i + 1, $close - $i - 1);
+
+	    my ($key, $default);
+	    my $colon = index($spec, ':');
+
+	    if ($colon >= 0)
+	    {
+		$key = substr($spec, 0, $colon);
+		$default = substr($spec, $colon + 1);
+	    }
+	    else
+	    {
+		$key = $spec;
+	    }
+
+	    $key =~ s/^\s+//;
+	    $key =~ s/\s+$//;
+
+	    if (exists $context->{$key} and defined $context->{$key})
+	    {
+		$out .= Heterarch::Test::Template::_stringify($context->{$key});
+	    }
+	    elsif (defined $default)
+	    {
+		$out .= $default;
+	    }
+	    else
+	    {
+		die "template: undefined placeholder '{$key}' and no default (in '$template')\n";
+	    }
+
+	    $i = $close + 1;
+	    next;
+	}
+
+	if ($c eq '}')
+	{
+	    die "template: stray '}' in '$template' (use '}}' for a literal)\n";
+	}
+
+	$out .= $c;
+	$i++;
+    }
+
+    return $out;
+}
+
+sub _stringify
+{
+    my $v = shift;
+
+    if (ref $v)
+    {
+	die "template: cannot interpolate a " . ref($v) . " reference\n";
+    }
+
+    return "$v";
+}
+
+# Expand a list of template-strings into an argument list: one argument per element,
+# no groups and no iteration.  A non-string element is a spec error.
+sub expand_args
+{
+    my ($templates, $context) = @_;
+
+    my @out;
+
+    foreach my $t (@{ $templates || [] })
+    {
+	if (ref $t)
+	{
+	    die "template: args element must be a string (no groups/iteration), got a " . ref($t) . "\n";
+	}
+
+	push @out, Heterarch::Test::Template::interpolate($t, $context);
+    }
+
+    return @out;
+}
+
+
+package Heterarch::Test::Conversion;
+
+# Base class for a specification's conversion chain.  A chain is an ordered list
+# of external "_2_" stages; each stage reads the previous artifact and writes a
+# new one into its own directory under derived-and-generated/<mirror>/, with a
+# descriptor.
+
+use File::Path qw( make_path );
+use File::Basename qw( basename dirname );
+use File::Copy qw( copy );
+
+sub new
+{
+    my $package = shift;
+
+    my $definition = shift;   # { type => ..., options => { ... } }
+
+    my $self
+	= {
+	   definition => $definition,
+	   options => $definition->{options} || {},
+	  };
+
+    bless $self, $package;
+
+    return $self;
+}
+
+# Subclasses override chain() to return a list of stage hashes, each:
+#   { name, program, benchmark => 0|1, description, explanation, make_args => sub }
+sub chain
+{
+    return [];
+}
+
+# Locate an external "_2_" program: next to this script if present (in-tree /
+# uninstalled), otherwise assume it is on PATH (installed via dist_bin_SCRIPTS).
+sub _program_path
+{
+    my $self = shift;
+
+    my $program = shift;
+
+    my $beside = dirname($0) . "/$program";
+
+    return -x $beside ? $beside : $program;
+}
+
+sub run
+{
+    my $self = shift;
+
+    my $input = shift;              # path to the raw input artifact
+
+    my $output_base = shift;        # base output directory (the vigilia tree)
+
+    my $mirror = shift;             # specification-mirror subpath (may be empty)
+
+    $mirror = '' if not defined $mirror;
+
+    my $sep = $mirror ne '' ? "/$mirror" : '';
+
+    if (not -e $input)
+    {
+	return "conversion: input '$input' does not exist";
+    }
+
+    my $current_input = $input;
+
+    foreach my $stage (@{ $self->chain() })
+    {
+	my $stage_name = $stage->{name};
+
+	my $stage_dir = "$output_base/derived-and-generated$sep/$stage_name";
+
+	make_path($stage_dir);
+
+	( my $stem = basename($current_input) ) =~ s/\.[^.]+$//;
+
+	my $ext = exists $stage->{extension} ? $stage->{extension} : $stage_name;
+
+	my $output_file = "$stage_dir/$stem.$ext";
+
+	my $program = $self->_program_path($stage->{program});
+
+	my @args = $stage->{make_args}->($self, $current_input, $output_file);
+
+	my @command = ( $program, @args );
+
+	my $status = system(@command);
+
+	if ($status != 0)
+	{
+	    return "conversion stage '$stage_name': '" . (join ' ', @command) . "' failed (status $status)";
+	}
+
+	my $descriptor
+	    = {
+	       description => $stage->{description} || "$stage_name stage output",
+	       explanation => $stage->{explanation} || "Produced by $stage->{program} from the previous stage.",
+	       documentation => $stage->{documentation} || '',
+	       tags => $stage->{tags} || [ 'derived', $self->{definition}->{type}, $stage_name, ],
+	      };
+
+	if ($stage->{benchmark})
+	{
+	    $descriptor->{benchmark}
+		= $stage->{benchmark_reason}
+		|| "comparison-subject stage of the $self->{definition}->{type} chain";
+	}
+
+	Utilities::yaml_dump_file("$stage_dir/descriptor.yml", $descriptor);
+
+	# a benchmark stage is also surfaced under benchmarks/<mirror>/
+	if ($stage->{benchmark})
+	{
+	    my $benchmark_dir = "$output_base/benchmarks$sep/$stage_name";
+
+	    make_path($benchmark_dir);
+
+	    copy($output_file, "$benchmark_dir/" . basename($output_file));
+
+	    Utilities::yaml_dump_file("$benchmark_dir/descriptor.yml", $descriptor);
+	}
+
+	$current_input = $output_file;
+    }
+
+    return undef;
+}
+
+
+package Heterarch::Test::Conversion::LinuxCpu;
+
+our @ISA = ( "Heterarch::Test::Conversion" );
+
+sub chain
+{
+    my $self = shift;
+
+    my $format = $self->{options}->{format} || 'ftrace';
+
+    my @stages;
+
+    # For ftrace input, annotate first: prepend the process header the
+    # timeline converter needs (ftrace_2_annotated reads the raw trace
+    # and its sibling .log).  Gap-log input needs no annotation.
+
+    if ($format eq 'ftrace')
+    {
+	push @stages,
+	    {
+	     name => 'annotated',
+	     program => 'ftrace_2_annotated',
+	     benchmark => 0,
+	     description => 'annotated ftrace',
+	     explanation => 'Raw ftrace with the "# Processes (by priority ...)" header prepended by ftrace_2_annotated (from the run log).',
+	     make_args => sub {
+		 my ($self, $input, $output_file) = @_;
+
+		 return ( $input, '-o', $output_file, );
+	     },
+	    };
+    }
+
+    push @stages,
+	{
+	 name => 'cpu-timeline',
+	 program => 'cpu_trace_2_timeline',
+	 benchmark => 1,
+	 description => 'Canonical CPU timeline',
+	 explanation => 'Per-process run intervals (or a gap series) folded from the raw scheduler result by cpu_trace_2_timeline.',
+	 make_args => sub {
+	     my ($self, $input, $output_file) = @_;
+
+	     my $options = $self->{options} || {};
+
+	     my @args = ( $input, '-o', $output_file, );
+
+	     if (defined $options->{format})
+	     {
+		 push @args, '--format', $options->{format};
+	     }
+
+	     if (defined $options->{quantise_ms})
+	     {
+		 push @args, '--quantise-ms', $options->{quantise_ms};
+	     }
+
+	     return @args;
+	 },
+	};
+
+    push @stages,
+	{
+	 name => 'figure',
+	 extension => 'svg',
+	 program => 'cpu_timeline_2_figure',
+	 benchmark => 0,
+	 render => { media_type => 'image/svg+xml' },
+	 description => 'CPU timeline figure (SVG)',
+	 explanation => 'Gantt/step SVG of the canonical timeline, rendered by cpu_timeline_2_figure.',
+	 make_args => sub {
+	     my ($self, $input, $output_file) = @_;
+
+	     return ( $input, '-o', $output_file, );
+	 },
+	};
+
+    return \@stages;
+}
+
+
+package Heterarch::Test::Conversion::Declarative;
+
+# A conversion whose chain is declared as data (timeline phase G1) rather than
+# coded in Perl.  It lowers each declared stage into the same stage hash
+# Conversion::run already consumes, so the run loop, descriptor writing and
+# benchmark copy are entirely unchanged.  Stage 'args' are flat template-strings
+# expanded by Heterarch::Test::Template -- no conditionals, no iteration.
+
+our @ISA = ( "Heterarch::Test::Conversion" );
+
+use File::Basename qw( );   # use the fully-qualified File::Basename::basename below
+
+# The base run() signature does not carry the mirror into make_args; stash it on
+# the object so the per-stage template context can expose {mirror}.
+sub run
+{
+    my ($self, $input, $output_base, $mirror) = @_;
+
+    $self->{current_mirror} = defined $mirror ? $mirror : '';
+
+    return $self->SUPER::run($input, $output_base, $mirror);
+}
+
+sub chain
+{
+    my $self = shift;
+
+    my $declared = $self->{definition}->{stages};
+
+    if (ref $declared ne 'ARRAY' or not @$declared)
+    {
+	die "declarative chain: 'stages' must be a non-empty list\n";
+    }
+
+    my $previous_produces;
+    my @stages;
+
+    foreach my $s (@$declared)
+    {
+	if (ref $s ne 'HASH')
+	{
+	    die "declarative chain: each stage must be a mapping\n";
+	}
+
+	my $name = $s->{name};
+
+	if (not defined $name or $name !~ m{^[A-Za-z0-9._-]+$})
+	{
+	    die "declarative chain: a stage is missing a valid 'name'\n";
+	}
+
+	my $program = $s->{program};
+
+	if (not defined $program or $program !~ m{^[A-Za-z0-9._-]+$})
+	{
+	    die "declarative chain: stage '$name' needs a bare 'program' (no slashes)\n";
+	}
+
+	if (ref $s->{args} ne 'ARRAY')
+	{
+	    die "declarative chain: stage '$name' needs an 'args' list\n";
+	}
+
+	my $extension = exists $s->{extension} ? $s->{extension} : $name;
+	my $produces  = defined $s->{produces} ? $s->{produces} : $name;
+
+	# typed pipeline: a declared 'consumes' must match the upstream 'produces'
+	if (defined $previous_produces
+	    and defined $s->{consumes}
+	    and $s->{consumes} ne $previous_produces)
+	{
+	    die "declarative chain: stage '$name' consumes '$s->{consumes}' but the previous stage produces '$previous_produces'\n";
+	}
+
+	my $stage_args = $s->{args};
+
+	my $stage_entry
+	    = {
+	       name => $name,
+	       program => $program,
+	       extension => $extension,
+	       benchmark => ($s->{benchmark} ? 1 : 0),
+	       make_args => sub {
+		   my ($conv, $stage_input, $stage_output) = @_;
+
+		   my $ctx = $conv->_template_context($stage_input, $stage_output, $name, $extension, $produces);
+
+		   return Heterarch::Test::Template::expand_args($stage_args, $ctx);
+	       },
+	      };
+
+	$stage_entry->{benchmark_reason} = $s->{benchmark_reason} if defined $s->{benchmark_reason};
+	$stage_entry->{description}      = $s->{description}      if defined $s->{description};
+	$stage_entry->{explanation}      = $s->{explanation}      if defined $s->{explanation};
+	$stage_entry->{documentation}    = $s->{documentation}    if defined $s->{documentation};
+	$stage_entry->{tags}             = $s->{tags}             if defined $s->{tags};
+	$stage_entry->{render}           = $s->{render}           if defined $s->{render};
+
+	push @stages, $stage_entry;
+
+	$previous_produces = $produces;
+    }
+
+    return \@stages;
+}
+
+# Build the interpolation context for one stage's args.
+sub _template_context
+{
+    my ($self, $input, $output, $stage_name, $extension, $produces) = @_;
+
+    ( my $stem = File::Basename::basename($input) ) =~ s/\.[^.]+$//;
+
+    my $ctx
+	= {
+	   'input'    => $input,
+	   'output'   => $output,
+	   'stem'     => $stem,
+	   'mirror'   => (defined $self->{current_mirror} ? $self->{current_mirror} : ''),
+	   'type'     => (defined $self->{definition}->{type} ? $self->{definition}->{type} : ''),
+	   'stage'    => $stage_name,
+	   'ext'      => $extension,
+	   'produces' => $produces,
+	  };
+
+    my $options = $self->{options} || {};
+
+    foreach my $k (keys %$options)
+    {
+	$ctx->{"opt.$k"} = $options->{$k};
+    }
+
+    return $ctx;
+}
+
+
+package main;
+
+# ======================================================================
+# Phase 5: assemble two timeline documents (expected vs actual).
+#
+# 'vigilia timelines-document' walks the 'conversion:' cases and writes two
+# self-contained HTML files with the per-case timeline SVGs inlined:
+#   <package>-expected.html  -- the behaviour guide: expected timelines, derived
+#                               from the committed raws (the conversion chain).
+#   <package>-actual.html    -- the observed run: actual timelines, located under
+#                               --actual-from (default: the reporting directory's
+#                               timeline-actual tree that run-tests produced).
+# HTML only; no rendering backend.
+# ======================================================================
+
+my $option_tldoc_help;
+my $option_tldoc_output_directory;
+my $option_tldoc_actual_from;
+my $option_tldoc_expected_only;
+
+$global_command_line_configuration->{command_configuration}->{known_commands}->{"timelines-document"}
+    = {
+       description => "Assemble expected and actual timeline HTML documents from the conversion cases.",
+       executor => "main::harness_command_timelines_document",
+       capture_stdout => 0,
+       help => {
+		synopsis => "$0 timelines-document --output-directory <dir> [--actual-from <root>] [--expected-only]",
+		usage => "Walks the specifications' 'conversion:' cases and writes two HTML\n"
+		    . "documents: <package>-expected.html (expected timelines, derived from the\n"
+		    . "committed raws) and <package>-actual.html (actual timelines located under\n"
+		    . "--actual-from, default the reporting directory's timeline-actual tree).\n"
+		    . "With --expected-only, only the expected document is written and the actual\n"
+		    . "side is not located (for headless / CI use, where no run is available).\n"
+		    . "Each case's SVG is inlined; HTML only.\n",
+	       },
+       options => {
+		   "help!" => \$option_tldoc_help,
+		   "output-directory=s" => \$option_tldoc_output_directory,
+		   "actual-from=s" => \$option_tldoc_actual_from,
+		   "expected-only!" => \$option_tldoc_expected_only,
+		  },
+      };
+
+sub _tldoc_html_escape
+{
+    my $s = shift;
+
+    $s = defined $s ? $s : '';
+
+    $s =~ s/&/&amp;/g;
+    $s =~ s/</&lt;/g;
+    $s =~ s/>/&gt;/g;
+
+    return $s;
+}
+
+sub _tldoc_slurp
+{
+    my $path = shift;
+
+    local $/;
+
+    open(my $fh, '<', $path) or return undef;
+
+    my $content = <$fh>;
+
+    close($fh);
+
+    return $content;
+}
+
+sub _tldoc_find_actual
+{
+    my ($root, $mirror, $stem, $render) = @_;
+
+    return undef if not defined $root;
+    return undef if not $render;
+
+    my $name = $render->{name};
+    my $ext = $render->{ext};
+    my $leaf = "$stem.$ext";
+
+    foreach my $candidate (
+	"$root/$mirror/$name/$leaf",
+	"$root/timeline-actual/$mirror/derived-and-generated/$mirror/$name/$leaf",
+	"$root/$mirror/derived-and-generated/$mirror/$name/$leaf",
+       )
+    {
+	return $candidate if -e $candidate;
+    }
+
+    # recursive fallback: a <stem>.<ext> inside a '<name>' directory
+    my $found;
+
+    use File::Find;
+
+    find
+	(
+	 sub {
+	     return if $found;
+
+	     if ($_ eq $leaf and $File::Find::dir =~ m{/\Q$name\E$})
+	     {
+		 $found = $File::Find::name;
+	     }
+	 },
+	 $root,
+	);
+
+    return $found;
+}
+
+# Read a file's raw bytes and base64-encode them on a single line (for data URIs).
+sub _tldoc_base64
+{
+    my $path = shift;
+
+    open(my $fh, '<:raw', $path) or return '';
+
+    local $/;
+    my $data = <$fh>;
+
+    close($fh);
+
+    require MIME::Base64;
+
+    return MIME::Base64::encode_base64(defined $data ? $data : '', '');
+}
+
+# Embed one artifact inline by media type, keeping the document self-contained.
+sub _tldoc_embed
+{
+    my ($path, $media_type, $alt) = @_;
+
+    $media_type = '' if not defined $media_type;
+
+    if ($media_type eq 'image/svg+xml')
+    {
+	my $svg = _tldoc_slurp($path);
+
+	# drop the XML/doctype preamble if any; inline the <svg> element
+	$svg =~ s/^.*?(<svg)/$1/s;
+
+	return $svg;
+    }
+
+    if ($media_type eq 'text/html')
+    {
+	my $html = _tldoc_slurp($path);
+
+	return "<iframe sandbox style=\"width:100%;height:400px;border:1px solid #ccc\" srcdoc=\""
+	    . _tldoc_html_escape($html) . "\"></iframe>\n";
+    }
+
+    if ($media_type =~ m{^image/})
+    {
+	my $b64 = _tldoc_base64($path);
+
+	return "<img alt=\"" . _tldoc_html_escape($alt) . "\" src=\"data:$media_type;base64,$b64\">\n";
+    }
+
+    if ($media_type eq 'application/pdf')
+    {
+	my $b64 = _tldoc_base64($path);
+
+	return "<object type=\"application/pdf\" data=\"data:application/pdf;base64,$b64\" style=\"width:100%;height:600px\">"
+	    . "<a href=\"data:application/pdf;base64,$b64\">PDF</a></object>\n";
+    }
+
+    return "<p class=\"missing\">(unrecognised media type " . _tldoc_html_escape($media_type) . ")</p>\n";
+}
+
+sub _tldoc_write_html
+{
+    my ($path, $side, $cases, $heading) = @_;
+
+    $heading = 'timelines' if not defined $heading;
+
+    open(my $fh, '>', $path) or die "$0: cannot write $path\n";
+
+    print $fh "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n";
+    print $fh "<title>" . _tldoc_html_escape("$heading -- $side") . "</title>\n";
+    print $fh "<style>body{font-family:sans-serif;margin:2rem;max-width:1000px}"
+	. "h1{font-size:1.4rem}section{margin:1.5rem 0;padding:1rem;border:1px solid #ddd;border-radius:6px}"
+	. "h2{font-size:1.1rem;margin:0 0 .3rem}.meta{color:#555;font-size:.9rem;margin:0 0 .6rem}"
+	. "img,object{max-width:100%}.missing{color:#a00}</style>\n</head><body>\n";
+    print $fh "<h1>" . _tldoc_html_escape($heading) . " &mdash; " . _tldoc_html_escape($side) . "</h1>\n";
+
+    foreach my $case (@$cases)
+    {
+	print $fh "<section>\n";
+	print $fh "<h2>" . _tldoc_html_escape($case->{mirror}) . "</h2>\n";
+	print $fh "<p class=\"meta\">" . _tldoc_html_escape($case->{description})
+	    . " &middot; type " . _tldoc_html_escape($case->{type}) . "</p>\n";
+
+	my $artifact = $case->{"${side}_artifact"};
+
+	if (defined $artifact and defined $artifact->{path} and -e $artifact->{path})
+	{
+	    print $fh _tldoc_embed($artifact->{path}, $artifact->{media_type}, $case->{mirror});
+	}
+	else
+	{
+	    print $fh "<p class=\"missing\">(no $side artifact available)</p>\n";
+	}
+
+	print $fh "</section>\n";
+    }
+
+    print $fh "</body></html>\n";
+
+    close($fh);
+}
+
+sub harness_command_timelines_document
+{
+    my $harness_command_definition = shift;
+    my $command = shift;
+    my $arguments = shift;
+    my $reporter = shift;
+
+    use File::Path qw( make_path );
+    use File::Basename qw( basename );
+
+    my $out_dir = defined $option_tldoc_output_directory
+	? $option_tldoc_output_directory
+	: (defined $global_config->{reporting_directory} ? $global_config->{reporting_directory} : '.');
+
+    make_path($out_dir);
+
+    my $actual_root = defined $option_tldoc_actual_from
+	? $option_tldoc_actual_from
+	: (defined $global_config->{reporting_directory} ? $global_config->{reporting_directory} : '.');
+
+    my $expected_work = "$out_dir/timelines-expected";
+
+    my $test_library = Heterarch::Test::Library->new($global_config->{tests_directory}, $reporter, );
+
+    $test_library->tl_construct($arguments);
+
+    $test_library->tl_expand($reporter);
+
+    my $library_error = $test_library->tl_validate();
+
+    if ($library_error)
+    {
+	die "$0: *** Test Library Error: $library_error";
+    }
+
+    my @cases;
+
+    foreach my $module_definition (@{ $test_library->{test_modules} || [] })
+    {
+	( my $module_mirror = (defined $module_definition->{name} ? $module_definition->{name} : '') ) =~ s{/summary\.ya?ml$}{};
+	$module_mirror =~ s{\.ya?ml$}{};
+
+	foreach my $command_definition (@{ $module_definition->{command_definitions} || [] })
+	{
+	    foreach my $command_test (@{ $command_definition->{command_tests} || [] })
+	    {
+		my $conversion = $command_test->{conversion};
+
+		next if not $conversion;
+
+		my $test_name = defined $command_test->{name} ? $command_test->{name} : 'unnamed';
+
+		my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
+		$mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
+
+		( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
+
+		# expected: derive the chain on the committed raw
+		my $expected_artifact;
+		my $actual_artifact;
+
+		my ($object, $resolve_error) = _resolve_conversion_object($conversion);
+
+		# the renderable stage (render:, else legacy figure/.svg) gives both the
+		# path to look for and the media type to embed it with
+		my $render = ($object and not $resolve_error) ? _conversion_render_stage($object) : undef;
+
+		if ($object and not $resolve_error)
+		{
+		    my $chain_error = $object->run($conversion->{input}, $expected_work, $mirror);
+
+		    if (not $chain_error and $render)
+		    {
+			my $candidate = "$expected_work/derived-and-generated/$mirror/$render->{name}/$stem.$render->{ext}";
+
+			$expected_artifact = { path => $candidate, media_type => $render->{media_type} } if -e $candidate;
+		    }
+		}
+
+		# actual: locate the rendered artifact produced by a run
+		if ($render and not $option_tldoc_expected_only)
+		{
+		    my $actual_path = _tldoc_find_actual($actual_root, $mirror, $stem, $render);
+
+		    $actual_artifact = { path => $actual_path, media_type => $render->{media_type} } if defined $actual_path;
+		}
+
+		push @cases,
+		    {
+		     mirror => $mirror,
+		     type => (defined $conversion->{type} ? $conversion->{type} : ''),
+		     description => (defined $command_test->{description} ? $command_test->{description} : ''),
+		     expected_artifact => $expected_artifact,
+		     actual_artifact => $actual_artifact,
+		    };
+	    }
+	}
+    }
+
+    my $package_name = (ref $global_config->{package} eq 'HASH' && defined $global_config->{package}->{name})
+	? $global_config->{package}->{name} : 'timelines';
+
+    my $expected_html = "$out_dir/$package_name-expected.html";
+    my $actual_html = "$out_dir/$package_name-actual.html";
+
+    my $heading = "$package_name figures";
+
+    _tldoc_write_html($expected_html, 'expected', \@cases, $heading);
+
+    if ($option_tldoc_expected_only)
+    {
+        print "$0: timelines-document: wrote $expected_html (" . scalar(@cases) . " case(s), expected only).\n";
+    }
+    else
+    {
+        _tldoc_write_html($actual_html, 'actual', \@cases, $heading);
+
+        print "$0: timelines-document: wrote $expected_html and $actual_html (" . scalar(@cases) . " case(s)).\n";
+    }
+
+    return '';
+}
+
+
+package main;
+
+# ======================================================================
+# Phase 3-wire: convert-then-compare in run-tests.
+#
+# After a command_test runs, if it carries a 'conversion:' block with an
+# 'actual:' source, fetch the freshly produced raw result from the guest, run
+# the same conversion chain on it, and compare the resulting canonical timeline
+# against the committed benchmark with the declared tolerance. A mismatch is
+# reported as a command_test error. No 'actual:' -> no-op (derive/adopt only).
+#
+#   conversion:
+#     type: linux-cpu-timeline
+#     input: vigilia/raw/.../TG6-case1.trace        # expected source (derive/adopt)
+#     actual:
+#       ssh: "sshpass -p boeing ssh -p 2222 boeing@localhost"   # omit for a local base
+#       base: /tmp/tg6-case1-timeline               # capture --out -> base.trace/.log
+#     options: { format: ftrace, quantise_ms: 0.1 }
+#     tolerance: { default_ms: 1.0, columns: { run_start_ms: 2.0 } }
+# ======================================================================
+
+sub _conversion_program
+{
+    my $program = shift;
+
+    use File::Basename qw( dirname );
+
+    my $beside = dirname($0) . "/$program";
+
+    return -x $beside ? $beside : $program;
+}
+
+sub _conversion_shell_quote
+{
+    my $s = shift;
+
+    $s =~ s/'/'\\''/g;
+
+    return "'$s'";
+}
+
+# Map a file extension to an embeddable media type (undef if unknown).
+sub _media_type_for_ext
+{
+    my $ext = lc(defined $_[0] ? $_[0] : '');
+
+    my %map
+	= (
+	   'svg'  => 'image/svg+xml',
+	   'png'  => 'image/png',
+	   'jpg'  => 'image/jpeg',
+	   'jpeg' => 'image/jpeg',
+	   'gif'  => 'image/gif',
+	   'webp' => 'image/webp',
+	   'pdf'  => 'application/pdf',
+	   'html' => 'text/html',
+	   'htm'  => 'text/html',
+	  );
+
+    return $map{$ext};
+}
+
+# Which stage is the embeddable artifact for a document: the stage with a truthy
+# 'render' (media type from render.media_type or inferred from the extension),
+# else the legacy 'figure'/.svg convention.  Returns { name, ext, media_type } or
+# undef if the chain has no renderable.
+sub _conversion_render_stage
+{
+    my ($object) = @_;
+
+    my $chain = eval { $object->chain(); };
+
+    return undef if $@ or ref $chain ne 'ARRAY';
+
+    my ($stage) = grep { $_->{render} } @$chain;
+
+    if (not $stage)
+    {
+	# legacy fallback: a 'figure' stage emitting svg
+	($stage) = grep { defined $_->{name} and $_->{name} eq 'figure' } @$chain;
+
+	return undef if not $stage;
+
+	my $ext = exists $stage->{extension} ? $stage->{extension} : $stage->{name};
+
+	return { name => $stage->{name}, ext => $ext, media_type => 'image/svg+xml' };
+    }
+
+    my $name = $stage->{name};
+    my $ext = exists $stage->{extension} ? $stage->{extension} : $name;
+
+    my $render = $stage->{render};
+
+    my $media_type = (ref $render eq 'HASH' and defined $render->{media_type})
+	? $render->{media_type}
+	: _media_type_for_ext($ext);
+
+    return { name => $name, ext => $ext, media_type => $media_type };
+}
+
+# Which stage's output is the comparison subject: compare.subject if given, else
+# the chain's single benchmark stage.  Returns ({ name, ext }, undef) or
+# (undef, error).  This de-hardcodes the old cpu-timeline/.cpu-timeline paths.
+sub _conversion_subject_stage
+{
+    my ($object, $compare) = @_;
+
+    my $chain = eval { $object->chain(); };
+
+    if ($@ or ref $chain ne 'ARRAY')
+    {
+	return (undef, "compare: cannot determine chain" . ($@ ? ": $@" : ""));
+    }
+
+    my $want = (ref $compare eq 'HASH' and defined $compare->{subject}) ? $compare->{subject} : undef;
+
+    my $stage;
+
+    if (defined $want)
+    {
+	($stage) = grep { defined $_->{name} and $_->{name} eq $want } @$chain;
+
+	return (undef, "compare: subject stage '$want' not found in chain") if not $stage;
+    }
+    else
+    {
+	my @benchmark_stages = grep { $_->{benchmark} } @$chain;
+
+	return (undef, "compare: chain has no benchmark stage (set compare.subject)") if not @benchmark_stages;
+	return (undef, "compare: chain has several benchmark stages (set compare.subject)") if @benchmark_stages > 1;
+
+	$stage = $benchmark_stages[0];
+    }
+
+    my $name = $stage->{name};
+    my $ext = exists $stage->{extension} ? $stage->{extension} : $name;
+
+    return ({ name => $name, ext => $ext }, undef);
+}
+
+# Run a command as an argument list (no shell), capturing stdout+stderr combined.
+# Returns ($output, $exit_status).
+sub _conversion_run_captured
+{
+    my @cmd = @_;
+
+    # Reap our own child here, not via any harness SIGCHLD/Expect reaper, so the
+    # comparator's exit status is ours to read and no stray-child error is logged.
+    local $SIG{CHLD} = 'DEFAULT';
+
+    my $pid = open(my $fh, '-|');
+
+    if (not defined $pid)
+    {
+	return ("fork failed: $!", -1);
+    }
+
+    if ($pid == 0)
+    {
+	# child: fold stderr into stdout, then exec the program (block form => no shell)
+	open(STDERR, '>&', \*STDOUT);
+
+	exec { $cmd[0] } @cmd
+	    or do
+	    {
+		print "exec failed: $cmd[0]: $!\n";
+
+		POSIX::_exit(127);
+	    };
+    }
+
+    local $/;
+    my $output = <$fh>;
+    $output = '' if not defined $output;
+
+    close($fh);
+
+    return ($output, $?);
+}
+
+# Run a command as an argument list (no shell), with its stdout redirected to a
+# file.  Returns undef on success, an error string otherwise.
+#
+# The child's stdin/stdout/stderr are detached from the harness's Expect pty
+# (stdin+stderr to /dev/null, stdout to the file): a transport child that kept the
+# pty would disturb the next command_test's Expect session.
+sub _conversion_spawn_to_file
+{
+    my ($outfile, @cmd) = @_;
+
+    local $SIG{CHLD} = 'DEFAULT';
+
+    my $pid = fork();
+
+    return "fork failed: $!" if not defined $pid;
+
+    if ($pid == 0)
+    {
+	open(STDIN,  '<', '/dev/null');
+	open(STDOUT, '>', $outfile) or POSIX::_exit(126);
+	open(STDERR, '>', '/dev/null');
+
+	exec { $cmd[0] } @cmd
+	    or POSIX::_exit(127);
+    }
+
+    waitpid($pid, 0);
+
+    return ($? == 0) ? undef : "command failed (status $?): @cmd";
+}
+
+# Run a command as an argument list (no shell), detached from the Expect pty.
+# Returns undef on success.
+sub _conversion_spawn
+{
+    my @cmd = @_;
+
+    local $SIG{CHLD} = 'DEFAULT';
+
+    my $pid = fork();
+
+    return "fork failed: $!" if not defined $pid;
+
+    if ($pid == 0)
+    {
+	open(STDIN,  '<', '/dev/null');
+	open(STDOUT, '>', '/dev/null');
+	open(STDERR, '>', '/dev/null');
+
+	exec { $cmd[0] } @cmd
+	    or POSIX::_exit(127);
+    }
+
+    waitpid($pid, 0);
+
+    return ($? == 0) ? undef : "command failed (status $?): @cmd";
+}
+
+# Fetch one actual artifact <from> -> <to>, via the declared transport, else the
+# built-in ssh transport (string = one controlled shell; token list = shell-free),
+# else a local file copy.  Returns undef on success, an error string otherwise.
+sub _conversion_fetch
+{
+    my ($from, $to, $actual, $base_ctx) = @_;
+
+    # 1. explicit declared transport
+    if (ref $actual->{transport} eq 'HASH')
+    {
+	my $transport = $actual->{transport};
+	my $mode = defined $transport->{mode} ? $transport->{mode} : '';
+
+	if ($mode ne 'stdout' and $mode ne 'copy')
+	{
+	    return "transport.mode must be 'stdout' or 'copy'";
+	}
+
+	if (ref $transport->{args} ne 'ARRAY')
+	{
+	    return "transport needs an 'args' list";
+	}
+
+	my %ctx = (%$base_ctx, 'from' => $from, 'to' => $to);
+
+	my @cmd = eval { Heterarch::Test::Template::expand_args($transport->{args}, \%ctx); };
+
+	return "transport args: $@" if $@;
+
+	return ($mode eq 'stdout')
+	    ? _conversion_spawn_to_file($to, @cmd)
+	    : _conversion_spawn(@cmd);
+    }
+
+    # 2. built-in ssh transport: stdout of `<ssh> cat <from>` -> <to>
+    my $ssh = $actual->{ssh};
+
+    if (defined $ssh)
+    {
+	if (ref $ssh eq 'ARRAY')
+	{
+	    return _conversion_spawn_to_file($to, @$ssh, 'cat', $from);
+	}
+
+	# legacy string form: one controlled shell (back-compat)
+	my $command = "$ssh cat " . _conversion_shell_quote($from) . " > " . _conversion_shell_quote($to);
+
+	return (system($command) == 0) ? undef : "ssh fetch failed: $command";
+    }
+
+    # 3. built-in local copy (shell-free)
+    return (File::Copy::copy($from, $to)) ? undef : "copy '$from' -> '$to' failed: $!";
+}
+
+sub ct_conversion_verify
+{
+    my ($command_test, $execution_context) = @_;
+
+    my $conversion = $command_test->{conversion};
+
+    return if not $conversion;
+
+    my $actual = $conversion->{actual};
+
+    return if not $actual;   # only live-compare when an actual source is declared
+
+    use File::Basename qw( basename dirname );
+    use File::Path qw( make_path );
+
+    my $reporter = $execution_context->{reporter};
+
+    my $module_definition = $execution_context->get_module_definition();
+
+    my $module_name = defined $module_definition->{name} ? $module_definition->{name} : '';
+
+    my $context_path = $execution_context->get_context_path();
+
+    my $test_name = defined $command_test->{name} ? $command_test->{name} : 'unnamed';
+
+    my $fail = sub {
+	my $message = shift;
+
+	$reporter->report_error_add
+	    (
+	     {
+	      context_path => $context_path,
+	      description => "timeline conversion ($test_name)",
+	      error => $message,
+	      module_name => $module_name,
+	     },
+	    );
+    };
+
+    # mirror the specification path, exactly as 'derive' does
+    ( my $module_mirror = $module_name ) =~ s{/summary\.ya?ml$}{};
+    $module_mirror =~ s{\.ya?ml$}{};
+    my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
+    $mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
+
+    ( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
+
+    # resolve the conversion up front: we need its chain to locate the
+    # comparison-subject stage (which de-hardcodes cpu-timeline/.cpu-timeline).
+    my ($object, $resolve_error) = _resolve_conversion_object($conversion);
+
+    if ($resolve_error or not $object)
+    {
+	$fail->($resolve_error || "unknown conversion type");
+
+	return;
+    }
+
+    my $compare = (ref $conversion->{compare} eq 'HASH') ? $conversion->{compare} : {};
+
+    my ($subject, $subject_error) = _conversion_subject_stage($object, $compare);
+
+    if ($subject_error)
+    {
+	$fail->($subject_error);
+
+	return;
+    }
+
+    # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/<subject>/<stem>.<ext>
+    my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
+    my $expected = "$benchmarks_base/benchmarks/$mirror/$subject->{name}/$stem.$subject->{ext}";
+
+    if (not -e $expected)
+    {
+	$fail->("committed benchmark not found: $expected");
+
+	return;
+    }
+
+    # work dir for the fetched actual + its derived timeline
+    my $workdir = (defined $global_config->{reporting_directory} ? $global_config->{reporting_directory} : '.') . "/timeline-actual/$mirror";
+    make_path($workdir);
+
+    # fetch the actual artifact(s): a declared 'fetch' list, else the default
+    # <base>.trace (chain input) + <base>.log sibling.
+    my %fetch_ctx
+	= (
+	   'base'   => (defined $actual->{base} ? $actual->{base} : ''),
+	   'stem'   => $stem,
+	   'mirror' => $mirror,
+	   'type'   => (defined $conversion->{type} ? $conversion->{type} : ''),
+	  );
+
+    {
+	my $options = $conversion->{options} || {};
+
+	foreach my $k (keys %$options)
+	{
+	    $fetch_ctx{"opt.$k"} = $options->{$k};
+	}
+    }
+
+    my $fetch_list = (ref $actual->{fetch} eq 'ARRAY' and @{ $actual->{fetch} })
+	? $actual->{fetch}
+	: [ { from => '{base}.trace', to => '{stem}.trace', input => 1 },
+	    { from => '{base}.log',   to => '{stem}.log' }, ];
+
+    my @inputs = grep { ref $_ eq 'HASH' and $_->{input} } @$fetch_list;
+
+    if (@inputs != 1)
+    {
+	$fail->("actual.fetch: exactly one entry must set 'input: true' (found " . scalar(@inputs) . ")");
+
+	return;
+    }
+
+    my $chain_input;
+
+    foreach my $entry (@$fetch_list)
+    {
+	if (ref $entry ne 'HASH' or not defined $entry->{from} or not defined $entry->{to})
+	{
+	    $fail->("actual.fetch: each entry needs 'from' and 'to'");
+
+	    return;
+	}
+
+	my $from = eval { Heterarch::Test::Template::interpolate($entry->{from}, \%fetch_ctx); };
+
+	if ($@) { $fail->("actual.fetch 'from': $@"); return; }
+
+	my $to_rel = eval { Heterarch::Test::Template::interpolate($entry->{to}, \%fetch_ctx); };
+
+	if ($@) { $fail->("actual.fetch 'to': $@"); return; }
+
+	if ($to_rel =~ m{^/} or $to_rel =~ m{(^|/)\.\.(/|$)})
+	{
+	    $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
+
+	    return;
+	}
+
+	my $to = "$workdir/$to_rel";
+
+	my $fetch_error = _conversion_fetch($from, $to, $actual, \%fetch_ctx);
+
+	if ($fetch_error)
+	{
+	    $fail->("failed to fetch actual result: $fetch_error");
+
+	    return;
+	}
+
+	$chain_input = $to if $entry->{input};
+    }
+
+    # run the conversion chain on the actual (object resolved above)
+    my $chain_error = $object->run($chain_input, $workdir, $mirror);
+
+    if ($chain_error)
+    {
+	$fail->("actual conversion failed: $chain_error");
+
+	return;
+    }
+
+    my $actual_timeline = "$workdir/derived-and-generated/$mirror/$subject->{name}/$stem.$subject->{ext}";
+
+    # compare: a declared comparator + tolerance (opaque to vigilia), or the
+    # built-in cpu_timeline_compare flag mapping when compare.args is absent.
+    my $tolerance = (ref $compare->{tolerance} eq 'HASH') ? $compare->{tolerance}
+                  : ((ref $conversion->{tolerance} eq 'HASH') ? $conversion->{tolerance} : {});
+
+    my $program = _conversion_program(defined $compare->{program} ? $compare->{program} : 'cpu_timeline_compare');
+
+    my @cmp;
+
+    if (ref $compare->{args} eq 'ARRAY')
+    {
+	# declared CLI: flat template-strings expanded with the compare context
+	my %ctx = ( 'expected' => $expected, 'actual' => $actual_timeline );
+
+	if ((join "\x00", @{ $compare->{args} }) =~ /\{tolerance_file\}/)
+	{
+	    my $tolerance_file = "$workdir/tolerance.yml";
+
+	    Utilities::yaml_dump_file($tolerance_file, $tolerance);
+
+	    $ctx{'tolerance_file'} = $tolerance_file;
+	}
+
+	my @expanded = eval { Heterarch::Test::Template::expand_args($compare->{args}, \%ctx); };
+
+	if ($@)
+	{
+	    $fail->("compare args: $@");
+
+	    return;
+	}
+
+	@cmp = ( $program, @expanded );
+    }
+    else
+    {
+	# built-in mapping for cpu_timeline_compare (the Perl escape hatch)
+	@cmp = ( $program, '--expected', $expected, '--actual', $actual_timeline );
+
+	if (defined $tolerance->{default_ms})
+	{
+	    push @cmp, '--default-ms', $tolerance->{default_ms};
+	}
+
+	if (ref $tolerance->{columns} eq 'HASH')
+	{
+	    foreach my $column (sort keys %{ $tolerance->{columns} })
+	    {
+		push @cmp, '--column-ms', "$column=$tolerance->{columns}->{$column}";
+	    }
+	}
+    }
+
+    # run the comparator as an argument list (no shell), capturing stdout+stderr
+    my ($report, $status) = _conversion_run_captured(@cmp);
+
+    if ($status != 0)
+    {
+	$fail->("comparison ($test_name) failed beyond tolerance:\n$report");
+    }
+    else
+    {
+	$reporter->report_message("message_details", "timeline ($test_name): matches benchmark within tolerance\n");
+    }
 }
 
 

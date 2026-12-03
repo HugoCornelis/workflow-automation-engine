@@ -7,6 +7,9 @@
 
 # git, patch and others
 
+ci-artifacts/
+patches/
+
 *.orig
 
 _MTN/

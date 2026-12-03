@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""cpu_timeline_compare -- compare two canonical timelines with tolerance.
+
+Core of the "timeline diagrams from vigilia" function.  Given an
+expected (golden benchmark) and an actual canonical timeline -- both
+produced by cpu_trace_2_timeline -- this reports whether the actual
+matches the expected within a configurable per-column tolerance, and
+exits 0 (match) or 1 (differ).
+
+The canonical quantization has already been applied by the converter;
+this tool only applies the comparison tolerance: a numeric column
+value passes iff |actual - expected| <= tolerance (tolerance should be
+>= one quantum).  Non-numeric key columns (the process id, cpu,
+period/gap index) and the column structure must match exactly; numeric
+columns (those whose name ends in _ms) get the tolerance.
+
+Rows are aligned by their key columns (the non-_ms columns). Repeated
+keys -- a process preempted and resumed within a period -- are paired
+in order of appearance.  Missing/extra keys and per-key count
+mismatches are reported.
+
+It is an external command, invoked by vigilia the way
+cpu_trace_2_timeline and data_2_figure are; it holds no
+state. Self-check with --selftest.
+
+"""
+
+import argparse
+import sys
+
+PROG = "cpu_timeline_compare"
+EPS = 1e-9
+
+
+def parse_timeline(text, who):
+    """Return (columns, rows) where rows is a list of dicts. Raises SystemExit on
+    a malformed file."""
+    columns = None
+    rows = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            if s.startswith("# columns:"):
+                columns = s[len("# columns:"):].split()
+            continue
+        if columns is None:
+            raise SystemExit("%s: %s: data row before '# columns:' header" % (PROG, who))
+        fields = s.split()
+        if len(fields) != len(columns):
+            raise SystemExit(
+                "%s: %s: row has %d fields, header has %d: %r"
+                % (PROG, who, len(fields), len(columns), s))
+        rows.append(dict(zip(columns, fields)))
+    if columns is None:
+        raise SystemExit("%s: %s: no '# columns:' header found" % (PROG, who))
+    return columns, rows
+
+
+def classify(columns):
+    """value columns = those ending in _ms (tolerance-compared); the rest are
+    key columns (exact match, used to align rows)."""
+    value_cols = [c for c in columns if c.endswith("_ms")]
+    key_cols = [c for c in columns if not c.endswith("_ms")]
+    return key_cols, value_cols
+
+
+def key_of(row, key_cols):
+    return tuple(row[c] for c in key_cols)
+
+
+def tol_for(column, default_ms, column_ms):
+    return column_ms.get(column, default_ms)
+
+
+def compare(expected_text, actual_text, default_ms=0.0, column_ms=None, quantum_ms=None):
+    """Return (ok, report_lines)."""
+    column_ms = column_ms or {}
+    report = []
+
+    exp_cols, exp_rows = parse_timeline(expected_text, "expected")
+    act_cols, act_rows = parse_timeline(actual_text, "actual")
+
+    if exp_cols != act_cols:
+        report.append("column structure differs:")
+        report.append("  expected: %s" % " ".join(exp_cols))
+        report.append("  actual:   %s" % " ".join(act_cols))
+        return False, report
+
+    key_cols, value_cols = classify(exp_cols)
+
+    if quantum_ms:
+        for c in value_cols:
+            t = tol_for(c, default_ms, column_ms)
+            if 0.0 < t < quantum_ms - EPS:
+                report.append("warning: tolerance for %s (%g) < quantum (%g)"
+                              % (c, t, quantum_ms))
+
+    # group rows by key, preserving order
+    def grouped(rows):
+        g = {}
+        order = []
+        for r in rows:
+            k = key_of(r, key_cols)
+            if k not in g:
+                g[k] = []
+                order.append(k)
+            g[k].append(r)
+        return g, order
+
+    exp_g, exp_order = grouped(exp_rows)
+    act_g, _ = grouped(act_rows)
+
+    ok = True
+
+    # keys missing in actual
+    for k in exp_order:
+        if k not in act_g:
+            ok = False
+            report.append("missing row(s) in actual for key %s" % (dict(zip(key_cols, k)),))
+
+    # keys only in actual
+    for k in act_g:
+        if k not in exp_g:
+            ok = False
+            report.append("unexpected row(s) in actual for key %s" % (dict(zip(key_cols, k)),))
+
+    # per-key comparison
+    for k in exp_order:
+        if k not in act_g:
+            continue
+        e_list = exp_g[k]
+        a_list = act_g[k]
+        if len(e_list) != len(a_list):
+            ok = False
+            report.append("row count differs for key %s: expected %d, actual %d"
+                          % (dict(zip(key_cols, k)), len(e_list), len(a_list)))
+        for idx in range(min(len(e_list), len(a_list))):
+            e, a = e_list[idx], a_list[idx]
+            for c in value_cols:
+                try:
+                    ev, av = float(e[c]), float(a[c])
+                except ValueError:
+                    ok = False
+                    report.append("non-numeric value in column %s for key %s" %
+                                  (c, dict(zip(key_cols, k))))
+                    continue
+                t = tol_for(c, default_ms, column_ms)
+                if abs(av - ev) > t + EPS:
+                    ok = False
+                    report.append(
+                        "key %s col %s: expected %.3f actual %.3f diff %.3f > tol %.3f"
+                        % (dict(zip(key_cols, k)), c, ev, av, abs(av - ev), t))
+
+    if ok:
+        report.append("MATCH: %d row(s) within tolerance" % len(exp_rows))
+    else:
+        report.insert(0, "MISMATCH:")
+    return ok, report
+
+
+# --- built-in self-test -------------------------------------------------------
+_HEADER = ("# CPU-timeline v1\n# source: ftrace\n"
+           "# columns: process cpu period_index period_start_ms deadline_ms "
+           "run_start_ms run_end_ms run_ms budget_ms\n")
+_EXP = _HEADER + "P0 3 0 0.000 5.000 2.200 5.000 2.900 5.000\n" \
+                 "P1 3 0 1.000 6.000 5.000 6.000 1.000 5.000\n"
+_WITHIN = _HEADER + "P0 3 0 0.000 5.000 2.300 5.100 2.900 5.000\n" \
+                    "P1 3 0 1.000 6.000 5.100 6.050 1.000 5.000\n"
+_OUT = _HEADER + "P0 3 0 0.000 5.000 4.000 7.500 3.500 5.000\n" \
+                 "P1 3 0 1.000 6.000 7.500 8.600 1.100 5.000\n"
+
+
+def selftest():
+    ok = True
+    cases = [
+        ("identical", _EXP, _EXP, 0.5, True),
+        ("within-tolerance", _EXP, _WITHIN, 0.5, True),
+        ("out-of-tolerance", _EXP, _OUT, 0.5, False),
+    ]
+    for name, e, a, tol, want in cases:
+        got, report = compare(e, a, default_ms=tol)
+        if got == want:
+            print("selftest %s: OK" % name)
+        else:
+            ok = False
+            print("selftest %s: FAIL (want match=%s, got match=%s)\n  %s"
+                  % (name, want, got, "\n  ".join(report)))
+    return 0 if ok else 1
+
+
+def _parse_overrides(pairs):
+    out = {}
+    for p in pairs or []:
+        if "=" not in p:
+            raise SystemExit("%s: bad --column-ms '%s' (want NAME=VALUE)" % (PROG, p))
+        name, value = p.split("=", 1)
+        out[name] = float(value)
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Compare two canonical timelines with tolerance.")
+    parser.add_argument("--expected", help="expected (golden benchmark) timeline file")
+    parser.add_argument("--actual", help="actual timeline file")
+    parser.add_argument("--default-ms", type=float, default=0.0,
+                        help="default absolute tolerance (ms) for _ms columns "
+                             "(default 0.0 = exact)")
+    parser.add_argument("--column-ms", action="append", metavar="NAME=VALUE",
+                        help="per-column absolute tolerance override (repeatable)")
+    parser.add_argument("--quantum-ms", type=float, default=None,
+                        help="warn if any tolerance is smaller than this quantum")
+    parser.add_argument("--selftest", action="store_true",
+                        help="run the built-in self-test and exit")
+    args = parser.parse_args(argv)
+
+    if args.selftest:
+        raise SystemExit(selftest())
+
+    if not args.expected or not args.actual:
+        raise SystemExit("%s: --expected and --actual are required" % PROG)
+
+    ok, report = compare(
+        open(args.expected).read(),
+        open(args.actual).read(),
+        default_ms=args.default_ms,
+        column_ms=_parse_overrides(args.column_ms),
+        quantum_ms=args.quantum_ms,
+    )
+    sys.stdout.write("\n".join(report) + "\n")
+    raise SystemExit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
