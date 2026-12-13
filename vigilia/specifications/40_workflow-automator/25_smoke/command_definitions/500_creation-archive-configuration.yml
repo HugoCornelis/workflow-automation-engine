@@ -29,6 +29,9 @@ command_tests:
     - workflow-test/workflow-tests-commands-data/new_target/sh_array_of_commands.sh
     - workflow-test/workflow-tests-commands-data/new_target/sh_remote_execution.sh
     - workflow-test/workflow-tests-commands-data/new_target/sh_single_command.sh
+    - workflow-test/workflow-tests-commands-data/new_target2/sh_array_of_commands.sh
+    - workflow-test/workflow-tests-commands-data/new_target2/sh_remote_execution.sh
+    - workflow-test/workflow-tests-commands-data/new_target2/sh_single_command.sh
     - workflow-test/workflow-tests-commands-perl_examples
     - workflow-test/workflow-tests-commands-python_examples.py
     - workflow-test/workflow-tests-configuration

@@ -3,7 +3,7 @@ command: 'workflow-tests-workflow builtin target_add -- new_target2 "Add command
 command_tests:
   - description: Can we add more targets and workflow templates?
     read:
-      application_output_file: ./workflow-tests-configuration-data/targets.yml
+      application_output_file: ./workflow-test/workflow-tests-configuration-data/targets.yml
       expected_output_file: ./vigilia/specifications/strings/two-targets-added.txt
     read_not_used: |-
       workflow-tests-workflow: added target new_target2 to /home/neurospaces/workflow-test/workflow-tests-configuration-data/targets.yml
