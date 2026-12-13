@@ -4349,7 +4349,7 @@ sub ct_run_complete
             description => $command_test->{description} // '',
             command_description => $command_definition->{description} // '',
             duration => Time::HiRes::time() - $result_started,
-            (defined $error ? (error => "$error") : ()),
+            ($error ? (error => "$error") : ()),
         };
         for my $field (qw(expected_exit_code actual_exit_code exit_signal))
         {
