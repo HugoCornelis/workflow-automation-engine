@@ -1,0 +1,201 @@
+package Neurospaces::Tester::ResultRecorder;
+
+use strict;
+use warnings;
+
+use Digest::SHA qw(sha256_hex);
+use Encode qw(encode);
+use File::Path qw(make_path);
+use JSON::PP ();
+use Scalar::Util qw(refaddr);
+use Time::HiRes qw(time);
+
+# A command_test is one logical test case, even if it checks both output and
+# exit status.  The journal is an append-only record of completed cases and
+# infrastructure errors.  It deliberately does not depend on console output
+# or on the aggregate report.yml schema.
+
+sub new
+{
+    my ($class, %options) = @_;
+
+    my $directory = $options{directory};
+    die "result recorder requires a reporting directory\n"
+        unless defined $directory && -d $directory;
+
+    my $filename = "$directory/results.jsonl";
+    open my $output, '>:raw', $filename
+        or die "cannot open $filename for recording test results: $!\n";
+    $output->autoflush(1);
+
+    return bless {
+        directory => $directory,
+        filename => $filename,
+        output => $output,
+        json => JSON::PP->new->utf8->canonical->allow_nonref,
+        run_id => join('-', int(time()), $$),
+        identities => {},
+        infrastructure_occurrences => {},
+        success_directories => $options{success_directories} ? 1 : 0,
+        success_count => 0,
+    }, $class;
+}
+
+sub filename { return $_[0]->{filename}; }
+sub run_id { return $_[0]->{run_id}; }
+
+# Identity uses definition order, not the order in which the user selected or
+# executed tests.  The module name is the source-relative specification path
+# for YAML modules.  Duplicate command descriptions are therefore harmless.
+sub register_definitions
+{
+    my ($self, $modules) = @_;
+
+    for my $module (@$modules)
+    {
+        my $module_name = $module->{name} // '<unnamed module>';
+        my $commands = $module->{command_definitions} || [];
+
+        for my $command_index (0 .. $#$commands)
+        {
+            my $command = $commands->[$command_index];
+            my $command_path = $command->{command_definition_path}
+                // sprintf('command-%04d', $command_index + 1);
+            my $tests = $command->{command_tests} || [];
+
+            for my $test_index (0 .. $#$tests)
+            {
+                my $test = $tests->[$test_index];
+                my $identity = join('::', $module_name, $command_path,
+                                    sprintf('test-%04d', $test_index + 1));
+                $self->{identities}->{refaddr($test)} = {
+                    id => $identity,
+                    module => $module_name,
+                    command_definition_path => $command_path,
+                    command_index => $command_index + 1,
+                    test_index => $test_index + 1,
+                    classname => $module_name,
+                    name => $command_path . '::test-' . sprintf('%04d', $test_index + 1),
+                };
+            }
+        }
+    }
+}
+
+sub identity_for
+{
+    my ($self, $test) = @_;
+    my $identity = $self->{identities}->{refaddr($test)};
+    die "result recorder: unregistered command_test\n" unless $identity;
+    return { %$identity };
+}
+
+sub _append
+{
+    my ($self, $record) = @_;
+    $record->{run_id} = $self->{run_id};
+    my $encoded = $self->{json}->encode($record);
+    print { $self->{output} } $encoded, "\n"
+        or die "cannot append test result to $self->{filename}: $!\n";
+    return $record;
+}
+
+sub record_test
+{
+    my ($self, $test, $properties, $evidence) = @_;
+    my $identity = $self->identity_for($test);
+    my $status = $properties->{status};
+    die "invalid test status '$status'\n"
+        unless defined $status && $status =~ /\A(?:passed|failed|skipped|error)\z/;
+
+    my $record = {
+        kind => 'test',
+        %$identity,
+        %$properties,
+    };
+
+    # Detailed output from successful tests is optional because it can be
+    # large or sensitive; failed output is retained in the legacy error
+    # directories, and the failure diagnostic is also in the journal.
+    if ($status eq 'passed' && $self->{success_directories})
+    {
+        $self->_record_success_evidence($record, $evidence || {});
+    }
+
+    return $self->_append($record);
+}
+
+# Success evidence is opt-in.  Store precisely the available expected/seen
+# data without constructing a diff for a successful comparison.  Keep the
+# manifest small and hash the actual bytes written to each evidence file.
+sub _record_success_evidence
+{
+    my ($self, $record, $evidence) = @_;
+    my $description = $record->{description} // 'test';
+    $description =~ s/[^A-Za-z0-9._-]+/-/g;
+    $description =~ s/\A[.-]+|[.-]+\z//g;
+    $description = substr($description || 'test', 0, 70);
+
+    my $ordinal = ++$self->{success_count};
+    my $relative = sprintf('successes/%06d-%s', $ordinal, $description);
+    my $directory = "$self->{directory}/$relative";
+    die "success directory already exists: $directory\n" if -e $directory;
+    make_path($directory);
+    die "could not create success directory: $directory\n" unless -d $directory;
+
+    my %files = (expected => '010_expected.txt', seen => '020_seen.txt',
+                 before_match => '025_before_match.txt');
+    my %manifest;
+    for my $field (qw(expected seen before_match))
+    {
+        next unless defined $evidence->{$field};
+        my $filename = $files{$field};
+        my $data = $evidence->{$field};
+        $data = encode('UTF-8', $data) if utf8::is_utf8($data);
+        open my $output, '>:raw', "$directory/$filename"
+            or die "cannot write $directory/$filename: $!\n";
+        print {$output} $data or die "cannot write $directory/$filename: $!\n";
+        close $output or die "cannot close $directory/$filename: $!\n";
+        $manifest{$field} = { path => $filename, sha256 => sha256_hex($data) };
+    }
+
+    $record->{success_directory} = $relative;
+    $record->{evidence} = \%manifest;
+
+    # The per-success manifest contains the test identity and outcome as well
+    # as references to the available supporting evidence.
+    open my $summary, '>:raw', "$directory/000_summary.json"
+        or die "cannot create $directory/000_summary.json: $!\n";
+    print {$summary} $self->{json}->encode({ %$record, run_id => $self->{run_id} }), "\n"
+        or die "cannot write $directory/000_summary.json: $!\n";
+    close $summary or die "cannot close $directory/000_summary.json: $!\n";
+}
+
+sub record_infrastructure_error
+{
+    my ($self, $error) = @_;
+    my $module = $error->{module_name} // '<harness>';
+    my $description = $error->{description} // 'execution infrastructure error';
+    my $key = "$module\0$description";
+    my $ordinal = ++$self->{infrastructure_occurrences}->{$key};
+
+    return $self->_append({
+        kind => 'infrastructure_error',
+        id => join('::', $module, 'infrastructure', $description, $ordinal),
+        module => $module,
+        classname => $module,
+        name => sprintf('infrastructure/%s/%04d', $description, $ordinal),
+        status => 'error',
+        error => $error->{error} // 'unspecified infrastructure error',
+        context_path => $error->{context_path},
+    });
+}
+
+sub close
+{
+    my ($self) = @_;
+    my $output = delete $self->{output};
+    close $output or die "cannot close $self->{filename}: $!\n" if $output;
+}
+
+1;

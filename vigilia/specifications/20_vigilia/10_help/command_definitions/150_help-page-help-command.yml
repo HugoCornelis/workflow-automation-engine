@@ -52,10 +52,12 @@ command_tests:
           --output-levels              Generate output for these levels (default is 'meta, module, command_definition, command_test'.
           --output-logo                The logo to use in PDF output.
           --output-pdf                 Generate PDF output.
+          --output-xml-junit           Generate JUnit XML from the structured result journal.
           --randomize-order            Randomize the order of the tests before executing them (require List::Util to be installed).
           --regex-selector             Defines a regex to run specific tests.
           --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).
           --report-disabled-tests      Include information of disabled tests in the test report.
+          --report-success-directories Save evidence for successful command tests in individual directories.
           --reporting-directory        The directory to use to write reports to (default is '.').
           --select-context-path        Select only the matching context paths (default is '.*').
           --show-command-descriptions  Show tests that would be run using the current configuration.

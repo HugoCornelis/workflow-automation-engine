@@ -51,7 +51,8 @@ EXTRA_DIST = \
 	cpan \
 	vigilia \
 	license.txt \
-	cpu_trace_2_timeline.md
+	cpu_trace_2_timeline.md \
+	docs/vigilia-junit.md
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 

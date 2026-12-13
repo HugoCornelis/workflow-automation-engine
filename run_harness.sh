@@ -44,6 +44,7 @@ if [ "${VIGILIA_CI:-0}" = 1 ]; then
     fi
     exec bin/vigilia \
         --console-type linear \
+        --output-xml-junit \
         --reporting-directory "$VIGILIA_REPORT_DIR" \
         "$@"
 fi
