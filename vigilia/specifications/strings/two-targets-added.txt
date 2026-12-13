@@ -1,15 +1,20 @@
 ---
+description: The following are example targets, modify/remove/add according to your project needs.
 targets:
   all:
     description: used for processing of target files that are produced by other targets
   docker:
     description: interaction with the docker build container
-  examples:
-    description: these are examples that explain how to use the APIs
+  examples_sh:
+    description: these are shell script examples for demonstration how they provide integrated workflows
   new_target:
     description: Add commands to this new target that do new things
   new_target2:
     description: Add commands to this new target2 that do new things2
+  perl_examples:
+    description: these are perl examples that explain how to use the APIs
+  python_examples:
+    description: these are python examples that explain how to use the APIs
   source_code:
     description: operations on the source code that is used for testing
   wiki_gitlab:
