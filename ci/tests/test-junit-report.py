@@ -135,6 +135,20 @@ class JUnitReportTest(unittest.TestCase):
         self.assertEqual((self.directory / passing[0]["success_directory"] / "010_expected.txt")
                          .read_text(), "Café & tea")
 
+    def test_ci_validator_checks_counts_and_unique_identities(self):
+        _, root = self.generate()
+        report = self.directory / "junit.xml"
+        validator = ROOT / "ci" / "validate-junit.py"
+        ok = subprocess.run(["python3", str(validator), str(report)],
+                            capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        root.set("tests", "999")
+        ET.ElementTree(root).write(report, encoding="UTF-8")
+        bad = subprocess.run(["python3", str(validator), str(report)],
+                             capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("declared", bad.stderr)
+
     def test_incomplete_run_cannot_report_success(self):
         records, root = self.generate(status="Interrupted")
         self.assertEqual(len(records), 6)
