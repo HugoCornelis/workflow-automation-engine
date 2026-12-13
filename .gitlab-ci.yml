@@ -80,7 +80,7 @@ vigilia-regression:
         exit 1
       fi
       probe="${runs[0]}"
-      for stage in make-check validate-report; do
+      for stage in make-check validate-report validate-junit; do
         status_file="$probe/$stage.exit-code.txt"
         if [[ ! -f "$status_file" ]] || [[ $(<"$status_file") == 0 ]]; then
           echo "ERROR: $stage did not reject the empty selection" >&2
@@ -98,6 +98,8 @@ vigilia-regression:
     name: 'vigilia-$CI_JOB_ID-$CI_COMMIT_SHORT_SHA'
     paths:
       - ci-results/
+    reports:
+      junit: 'ci-results/**/report/junit.xml'
 
 # Opt-in Docker-in-Docker diagnostics, never a duplicate automatic full run.
 # Manual pipelines may be started by trusted developers on development branches.
@@ -249,6 +251,8 @@ vigilia-docker-pilot:
     name: 'vigilia-docker-pilot-$CI_JOB_ID-$CI_COMMIT_SHORT_SHA'
     paths:
       - ci-results/
+    reports:
+      junit: 'ci-results/**/report/junit.xml'
 
 # Full, unfiltered knowledge-base execution on trusted branch pushes only.
 # Reuse the same disposable DinD bootstrap but override the parent's manual rule.
@@ -265,3 +269,5 @@ vigilia-full:
     name: 'vigilia-full-$CI_JOB_ID-$CI_COMMIT_SHORT_SHA'
     paths:
       - ci-results/
+    reports:
+      junit: 'ci-results/**/report/junit.xml'

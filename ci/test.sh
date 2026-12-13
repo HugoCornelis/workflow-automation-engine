@@ -128,6 +128,7 @@ if (( ! focused )); then
     run_step docker-network-regression python3 ci/tests/test-docker-network.py
     run_step docker-suite-regression python3 ci/tests/test-docker-suite.py
     run_step report-analysis-regression python3 ci/tests/test-report-analysis.py
+    run_step junit-regression python3 ci/tests/test-junit-report.py
 fi
 
 if (( build )); then
@@ -154,9 +155,14 @@ check_rc=0
 report_rc=0
 run_step make-check make check || check_rc=$?
 run_step validate-report perl ci/validate-report.pl "$VIGILIA_REPORT_DIR/report.yml" || report_rc=$?
+junit_rc=0
+run_step validate-junit python3 ci/validate-junit.py "$VIGILIA_REPORT_DIR/junit.xml" || junit_rc=$?
 
 # Keep make's original nonzero status even if report validation also fails.
 if (( check_rc != 0 )); then
     exit "$check_rc"
 fi
-exit "$report_rc"
+if (( report_rc != 0 )); then
+    exit "$report_rc"
+fi
+exit "$junit_rc"
