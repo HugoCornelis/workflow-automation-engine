@@ -5255,13 +5255,11 @@ sub ct_run_command
 
     $reporter->report_message("message_details", "Application output file: $application_output_file (in $pwd)\n");
 
+    my $application_output = $self->file_content_read('application_output', $execution_context, "command_test $self->{description}", $application_output_file);
+
     # and compare it with the expected output file
 
     my $expected_output_file = $read->{expected_output_file};
-
-    local $/;
-
-    my $application_output = $self->file_content_read($execution_context, "command_test $self->{description}", $application_output_file);
 
     my $expected_output;
 
@@ -5269,7 +5267,7 @@ sub ct_run_command
     {
 	$reporter->report_message("message_details", "Expected output file: $expected_output_file\n");
 
-	$expected_output = $self->file_content_read($execution_context, "command_test $self->{description}", $expected_output_file);
+	$expected_output = $self->file_content_read('expected_output', $execution_context, "command_test $self->{description}", $expected_output_file);
     }
     elsif (defined $read->{expected_output})
     {
@@ -5308,6 +5306,8 @@ sub file_content_read
 {
     my $command_test = shift;
 
+    my $type = shift;
+
     my $execution_context = shift;
 
     my $description = shift;
@@ -5316,47 +5316,53 @@ sub file_content_read
 
     my $content;
 
-    use IO::File;
+    # either application_output ...
 
-    # First try the local filesystem.  This preserves the historical
-    # behaviour and is the correct source both for fixture files (for
-    # example an 'expected_output_file' kept under the specification tree)
-    # and for tests that run without a harness.
-
-    my $file = IO::File->new("<$filename");
-
-    if ($file)
+    if ($type eq 'application_output')
     {
-	local $/; # enable 'slurp' mode
+	# When the command under test runs inside a harness (for example a
+	# Docker container, possibly treated as a remote), an
+	# 'application_output_file' it produced lives there, not here, so
+	# read it through the harness instead of failing.
 
-	$content = <$file>;
+	my $harness = $execution_context->harness_current();
 
-	$file->close();
+	if ($harness
+	    and $harness->can('hs_file_content_read'))
+	{
+	    my $command_definition = $execution_context->get_command_definition();
 
-	return $content;
+	    $content = $harness->hs_file_content_read($filename, $command_definition, $execution_context);
+
+	    if (defined $content)
+	    {
+		return $content;
+	    }
+	}
     }
 
-    # The file is not on the local filesystem.  When the command under
-    # test runs inside a harness (for example a Docker container, possibly
-    # treated as a remote), an 'application_output_file' it produced lives
-    # there, not here, so read it through the harness instead of failing.
+    # ... or 'expected_output'
 
-    my $harness = $execution_context->harness_current();
-
-    if ($harness
-	and $harness->can('hs_file_content_read'))
+    else
     {
-	my $command_definition = $execution_context->get_command_definition();
+	use IO::File;
 
-	$content = $harness->hs_file_content_read($filename, $command_definition, $execution_context);
+	my $file = IO::File->new("<$filename");
 
-	if (defined $content)
+	if ($file)
 	{
+	    local $/; # enable 'slurp' mode
+
+	    $content = <$file>;
+
+	    $file->close();
+
 	    return $content;
 	}
     }
 
-    # Neither the local filesystem nor the harness could provide the file.
+
+    # the remote or local file is not found
 
     my $module_definition = $execution_context->get_module_definition();
 
