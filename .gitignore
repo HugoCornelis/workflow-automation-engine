@@ -26,6 +26,7 @@ testing/
 html/
 
 report_workflow-automation-engine/
+/ci-results/
 
 configured-workflows/automation-commands-data/cache/
 configured-workflows/automation-configuration-data/cache/
@@ -136,3 +137,6 @@ m4/lt~obsolete.m4
 
 .deps
 
+
+# Downloaded CI verification evidence
+/ci-artifacts/

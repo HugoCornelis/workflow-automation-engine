@@ -56,6 +56,7 @@ command_tests:
           --output-pdf                 Generate PDF output.
           --randomize-order            Randomize the order of the tests before executing them (require List::Util to be installed).
           --regex-selector             Defines a regex to run specific tests.
+          --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).
           --report-disabled-tests      Include information of disabled tests in the test report.
           --reporting-directory        The directory to use to write reports to (default is '.').
           --select-context-path        Select only the matching context paths (default is '.*').
@@ -63,7 +64,8 @@ command_tests:
           --show-command-tests         Show all the command definitions that would be run during test execution, including the input to those commands.
           --show-images                Show the docker images and containers that are referenced by the test harnesses.
           --show-modules               Show the selected test modules and their descriptions.
-          --tags                       Only test test modules that have been tagged with these tags (default: all tags).
+          --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
+          --tag-query                  Boolean tag expression: NOT, AND, OR and parentheses (cannot be combined with --tags).
           --timeout-multiplier         Multiply all timeout values with this constant.
           --timings                    Add timing information about the tests to the report.
           --trace                      Enable tracing using the given unix shell command (eg. 'strace -f', 'retsnoop', 'RRLOG=/tmp/rr.log rr record' or syzbot/syzkaller, https://hackerbikepacker.com/syzbot).

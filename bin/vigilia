@@ -53,6 +53,7 @@ my $option_output_title_page = '';
 
 my $option_random_order;
 my $option_regex_selector = ".*";
+my $option_module_paths = [];
 my $option_report_disabled_tests;
 my $option_reporting_directory;
 my $option_select_context_path = '.*';
@@ -61,6 +62,8 @@ my $option_show_command_tests;
 my $option_show_images;
 my $option_show_modules;
 my $option_tags = [];
+my $option_tag_query;
+my $global_tag_query_ast;
 my $option_timeout_multiplier = 1;
 my $option_timings = 1;
 my $option_trace;
@@ -131,6 +134,7 @@ options:
     --output-pdf                 Generate PDF output.
     --randomize-order            Randomize the order of the tests before executing them (require List::Util to be installed).
     --regex-selector             Defines a regex to run specific tests.
+    --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).
     --report-disabled-tests      Include information of disabled tests in the test report.
     --reporting-directory        The directory to use to write reports to (default is '.').
     --select-context-path        Select only the matching context paths (default is '$option_select_context_path').
@@ -138,7 +142,8 @@ options:
     --show-command-tests         Show all the command definitions that would be run during test execution, including the input to those commands.
     --show-images                Show the docker images and containers that are referenced by the test harnesses.
     --show-modules               Show the selected test modules and their descriptions.
-    --tags                       Only test test modules that have been tagged with these tags (default: all tags).
+    --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
+    --tag-query                  Boolean tag expression: NOT, AND, OR and parentheses (cannot be combined with --tags).
     --timeout-multiplier         Multiply all timeout values with this constant.
     --timings                    Add timing information about the tests to the report.
     --trace                      Enable tracing using the given unix shell command (eg. 'strace -f', 'retsnoop', 'RRLOG=/tmp/rr.log rr record' or syzbot/syzkaller, https://hackerbikepacker.com/syzbot).
@@ -181,6 +186,7 @@ options:
 					    "output-pdf" => \$option_output_pdf,
 					    "randomize-order=s" => \$option_random_order,
 					    "regex-selector=s" => \$option_regex_selector,
+                                            "module=s" => $option_module_paths,
 					    "report-disabled-tests!" => \$option_report_disabled_tests,
 					    "reporting-directory=s" => \$option_reporting_directory,
 					    "select-context-path=s" => \$option_select_context_path,
@@ -189,6 +195,7 @@ options:
 					    "show-images!" => \$option_show_images,
 					    "show-modules!" => \$option_show_modules,
 					    "tags=s" => $option_tags,
+					    "tag-query=s" => \$option_tag_query,
 					    "timeout-multiplier=s" => \$option_timeout_multiplier,
 					    "timings!" => \$option_timings,
 					    "trace=s" => \$option_trace,
@@ -197,6 +204,9 @@ options:
 			       },
       };
 
+
+# Console geometry is fixed when these configurations are constructed.
+my $global_console_width = Heterarch::Test::Reporting::_get_terminal_width();
 
 my $global_console_window_configuration
     = bless(
@@ -211,62 +221,62 @@ my $global_console_window_configuration
 							"suffix" => 'Complete',
 							"total" => -1,
 						       },
-				"length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				"length" => $global_console_width,
 				"line_number" => 0,
 				"prompt" => "   Progress: ",
 			       },
 	     "message_module" => {
 				  "formatter" => "cw_note",
-				  "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				  "length" => $global_console_width,
 				  "line_number" => 2,
 				  "prompt" => "     Module: ",
 				 },
 	     "message_harnessing" => {
 				      "formatter" => "cw_note",
-				      "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				      "length" => $global_console_width,
 				      "line_number" => 3,
 				      "prompt" => "    Harness: ",
 				     },
 	     "message_command" => {
 				   "formatter" => "cw_note",
-				   "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				   "length" => $global_console_width,
 				   "line_number" => 4,
 				   "prompt" => "    Command: ",
 				  },
 	     "message_test" => {
 				"formatter" => "cw_note",
-				"length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				"length" => $global_console_width,
 				"line_number" => 5,
 				"prompt" => "       Test: ",
 			       },
 	     "message_details" => {
 				   "formatter" => "cw_note",
-				   "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				   "length" => $global_console_width,
 				   "line_number" => 6,
 				   "prompt" => "    Details: ",
 				  },
 	     "message_info" => {
 				"formatter" => "cw_note",
-				"length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				"length" => $global_console_width,
 				"line_number" => 8,
 				"prompt" => "Information: ",
 			       },
 	     "message_warning" => {
 				   "formatter" => "cw_note",
-				   "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				   "length" => $global_console_width,
 				   "line_number" => 10,
 				   "prompt" => "    Warning: ",
 				  },
 	     "message_error" => {
 				 "formatter" => "cw_note",
-				 "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				 "length" => $global_console_width,
 				 "line_number" => 11,
 				 "prompt" => " Last Error: ",
 				},
 	     "end" => {
 		       "enabled" => "yes",
 		       "formatter" => "cw_note",
-		       "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+		       "length" => $global_console_width,
 		       "line_number" => 12,
 		       "prompt" => "   Finished: ",
 		      },
@@ -285,32 +295,32 @@ my $global_console_window_library_configuration
 							"suffix" => 'Complete',
 							"total" => -1,
 						       },
-				"length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				"length" => $global_console_width,
 				"line_number" => 0,
 				"prompt" => "   Progress: ",
 			       },
 	     "message_info" => {
 				"formatter" => "cw_note",
-				"length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				"length" => $global_console_width,
 				"line_number" => 1,
 				"prompt" => "Information: ",
 			       },
 	     "message_warning" => {
 				   "formatter" => "cw_note",
-				   "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				   "length" => $global_console_width,
 				   "line_number" => 2,
 				   "prompt" => "    Warning: ",
 				  },
 	     "message_error" => {
 				 "formatter" => "cw_note",
-				 "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+				 "length" => $global_console_width,
 				 "line_number" => 3,
 				 "prompt" => "      Error: ",
 				},
 	     "end" => {
 		       "enabled" => "yes",
 		       "formatter" => "cw_note",
-		       "length" => Heterarch::Test::Reporting::_get_terminal_width(),
+		       "length" => $global_console_width,
 		       "line_number" => 4,
 		       "prompt" => "   Finished: ",
 		      },
@@ -568,6 +578,29 @@ sub parse_options
 	die "$0: Error in option processing";
     }
 
+    # Exact module paths are alternatives to regex selection. Keep the
+    # specification's native order and never interpolate user input in regex.
+    if (@$option_module_paths) {
+        die "$0: --module cannot be combined with --regex-selector\n"
+            if $option_regex_selector ne '.*';
+        my %seen;
+        foreach my $path (@$option_module_paths) {
+            die "$0: Invalid --module path '$path'\n"
+                if $path !~ m{\A[A-Za-z0-9_./-]+\z}
+                || $path =~ m{\A/|(?:\A|/)\.\.?/|/\.\.?(/|\z)}
+                || $path !~ m{(?:\.t|\.module\.yml|/summary\.yml)\z};
+            die "$0: Duplicate --module path '$path'\n" if $seen{$path}++;
+        }
+    }
+
+    # A Boolean expression is an alternative to the legacy OR-only --tags.
+    die "$0: --tag-query cannot be combined with --tags\n"
+        if defined $option_tag_query && @$option_tags;
+
+    $global_tag_query_ast = defined $option_tag_query
+        ? Heterarch::Test::Element::compile_tag_query($option_tag_query)
+        : undef;
+
     if (not exists $Heterarch::Test::Reporting::console_types->{$option_console_type})
     {
 	die "$0: *** Error --console-type should specify one of " . (join ", ", sort keys %$Heterarch::Test::Reporting::console_types) . ".";
@@ -676,6 +709,7 @@ sub parse_options
 	   show_images => $option_show_images,
 	   show_modules => $option_show_modules,
 	   tags => $option_tags,
+           tag_query => $option_tag_query,
 	   timeout_multiplier => $option_timeout_multiplier,
 	   timings => $option_timings,
 	   trace => $option_trace,
@@ -862,7 +896,7 @@ disable: Gives the reason why this test command is disabled.
 description: A single line description of all the tests for the given command.
 error: Gives the reason why this test command will always fail.
 numerical_compare: Allow small arithmetic differences during the comparison of the expected result with the produced result.
-tag: An array of tags associated with this command.  These are matched with the tags given on the command line.
+tags: An array of tags associated with this command.  These are matched with the tags given on the command line.
 
 ",
        command => "# <the command with its single space seperated arguments to be tested>",
@@ -881,7 +915,7 @@ error: Gives the reason why this command test will always fail.
 exit_code: The expected exit code of the tested command.  This assertion waits for the command to terminate and should therefore normally be used on its final command test.
 expected_output_file: The pathname of a file with the contents that is expected.
 read: The expected pseudo-terminal output of the command.  This stream combines STDOUT and STDERR.  A scalar is matched as literal text, including when it begins with a hyphen (for example '---').  The existing array form, for example read: [ '-re', 'pattern' ], selects a regular expression.  Use a mapping with an exact key, for example read: { exact: 'complete output\\n' }, to require equality with the complete remaining output stream.  An exact assertion waits for command termination and should be the first and final output assertion for that command.
-tag: An array of tags associated with this command test.  These are matched with the tags given on the command line.
+tags: An array of tags associated with this command test.  These are matched with the tags given on the command line.
 tester: A shell command that will be run after the command has produced output (likely to be combined with a wait keyword for reliability and reproducibility).
 timeout: An optional timeout after which the test will fail if the expected output is not seen yet.
 wait: An optional number of seconds to wait before attempting to read from STDIN of the command.
@@ -1700,7 +1734,7 @@ The 'docker' keyword defines:
 
 name: The name of the module, this must match with the pathname of the module.  It is used for error reporting.
 numerical_compare: Allow small arithmetic differences during the comparison of the expected result with the produced result.
-tag: An array of tags associated with this test module.  These are matched with the tags given on the command line.
+tags: An array of tags associated with this test module.  These are matched with the tags given on the command line.
 
 ";
     }
@@ -2074,47 +2108,113 @@ sub harness_command_run_tests
 	$model_library_shas = ModelLibrary::shas($global_config->{external_model_libraries});
     }
 
-    # set expected totals for the test counters
+    # Boolean queries are evaluated against effective tag sets on complete
+    # module/command/assertion paths. Build a selection index before both
+    # static counter calculations and actual execution/inspection.
+    Heterarch::Test::Element::index_tag_query_selection($module_definitions)
+        if defined $global_tag_query_ast;
+
+    # Discover every loaded definition (after the module filename/regex filter).
+    # The legacy expected_totals field historically counted these elements,
+    # regardless of --tags, disabled flags, or runtime skip conditions.
+    # Preserve that meaning for existing consumers and publish it explicitly as
+    # discovered_totals. Selected totals describe statically eligible elements;
+    # current continues to count elements actually processed by the engine.
 
     my $expected_module_total = 0;
-
     my $expected_command_total = 0;
-
     my $expected_test_total = 0;
+
+    my $selected_module_total = 0;
+    my $selected_command_total = 0;
+    my $selected_test_total = 0;
 
     $reporter->report_progress("progress_bar", 0);
 
     foreach my $module_definition (@$module_definitions)
     {
-	#t should use ->md_run()
+        $expected_module_total++;
 
-	my $command_definitions = $module_definition->{command_definitions};
+        my $module_eligible
+            = (!$module_definition->{disabled} && !$module_definition->{error}
+               && Heterarch::Test::Element::matches_tags($module_definition, 0));
 
-	foreach my $command_definition (@$command_definitions)
-	{
-	    #t should use ->cd_run()
+        for my $command_definition (@{$module_definition->{command_definitions} // []})
+        {
+            $expected_command_total++;
 
-	    my $command_tests = $command_definition->{command_tests};
+            my $command_eligible
+                = ($module_eligible
+                   && !$command_definition->{disabled} && !$command_definition->{error}
+                   && Heterarch::Test::Element::matches_tags($command_definition, 1));
 
-	    foreach my $command_test (@$command_tests)
-	    {
-		#t should use ->ct_run_complete()
+            my $command_has_selected_test = 0;
 
-		$expected_test_total++;
-	    }
+            for my $command_test (@{$command_definition->{command_tests} // []})
+            {
+                $expected_test_total++;
 
-	    $expected_command_total++;
-	}
+                if ($command_eligible
+                    && !$command_test->{disabled} && !$command_test->{error}
+                    && Heterarch::Test::Element::matches_tags($command_test, 1))
+                {
+                    $selected_test_total++;
+                    $command_has_selected_test = 1;
+                }
+            }
 
-	$expected_module_total++;
+            # With a tag filter, cd_run() does not start commands whose
+            # assertions are all excluded. For unfiltered runs it can still
+            # process command definitions without assertions.
+            if ($command_eligible
+                && ($command_has_selected_test || (!@$option_tags && !defined $option_tag_query)))
+            {
+                $selected_command_total++;
+            }
+        }
+
+        # A selected module can run with no commands. Counting it is useful
+        # for distinguishing selection from test execution.
+        $selected_module_total++ if $module_eligible;
     }
 
-    $global_test_report->{global}->{test_counters}->{expected_totals}
-	= {
-	   module_definition => $expected_module_total,
-	   command_definition => $expected_command_total,
-	   command_test => $expected_test_total,
-	  };
+    my $counters = $global_test_report->{global}->{test_counters};
+
+    $counters->{discovered_totals}
+        = {
+           module_definition => $expected_module_total,
+           command_definition => $expected_command_total,
+           command_test => $expected_test_total,
+          };
+
+    # Backward compatibility: same meaning and values as before this change.
+    $counters->{expected_totals} = { %{$counters->{discovered_totals}} };
+
+    $counters->{selected_totals}
+        = {
+           module_definition => $selected_module_total,
+           command_definition => $selected_command_total,
+           command_test => $selected_test_total,
+          };
+
+    $global_test_report->{global}->{counter_semantics}
+        = {
+           discovered_totals => 'Loaded definitions after regex selection, before tags and disabled/error flags',
+           expected_totals => 'Legacy alias of discovered_totals (not a count of selected tests)',
+           selected_totals => 'Statically eligible definitions after tag and disabled/error filters; runtime skips may reduce actual counts',
+           current => 'Legacy live counter of processed definitions; does not imply command execution',
+           processed_totals => 'Final snapshot of current (including inspection traversals)',
+           executed_totals => 'Actual runtime executor processing; always zero for nonexecuting inspection/documentation',
+          };
+
+    $global_test_report->{global}->{selection}
+        = {
+           regex_selector => $option_regex_selector,
+           requested_tags => [ @$option_tags ],
+           tag_query => $option_tag_query,
+           tag_query_semantics => (defined $option_tag_query
+               ? 'effective-tags-v1' : undef),
+          };
 
     # set status
 
@@ -2159,6 +2259,22 @@ sub harness_command_run_tests
     # close pending commands
 
     Heterarch::Test::CommandDefinition::Interactive::close_pending();
+
+    # Inspection formatters walk test definitions but do not execute their
+    # commands. Keep the historical "current" processing counters, while
+    # explicitly recording actual runtime execution separately.
+    my $test_counters = $global_test_report->{global}->{test_counters};
+
+    $test_counters->{processed_totals} = { %{$test_counters->{current}} };
+
+    $test_counters->{executed_totals}
+        = ($global_test_report->{output_format} eq 'executor'
+           ? { %{$test_counters->{current}} }
+           : {
+              module_definition => 0,
+              command_definition => 0,
+              command_test => 0,
+             });
 
     # close the test report
 
@@ -3122,6 +3238,21 @@ sub cd_run
 
     my $executor = shift;
 
+    # Do not start a command (or its preparation) if all of its assertions
+    # are excluded by the tag filter. In particular, test-level restrictions
+    # must never cause command side effects in a narrower CI profile.
+    if (@$option_tags || defined $option_tag_query)
+    {
+        my $tests = $command_definition->{command_tests} // [];
+
+        my $has_selected_test = grep {
+            Heterarch::Test::Element::matches_tags($_, 1)
+        } @$tests;
+
+        return "command_definition has no tests selected by tag"
+            unless $has_selected_test;
+    }
+
     # do selection and prepare the test environment
 
     my $module_definition = $execution_context->get_module_definition();
@@ -4060,10 +4191,13 @@ sub ct_run_complete
 
     $execution_result ||= {};
 
-    # If requested, wait for command termination and compare its status.
+    # Runtime assertions apply only to executors that run the command.
 
-    $execution_result
-	= $command_test->check_exit_code($executor, $execution_result);
+    if ($executor->ex_supports_runtime_assertions())
+    {
+	$execution_result
+	    = $command_test->check_exit_code($executor, $execution_result);
+    }
 
     # process errors
 
@@ -5458,35 +5592,251 @@ package Heterarch::Test::Element;
 
 our $selected_output_levels;
 
+# Cached selection decisions are keyed by Perl reference identity; the cache
+# is built once after loading modules and before traversal or output generation.
+my $tag_query_selection = {};
 
-# could also use Array::Util, but it is not always installed
 
-sub array_union_intersection_difference
+
+# Tags are content metadata, shared by execution, inspection and documentation.
+# A module needs an explicit matching tag when a filter is active. Untagged
+# descendants inherit selection; an explicitly tagged descendant narrows it.
+# --tags uses OR/narrowing semantics. --tag-query uses effective tags.
+# The only supported specification key is "tags", whose value is a YAML array.
+
+sub _tag_values
 {
-    my $array1 = shift;
+    my $element = shift;
 
-    my $array2 = shift;
+    my $label = $element->{name} // $element->{description} // '<unnamed>';
 
-    my (@union, @intersection, @difference);
+    # Reject the removed singular key rather than silently ignoring it. An
+    # unnoticed typo could otherwise execute an unintended set of tests.
+    die "Invalid tags for $label: 'tag' is unsupported; use 'tags' (YAML array)\n"
+        if exists $element->{tag};
 
-    my %count = ();
+    return [] unless exists $element->{tags};
 
-    foreach my $element (@$array1, @$array2)
+    my $tags = $element->{tags};
+
+    die "Invalid tags for $label: expected a YAML array\n"
+        unless ref $tags eq 'ARRAY';
+
+    for my $tag (@$tags)
     {
-	$count{$element}++
+        die "Invalid tags for $label: tags must be nonempty strings\n"
+            if !defined $tag || ref $tag || $tag eq '';
     }
 
-    foreach my $element (keys %count)
-    {
-	push @union, $element;
+    return $tags;
+}
 
-	push @{ $count{$element} > 1
-		    ? \@intersection
-		    : \@difference },
-		    $element;
+
+
+# Parse Boolean tag expressions without eval or any arbitrary Perl execution.
+# Precedence: NOT > AND > OR. Tag names are case-sensitive, operators are not.
+# A quoted tag permits spaces and reserved words in tag names.
+sub compile_tag_query
+{
+    my $expression = shift;
+    die "Invalid --tag-query: empty expression\n"
+        unless defined $expression && $expression =~ /\S/;
+
+    my $rest = $expression;
+    my @tokens;
+    while (length $rest)
+    {
+        $rest =~ s/\A\s+//;
+        last unless length $rest;
+        if ($rest =~ s/\A([()])//)
+        {
+            push @tokens, [$1, $1];
+        }
+        elsif ($rest =~ s/\A"((?:\\.|[^"\\])*)"//s
+               || $rest =~ s/\A'((?:\\.|[^'\\])*)'//s)
+        {
+            my $tag = $1;
+            die "Invalid --tag-query: unknown escape in quoted tag\n"
+                if $tag =~ /\\(?![\\"'])/;
+            $tag =~ s/\\([\\"'])/$1/g;
+            die "Invalid --tag-query: empty tag name\n" unless length $tag;
+            push @tokens, ['tag', $tag];
+        }
+        elsif ($rest =~ s/\A([A-Za-z0-9_.:\/\@+\-]+)//)
+        {
+            my $word = $1;
+            my $upper = uc $word;
+            push @tokens, ($upper =~ /\A(?:AND|OR|NOT)\z/)
+                ? [$upper, $word] : ['tag', $word];
+        }
+        else
+        {
+            my $near = substr($rest, 0, 24);
+            die "Invalid --tag-query: unexpected character near '$near'\n";
+        }
+    }
+    push @tokens, ['EOF', 'end of expression'];
+
+    my $pos = 0;
+    my ($parse_or, $parse_and, $parse_not, $parse_primary);
+    $parse_primary = sub {
+        my $token = $tokens[$pos];
+        if ($token->[0] eq 'tag')
+        {
+            $pos++;
+            return ['tag', $token->[1]];
+        }
+        if ($token->[0] eq '(')
+        {
+            $pos++;
+            my $node = $parse_or->();
+            die "Invalid --tag-query: expected ')'\n"
+                unless $tokens[$pos]->[0] eq ')';
+            $pos++;
+            return $node;
+        }
+        die "Invalid --tag-query: expected tag or '(' before '$token->[1]'\n";
+    };
+    $parse_not = sub {
+        if ($tokens[$pos]->[0] eq 'NOT')
+        {
+            $pos++;
+            return ['not', $parse_not->()];
+        }
+        return $parse_primary->();
+    };
+    $parse_and = sub {
+        my $node = $parse_not->();
+        while ($tokens[$pos]->[0] eq 'AND')
+        {
+            $pos++;
+            $node = ['and', $node, $parse_not->()];
+        }
+        return $node;
+    };
+    $parse_or = sub {
+        my $node = $parse_and->();
+        while ($tokens[$pos]->[0] eq 'OR')
+        {
+            $pos++;
+            $node = ['or', $node, $parse_and->()];
+        }
+        return $node;
+    };
+
+    my $tree = $parse_or->();
+    die "Invalid --tag-query: unexpected '$tokens[$pos]->[1]'\n"
+        unless $tokens[$pos]->[0] eq 'EOF';
+    return $tree;
+}
+
+
+sub evaluate_tag_query
+{
+    my ($node, $tags) = @_;
+    my $operator = $node->[0];
+    return exists $tags->{$node->[1]} if $operator eq 'tag';
+    return !evaluate_tag_query($node->[1], $tags) if $operator eq 'not';
+    return evaluate_tag_query($node->[1], $tags)
+        && evaluate_tag_query($node->[2], $tags) if $operator eq 'and';
+    return evaluate_tag_query($node->[1], $tags)
+        || evaluate_tag_query($node->[2], $tags) if $operator eq 'or';
+    die "Invalid --tag-query: internal expression node '$operator'\n";
+}
+
+
+# Effective tags: ordinary labels accumulate down the hierarchy; a child
+# providing namespaced tags replaces inherited tags with the same namespace.
+# For example ci:regression overrides inherited ci:smoke, but preserves a
+# parent's tutorial tag. These semantics apply only to --tag-query. The old
+# --tags option retains its established local OR/narrowing semantics.
+sub effective_tag_values
+{
+    my ($element, $parent) = @_;
+    my $own = _tag_values($element);
+    my %effective = %{ $parent // {} };
+    my %overridden;
+    for my $tag (@$own)
+    {
+        $overridden{$1} = 1 if $tag =~ /\A([^:]+):/;
+    }
+    for my $tag (keys %effective)
+    {
+        delete $effective{$tag}
+            if $tag =~ /\A([^:]+):/ && $overridden{$1};
+    }
+    $effective{$_} = 1 for @$own;
+    return \%effective;
+}
+
+
+# Select a parent if any enabled descendant assertion matches. This permits a
+# specific assertion to carry documentation tags even when its module has no
+# corresponding tag. A command with no eligible assertion is never started
+# simply because its ancestors carry matching metadata.
+sub index_tag_query_selection
+{
+    my $modules = shift;
+    my %selected;
+    use Scalar::Util 'refaddr';
+    for my $module (@$modules)
+    {
+        my $module_tags = effective_tag_values($module, {});
+        my $module_selected = 0;
+        for my $command (@{$module->{command_definitions} // []})
+        {
+            my $command_tags = effective_tag_values($command, $module_tags);
+            my $command_selected = 0;
+            for my $test (@{$command->{command_tests} // []})
+            {
+                my $effective = effective_tag_values($test, $command_tags);
+                my $matches = !$module->{disabled} && !$module->{error}
+                    && !$command->{disabled} && !$command->{error}
+                    && !$test->{disabled} && !$test->{error}
+                    && evaluate_tag_query($global_tag_query_ast, $effective);
+                $selected{refaddr($test)} = $matches ? 1 : 0;
+                $command_selected ||= $matches;
+            }
+            $selected{refaddr($command)} = $command_selected ? 1 : 0;
+            $module_selected ||= $command_selected;
+        }
+        $selected{refaddr($module)} = $module_selected ? 1 : 0;
+    }
+    $tag_query_selection = \%selected;
+}
+
+
+sub matches_tags
+{
+    my $element = shift;
+
+    my $parent_selected = shift // 0;
+
+    # Validate the schema even without --tags: obsolete "tag" must not be
+    # silently ignored during an unfiltered execution or inspection.
+    my $tags = _tag_values($element);
+
+    if (defined $global_tag_query_ast)
+    {
+        use Scalar::Util 'refaddr';
+        my $key = refaddr($element);
+        return $tag_query_selection->{$key} ? 'matched query' : undef;
     }
 
-    return ( \@union, \@intersection, \@difference );
+    return ':all' unless scalar @$option_tags;
+
+    # Only descendants may inherit a selection. An untagged module is
+    # deliberately excluded whenever --tags is supplied.
+    return $parent_selected ? 'inherited' : undef unless @$tags;
+
+    my %requested = map { $_ => 1 } @$option_tags;
+
+    for my $tag (@$tags)
+    {
+        return 'matched' if $requested{$tag};
+    }
+
+    return undef;
 }
 
 
@@ -5497,6 +5847,8 @@ sub is_selected
     my $self = shift;
 
     my $reporter = shift;
+
+    my $parent_tag_selected = shift // 0;
 
     # implement a logical and of the different selection criteria
 
@@ -5509,7 +5861,7 @@ sub is_selected
 
     if ($result)
     {
-	$result = $self->is_selected_by_tag($reporter);
+	$result = $self->is_selected_by_tag($reporter, $parent_tag_selected);
     }
 
     return $result;
@@ -5562,7 +5914,7 @@ sub is_selected_by_output_level_options
 }
 
 
-# return true if this element definition has a tag that matches the tag options.
+# Return a selection result and record exclusions in the native report.
 
 sub is_selected_by_tag
 {
@@ -5570,49 +5922,37 @@ sub is_selected_by_tag
 
     my $reporter = shift;
 
-    my $element_name = $element_definition->{name};
+    my $parent_tag_selected = shift // 0;
+
+    my $element_name = $element_definition->{name} // $element_definition->{description} // '<unnamed>';
 
     if (defined $option_debugging
-	and $option_debugging eq 'tags')
+        and $option_debugging eq 'tags')
     {
-	Utilities::yaml_dump_stdout(
-				    {
-				     option_debugging => {
-							  selected_by_tag_element_name => $element_name,
-							 },
-				    },
-				   );
+        Utilities::yaml_dump_stdout(
+            { option_debugging => { selected_by_tag_element_name => $element_name } },
+        );
     }
 
-    if (not scalar @$option_tags)
+    my $selection = matches_tags($element_definition, $parent_tag_selected);
+
+    return $selection if $selection;
+
+    if ($global_test_report->{output_format} eq 'executor')
     {
-	return ":all";
+        my $error_count = $reporter->get_error_count();
+
+        $reporter->report_message_info("message_info",
+            "Element $element_definition->{description} is not selected by tag ("
+            . (defined $option_tag_query ? $option_tag_query : join ", ", @$option_tags)
+            . " is the active tag filter).\nTotal of "
+            . "$global_test_report->{global}->{test_counters}->{current}->{command_test}"
+            . " test(s) (encountered $error_count error(s) so far)");
     }
 
-    my $element_definition_tags = $element_definition->{tags};
+    $global_test_report->{not_selected_by_tag}->{elements}->{$element_name} = 'not_selected_by_tag';
 
-    # use Array::Util qw(intersect);
-
-    my ( $union, $intersection, $difference ) = array_union_intersection_difference($element_definition_tags, $option_tags);
-
-    if (scalar @$intersection)
-    {
-	return $intersection;
-    }
-    else
-    {
-	if ($global_test_report->{output_format} eq 'executor')
-	{
-	    my $error_count = $reporter->get_error_count();
-
-	    $reporter->report_message_info("message_info", "Element $element_definition->{description} is not selected by tag (" . (join ", ", @$option_tags ) . " are selected tags).
-Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $error_count error(s) so far)");
-	}
-
-	$global_test_report->{not_selected_by_tag}->{elements}->{$element_name} = 'not_selected_by_tag';
-
-	return undef;
-    }
+    return undef;
 }
 
 
@@ -6445,7 +6785,9 @@ sub ec_is_selected
 
     if ($result)
     {
-	$result = $active_element->is_selected($reporter);
+        # Commands and tests are reached only through selected parents.
+        # Untagged descendants therefore inherit their parent's tag match.
+	$result = $active_element->is_selected($reporter, defined $command_definition ? 1 : 0);
     }
 
     return $result;
@@ -7338,10 +7680,6 @@ our $docker_command_with_redirect = "$docker_command_no_redirect >/dev/null 2>&1
 
 our $docker_command_selected;
 
-our $docker_network_created;
-
-our $docker_network_exists;
-
 
 sub _docker_compute_next_ip_address
 {
@@ -7415,6 +7753,35 @@ sub _docker_compute_next_ip_address
 }
 
 
+
+# A bind mount is resolved by the Docker daemon, not necessarily by the local
+# CLI process.  In particular, GitLab CI connects to a DinD daemon over TLS:
+# /var/run/docker.sock exists in that daemon's filesystem but not in the job
+# container.  Probe the actual socket group from a short-lived container on
+# the selected daemon, then grant that group to the test container.
+#
+# The probe uses the image we have just built, so it needs neither an external
+# helper image nor access to a public registry.  --mount rejects a missing
+# socket instead of silently creating a directory as -v can do.
+sub _docker_shared_socket_options
+{
+    my ($self, $image) = @_;
+
+    my $probe_command = "$docker_command_no_redirect run --rm --user 0"
+        . " --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock,readonly"
+        . " --entrypoint /usr/bin/stat $image -c %g /var/run/docker.sock";
+    my $probe_output = `$probe_command 2>&1`;
+
+    if ($? || $probe_output !~ m{\A\s*(\d+)\s*\z})
+    {
+        return \ "_docker_shared_socket_options: cannot inspect the daemon-side Docker socket ($probe_command): $probe_output";
+    }
+
+    my $socket_group_id = $1;
+    return " -v /var/run/docker.sock:/var/run/docker.sock --group-add $socket_group_id";
+}
+
+
 sub _docker_preparer
 {
     my $self = shift;
@@ -7453,11 +7820,28 @@ sub _docker_preparer
 	    return \ '_docker_preparer image prune failed';
 	}
 
-	system "$docker_command_selected build --tag $name_image --file $dockerfile .";
+	# Preserve Docker build diagnostics in all console modes.
+	local $ENV{BUILDKIT_PROGRESS} = 'plain';
+	my $build_command = "$docker_command_no_redirect build --tag $name_image --file $dockerfile .";
+	my $build_output = `$build_command 2>&1`;
+	my $build_status = $?;
+	my $build_errno = "$!";
 
-	if ($?)
+	if (!$build_status && $docker_command_selected eq $docker_command_no_redirect)
 	{
-	    return \ "_docker_preparer ($docker_command_selected) build and tag ($name_image), based on dockerfile ($dockerfile), failed";
+	    print $build_output if defined $build_output;
+	}
+
+	if ($build_status)
+	{
+	    my $status = $build_status == -1
+	        ? "could not execute: $build_errno"
+	        : ($build_status & 127 ? "signal " . ($build_status & 127) : "exit status " . ($build_status >> 8));
+
+	    my $error = "_docker_preparer ($build_command) build and tag ($name_image), based on dockerfile ($dockerfile), failed ($status)\n";
+	    $error .= defined $build_output && length $build_output ? $build_output : "(no Docker build output)\n";
+
+	    return \ $error;
 
 	    #t *** Preparing the Docker Container module '20_vigilia/15_docker_creator.t' (create the Docker image (vigilia_test_image) and start it as a container (vigilia_test_container) with identifier (docker_harness_2) for running the tests)
 
@@ -7475,80 +7859,47 @@ sub _docker_preparer
 
     }
 
-    # try to stop and remove a previous container of the same name
+    # Docker can assign a non-overlapping subnet automatically.  Keep the
+    # historical fixed subnet by default because some legacy specifications
+    # contain addresses in 172.18.0.0/16.  Isolated CI runners can opt into
+    # automatic allocation without changing the test specifications.
+    my $network_name = 'harness_network';
+    my $network_subnet = $ENV{VIGILIA_DOCKER_NETWORK_SUBNET} // '172.18.0.0/16';
 
-    my $docker_network
-	= {
-	   # containers => {
-	   # 		  default => "172.18.0.22",
-	   # 		 },
-	   name => "harness_network",
-	   subnet => "172.18.0.0/16",
-	  };
+    if ($network_subnet ne 'auto'
+        && $network_subnet !~ m{\A(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}\z})
+    {
+        return \ "_docker_preparer: invalid VIGILIA_DOCKER_NETWORK_SUBNET '$network_subnet' (expected IPv4 CIDR or 'auto')";
+    }
 
     my $name_container = $harness_class->{docker}->{name_container};
-
-    my $ip_address_container = exists $harness_class->{ip_address_container} ? $harness_class->{ip_address_container} : "dynamic"; # "172.18.0.22";
-
-    if ($ip_address_container eq 'dynamic')
-    {
-	# my $assigned_ip_addresses = `docker inspect '$network_name' | jq -r 'map(.Containers[].IPv4Address)[]'`;
-
-	my $assigned_ip_addresses_containers
-	    = [
-	       map
-	       {
-		   chomp; $_;
-	       }
-	       sort
-	       `docker inspect '$docker_network->{name}' | jq -r 'map(.Containers[].IPv4Address)[]'`,
-	      ];
-
-	my $assigned_ip_addresses_gateway
-	    = [
-	       map
-	       {
-		   chomp; $_;
-	       }
-	       sort
-	       `docker inspect bridge | jq -r 'map(.IPAM.Config[].Gateway)[]'`,
-	      ];
-
-	$ip_address_container = _docker_compute_next_ip_address(
-								$docker_network,
-								[
-								 @$assigned_ip_addresses_containers,
-								 @$assigned_ip_addresses_gateway,
-								]
-							       );
-    }
 
     system "$docker_command_selected container stop -t1 $name_container";
     system "$docker_command_selected container rm $name_container";
 
-    # see: https://stackoverflow.com/questions/27937185/assign-static-ip-to-docker-container
+    # Inspect before creating: Docker network allocations vary between a
+    # local engine and GitLab's separate Docker-in-Docker daemon.
+    my $existing_subnet = `$docker_command_no_redirect network inspect --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' '$network_name' 2>/dev/null`;
+    my $network_exists = $? == 0;
+    chomp $existing_subnet;
 
-    my $docker_ip_address = $ip_address_container;
-
-    my $assigned_ip_network = `docker inspect harness_network | jq -r 'map(.IPAM.Config[].Subnet)[]'`;
-
-    chomp $assigned_ip_network;
-
-    if ($assigned_ip_network eq $docker_network->{subnet})
+    if ($network_exists)
     {
-	$docker_network_exists = "detected from `docker inspect harness_network | jq -r 'map(.IPAM.Config[].Subnet)[]'`";
+        if ($network_subnet ne 'auto' && $network_subnet ne $existing_subnet)
+        {
+            return \ "_docker_preparer: existing Docker network '$network_name' has subnet '$existing_subnet', expected '$network_subnet'";
+        }
     }
-
-    if (!$docker_network_created
-        && !$docker_network_exists)
+    else
     {
-	# system "yes | docker network prune";
+        my $subnet_option = $network_subnet eq 'auto' ? '' : " --subnet=$network_subnet";
+        my $create_command = "$docker_command_no_redirect network create$subnet_option '$network_name'";
+        my $create_output = `$create_command 2>&1`;
 
-	system "docker network create --subnet=$docker_network->{subnet} $docker_network->{name}";
-
-	# print "docker network: $!, $?\n";
-
-	$docker_network_created = 'yes';
+        if ($?)
+        {
+            return \ "_docker_preparer: Docker network creation failed ($create_command): $create_output";
+        }
     }
 
     # construct the configuration of shared directories / volumes
@@ -7575,18 +7926,31 @@ sub _docker_preparer
 
     if ($harness_class->{docker}->{docker_in_docker}->{shared})
     {
-	$shared_volumes_option .= ' -v /var/run/docker.sock:/var/run/docker.sock --group-add $(stat -c %g /var/run/docker.sock)';
+        my $socket_options = $self->_docker_shared_socket_options($harness_class->{docker}->{name_image});
+        return $socket_options if ref($socket_options) eq 'SCALAR';
+        $shared_volumes_option .= $socket_options;
     }
 
     # start the built container
 
     my $name_image = $harness_class->{docker}->{name_image};
 
-    # system "$docker_command_selected run --net $docker_network->{name} --ip $docker_ip_address -d -t --name $name_container $name_image";
+    my $run_command = "$docker_command_no_redirect run --net $network_name -d -t $shared_volumes_option --name $name_container $name_image";
+    my $run_output = `$run_command 2>&1`;
 
-    system "$docker_command_selected run --net $docker_network->{name} -d -t $shared_volumes_option --name $name_container $name_image";
+    if ($?)
+    {
+        return \ "_docker_preparer: Docker container start failed ($run_command): $run_output";
+    }
 
-    my $this_ip_address = `docker inspect '$name_container' | jq -r 'map(.NetworkSettings.Networks.harness_network.IPAddress)[]'`;
+    print $run_output if $docker_command_selected eq $docker_command_no_redirect;
+
+    my $this_ip_address = `$docker_command_no_redirect inspect '$name_container' | jq -r 'map(.NetworkSettings.Networks.harness_network.IPAddress)[]'`;
+
+    if ($?)
+    {
+        return \ "_docker_preparer: cannot inspect the IP address of '$name_container'";
+    }
 
     chomp $this_ip_address;
 
@@ -8057,7 +8421,9 @@ sub _docker_preparer
 
     if ($harness_class->{docker}->{docker_in_docker}->{shared})
     {
-	$shared_volumes_option .= ' -v /var/run/docker.sock:/var/run/docker.sock --group-add $(stat -c %g /var/run/docker.sock)';
+        my $socket_options = $self->_docker_shared_socket_options($harness_class->{docker}->{name_image});
+        return $socket_options if ref($socket_options) eq 'SCALAR';
+        $shared_volumes_option .= $socket_options;
     }
 
     #t need more options to assign a static IP address,
@@ -8216,6 +8582,17 @@ sub new
     bless $self, $package;
 
     return $self;
+}
+
+
+#
+# Runtime assertions are supported by an executor that executes commands.
+# Non-executing output classes override this capability.
+#
+
+sub ex_supports_runtime_assertions
+{
+    return 1;
 }
 
 
@@ -8516,9 +8893,47 @@ sub tl_construct
 	   }
 	   sort
 	   `find $tests_directory 2>/dev/null -name "*.t"`,
+	   `find $tests_directory 2>/dev/null -name "*.module.yml"`,
 	   `find $tests_directory 2>/dev/null -name "summary.yml"`,
 	  ];
 
+    # Validate file-format contracts before applying the runtime --regex-selector
+    # and --tags filters. A misnamed module must never escape CI because it
+    # happens not to belong to the currently selected test profile.
+    my %invalid_module_filenames;
+    foreach my $filename (@$module_definitions)
+    {
+	next unless $filename =~ /\.t$/;
+	next unless is_yaml($filename);
+
+	$invalid_module_filenames{$filename} = 1;
+	my $error = "YAML module has a .t filename: use .module.yml or a directory with summary.yml";
+	$self->{reporter}->report_error_add
+	    (
+	     {
+	      context_path => 'tl_construct',
+	      description => $error,
+	      error => $error,
+	      module_name => $filename,
+	     },
+	    );
+    }
+    if (@$option_module_paths) {
+        # Convert discovered module names to paths relative to the Vigilia
+        # specification root. Missing requested modules must fail, rather
+        # than silently yielding an empty/partial test selection.
+        my %discovered = map {
+            my $relative = $_;
+            $relative =~ s{\A\Q$tests_directory\E/?}{};
+            $relative =~ s{\A\./}{};
+            $relative => 1;
+        } @$module_definitions;
+        for my $path (@$option_module_paths) {
+            die "$0: --module does not exist: $path\n" unless $discovered{$path};
+        }
+    }
+
+    $self->{invalid_module_filenames} = \%invalid_module_filenames;
     $self->{module_definition_filenames} = $module_definitions;
 
     return $module_definitions;
@@ -8546,13 +8961,23 @@ sub tl_expand
 
     foreach my $module_definition_filename (@$module_definition_filenames)
     {
+	# The format error was already reported during library discovery.
+	next if $self->{invalid_module_filenames}->{$module_definition_filename};
+
 	#! note that this matches against against the full pathname.
 	#! as a consequence 'specific' matches all the test specifications in the specifications/ directory.
 
-	if ($module_definition_filename !~ /$option_regex_selector/i)
-	{
-	    next;
-	}
+        if (@$option_module_paths) {
+            my $relative = $module_definition_filename;
+            $relative =~ s{\A\Q$self->{tests_directory}\E/?}{};
+            $relative =~ s{\A\./}{};
+            my %requested = map { $_ => 1 } @$option_module_paths;
+            next unless $requested{$relative};
+        }
+        elsif ($module_definition_filename !~ /$option_regex_selector/i)
+        {
+            next;
+        }
 
 	my $module_definition = tl_module_read($reporter, $module_definition_filename);
 
@@ -8608,15 +9033,19 @@ sub is_yaml
 
     if ($fh->open("< $filename"))
     {
-	my $first_line = <$fh>;
-
-	$first_line =~ s/(\s)*//g;
-
-	if ($first_line eq '---')
+	# YAML need not start with the optional document marker. Recognize
+	# common top-level mapping keys after leading blank/comment lines as
+	# well, without mistaking a Perl shebang or 'use' statement for YAML.
+	while (my $first_line = <$fh>)
 	{
-	    $result = 'is_yaml';
+	    next if $first_line =~ /^\s*(?:#.*)?$/;
+	    if ($first_line =~ /^\s*---(?:\s|$)/
+		|| $first_line =~ /^\s*(?:name|description|tags|tag|command_definitions|documentation|harnessing)\s*:/)
+	    {
+		$result = 'is_yaml';
+	    }
+	    last;
 	}
-
 	$fh->close;
     }
 
@@ -8828,6 +9257,39 @@ sub tl_module_read
 		);
 	}
     }
+    elsif ($pathname =~ /\.module\.yml$/)
+    {
+	if ($allow_yml_format)
+	{
+	    $module_definition = eval { YAML::PP::LoadFile($pathname) };
+	    if ($@ || ref $module_definition ne 'HASH')
+	    {
+		my $error = $@ || "Standalone YAML module must be a mapping";
+		$reporter->report_error_add
+		    (
+		     {
+		      context_path => 'tl_module_read',
+		      description => $error,
+		      error => $error,
+		      module_name => $pathname,
+		     },
+		    );
+		$module_definition = undef;
+	    }
+	}
+	else
+	{
+	    $reporter->report_error_add
+		(
+		 {
+		  context_path => 'tl_module_read',
+		  description => 'module definition is in YAML format but this is not allowed here',
+		  error => 'module definition is in YAML format but this is not allowed here',
+		  module_name => $pathname,
+		 },
+		);
+	}
+    }
     elsif ($pathname =~ /summary\.yml$/)
     {
 	if ($allow_yml_format)
@@ -8874,23 +9336,17 @@ sub _module_read_perl
 
     if (is_yaml($pathname))
     {
-	$result = eval
-	{
-	    YAML::PP::LoadFile($pathname);
-	};
-
-	if ($@)
-	{
-	    $reporter->report_error_add
-		(
-		 {
-		  context_path => '_module_read_perl',
-		  description => $@,
-		  error => $@,
-		  module_name => $pathname,
-		 },
-		);
-	}
+	my $error = "YAML module has a .t filename: use .module.yml or a directory with summary.yml";
+	$reporter->report_error_add
+	    (
+	     {
+	      context_path => '_module_read_perl',
+	      description => $error,
+	      error => $error,
+	      module_name => $pathname,
+	     },
+	    );
+	return undef;
     }
     elsif (is_json($pathname))
     {
@@ -9735,6 +10191,14 @@ package Heterarch::Test::Output;
 #
 
 our @ISA = ("Heterarch::Test::Executor");
+
+
+# Output processors inspect specifications rather than execute commands.
+
+sub ex_supports_runtime_assertions
+{
+    return 0;
+}
 
 
 package Heterarch::Test::Output::Summarizer;
@@ -14233,38 +14697,29 @@ sub _differences_report
 
 sub _get_terminal_width
 {
-    # prefer the use of Term::ReadKey
+    # Query only the kernel's terminal geometry.  Term::ReadKey's
+    # GetTerminalSize() can fall back to resize, which waits for a reply
+    # from a terminal emulator even when running inside an Expect pty.
 
-    eval
+    if (-t STDIN && -t STDOUT)
     {
-        require Term::ReadKey;
-        Term::ReadKey->import(qw(GetTerminalSize));
+        my $size = `stty size 2>/dev/null`;
 
-        my $width = GetTerminalSize(*STDOUT);
-        return $width if defined $width && $width > 0;
-    };
-
-    # try regular stty
-
-    my $width = `stty size 2>/dev/null`;
-
-    if ($width =~ /^\s*\d+\s+(\d+)\s*$/)
-    {
-        return $1;
+        if ($? == 0 && $size =~ /^\s*\d+\s+(\d+)\s*$/ && $1 > 0)
+        {
+            return $1;
+        }
     }
 
-    # try environment COLUMNS
+    # Use a positive configured width or a deterministic default when
+    # terminal geometry is unavailable (including redirected output).
 
-    if ($ENV{COLUMNS} && $ENV{COLUMNS} =~ /^\d+$/)
+    if (defined $ENV{COLUMNS} && $ENV{COLUMNS} =~ /^\d+$/ && $ENV{COLUMNS} > 0)
     {
         return $ENV{COLUMNS};
     }
 
-    # nothing sensible is available, use a sensible default
-
-    my $default = 120;
-
-    return $default;
+    return 120;
 }
 
 

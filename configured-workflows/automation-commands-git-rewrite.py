@@ -21,7 +21,7 @@ def git_rewrite(argv):
         commands = [
             f"echo This has not been tested yet, run it with --dry-run to see the commented commands",
             f"echo Merge base is: \"$(git merge-base HEAD {base_branch})\"",
-            f"git switch -c {new_branch} {old_branch} && git rebase --exec 'git commit --amend --no-edit --date=now' \"$(git merge-base HEAD {base_branch})\""
+            f"git switch -c {new_branch} {old_branch} && git rebase --exec 'git commit --amend --reset-author --no-edit --date=now' \"$(git merge-base HEAD {base_branch})\""
         ]
 
     execute_command_array(commands)
@@ -75,7 +75,7 @@ def git_rewrite_completor(command, argv, analysis):
 def git_rewrite_help(command, argv):
     return f"""{command}: rewrite the commits in a branch and give them the current time for both author and commit date.
 
-    ``ARGV[0]``   The base branch name, i.e. the branch where the old branch is based on.
+    ``ARGV[0]``   The base branch name, i.e. the branch on which the old branch is currently based and on which the new branch will be based.
 
     ``ARGV[1]``   The old branch name.
 

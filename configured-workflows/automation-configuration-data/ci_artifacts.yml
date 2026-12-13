@@ -1,0 +1,31 @@
+---
+ci_artifacts:
+  branch: ci/regression-integration
+  providers:
+    - github
+    - gitlab
+  # The full job is the only automatic trusted-branch quality gate.
+  profiles:
+    - full
+  github:
+    repository: neurospaces-development/workflow-vigilia
+    workflow: regression-tests.yml
+    api_base: https://api.github.com
+    artifact_names:
+      smoke: vigilia-results-smoke-{run_id}-{attempt}
+      regression: vigilia-results-regression-{run_id}-{attempt}
+      docker: vigilia-docker-pilot-{run_id}-{attempt}
+      full: vigilia-full-{run_id}-{attempt}
+  gitlab:
+    project: neurospaces-development/workflow-vigilia
+    job_prefix: vigilia-regression
+    api_base: https://gitlab.com/api/v4
+    job_names:
+      smoke: 'vigilia-regression: [smoke]'
+      regression: 'vigilia-regression: [regression]'
+      docker: vigilia-docker-pilot
+      full: vigilia-full
+  selection:
+    mode: latest-successful
+  download:
+    directory: ci-artifacts

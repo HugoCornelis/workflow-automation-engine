@@ -1,0 +1,171 @@
+# Shared CI entry point and reusable test tags
+
+For the deployed provider/job architecture, security boundaries, full-suite
+execution and artifact flow, see
+[CI/CD architecture and operation](../docs/ci-cd-architecture.md).
+
+## Execution profiles
+
+`vigilia` tags are **generic selection metadata**, not an exclusive CI feature.
+The `ci:` namespace identifies runner suitability; existing `manual` tags
+remain valid, and `tutorial` (or other topical tags) may later select source
+material for documentation conversion.
+
+| Profile | Tag filter | Environment |
+| --- | --- | --- |
+| `smoke` | `ci:smoke` | No Docker; fast hosted jobs |
+| `regression` | `ci:regression` | No Docker; includes smoke plus broader checks |
+| `full` | No tag filter | Dedicated disposable runner and Docker daemon |
+
+The full profile is not enabled implicitly in local `ci/test.sh` runs. It
+requires `VIGILIA_TEST_PROFILE=full VIGILIA_ALLOW_FULL=1` and a disposable
+execution environment. The full CI jobs passed all **36 modules / 256 enabled
+assertions** on both providers at revision `43bb8aa85c76` and are now the
+**only automatic jobs on trusted branch pushes**. Do not run the full suite
+against a shared Docker daemon; tests reuse container and image names.
+
+After configuring and installing dependencies, run:
+
+```sh
+VIGILIA_TEST_PROFILE=smoke ci/test.sh --test-only
+VIGILIA_TEST_PROFILE=regression ci/test.sh --test-only
+```
+
+For a fresh disposable CI runner, omit `--test-only`:
+
+```sh
+ci/install-dependencies.sh
+VIGILIA_TEST_PROFILE=smoke ci/test.sh
+```
+
+`--test-only` skips Autotools generation, configure, build and installation.
+Its correctness depends on using installed software that corresponds to the
+checked-out revision.
+
+The old explicit-regex interface remains supported for targeted reruns:
+
+```sh
+VIGILIA_REGEX_SELECTOR='20_vigilia/13_inspection_exit_code\.module\.yml$' \
+    ci/test.sh --test-only
+```
+
+When a profile is selected, `VIGILIA_REGEX_SELECTOR` is optional and defaults
+to `.*`. If explicitly provided, the regex and the profile tag are combined
+using logical AND; this is useful for narrowing a failing profile run.
+
+The profile names are mappings maintained by `run_harness.sh`, not built-in
+constraints on the specification format. `--tags` can also be used for
+`manual`, `tutorial`, `security`, subsystem names, or other classifications.
+
+## Tag hierarchy and documentation
+
+Use the YAML array spelling `tags`, including for individual command tests:
+
+```yaml
+name: example.t
+tags: [ci:smoke, ci:regression, manual]
+command_definitions:
+  - description: Fast example included in the manual
+    command: /bin/true
+    command_tests:
+      - description: Exit successfully
+        exit_code: 0
+  - description: Extra regression command
+    tags: [ci:regression]
+    command: /bin/true
+    command_tests:
+      - description: Regression-only assertion
+        exit_code: 0
+```
+
+The module must explicitly match a requested tag. Untagged children inherit
+their selected parent's tags. Explicit child tags restrict selection at that
+level; they do **not** automatically union with parent tags. Multiple `--tags`
+options are alternatives (OR). Duplicate requested tags are harmless. Only
+`tags` is valid, and its value must be a YAML array. The removed singular `tag`
+key is rejected with an error, even without a tag filter.
+
+Inspection and documentation output also honor these tags; for example:
+
+```sh
+bin/vigilia --tags manual --show-command-tests
+bin/vigilia --tags tutorial --show-modules
+```
+
+These commands perform selection without executing tested commands. Tags
+select the source material; conversion into a complete manual or tutorial
+with ordering, narrative and cross-references is a separate concern.
+Selecting a tag does not itself guarantee that its module contains
+publication-ready content.
+
+## Build and installation
+
+The full CI entry point runs autogen, configure, make, `sudo make install`,
+and make check. It explicitly sets `CPAN_INSTALL_STRICT_TESTS=1` **inside**
+the elevated installation environment. Bundled CPAN `make test` failures
+therefore stop installation rather than being logged as warnings. Outside
+CI, ordinary installations retain their permissive behaviour. Modules
+already installed at the required version are skipped and not retested.
+
+Never run untrusted project code with elevated access on a shared host.
+Run only one job at a time per checkout and system installation.
+
+## Strict CPAN test regression
+
+`ci/test.sh` always runs `ci/tests/test-cpan-install-strict.sh` before build
+or installation. It uses a temporary fixture tarball and mocked `make` and
+`sudo` commands; it does not install packages, access the network, or modify
+the host. It covers default warning behavior, explicit strict/permissive
+settings, a successful test run, and failing build, test, and install steps.
+The `cpan-regression.log` and `.exit-code.txt` files are retained in the
+run evidence. This smoke test also runs with `--test-only`.
+
+## Focused Docker module suite (opt-in)
+
+`ci/docker-suite.modules` is intentionally **empty**. The full CI job already
+executes the entire knowledge base. Use `ci/docker-suite.sh` only for an
+explicitly selected investigation, by passing one or more `--module PATH`
+arguments, setting `VIGILIA_DOCKER_MODULES` to comma-separated paths, or
+setting `VIGILIA_DOCKER_MODULES_FILE` to an alternative newline-delimited file.
+A missing selection is an error: the focused job must never silently report
+success without running tests. The same specifications remain in the full
+suite; neither list nor tag assignment affects full discovery.
+
+The focused runner executes modules serially, isolates their evidence, and
+continues after failures; it uses `ci/test.sh` as its quality gate. GitHub
+provides focused runs via the manual **Run workflow** input; GitLab provides
+a manual Docker job in a manually started pipeline. On routine trusted pushes,
+only `full` runs. GitHub retains a single regression job on pull requests
+as a non-Docker check. See `docs/ci-docker-pilot.md` for examples.
+
+## Evidence and exit status
+
+Each invocation creates a fresh `ci-results/run.XXXXXX/` directory, or one
+under `CI_RESULTS_DIR` if supplied. Use an absolute external results directory
+or the default excluded directory; do not put evidence into other paths in
+Docker build contexts. Keep the whole run directory as a CI artifact even
+on failure. Review reports and logs before sharing them; they may contain
+command output or sensitive data. The script does not upload artifacts.
+
+- `environment.txt`: revision, OS, selector and build mode.
+- `<stage>.log` and `<stage>.exit-code.txt`: complete output and status per stage.
+- `report/report.yml` and any native assertion diagnostics.
+- Automake's `run_harness.sh.log`, `.trs` and `test-suite.log` (when produced).
+- `exit-code.txt`: overall exit status for normally terminated invocations.
+
+Success requires both a successful `make check` and a valid native report
+with `global.status: Finished`, a positive executed command-test count and
+zero errors. A failed `make check` retains its original status; a missing or
+invalid report also prevents success. Hard kills or runner loss may prevent
+final evidence collection. CI platform artifact upload is configured separately.
+
+## Full-suite safety and execution
+
+The unfiltered `full` profile is the **authoritative automatic CI job on
+trusted `master` and `ci/regression-integration` pushes**, not an extension of
+the smoke/regression matrix. Both providers have executed it successfully.
+Some specifications use fixed container names, shared images and cleanup
+operations; use an isolated, disposable runner and a dedicated Docker daemon,
+never a shared workstation. See
+[CI/CD architecture](../docs/ci-cd-architecture.md) and
+[execution prerequisites](../docs/test-specification-prerequisites.md).
