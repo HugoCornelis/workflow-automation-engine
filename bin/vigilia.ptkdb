@@ -1,86 +1,77 @@
 $files = {
            '_<./bin/vigilia' => [
                                   {
+                                    'type' => 'user',
+                                    'line' => 405,
                                     'value' => '1',
-                                    'type' => 'user',
-                                    'text' => '		    die "test not understood by $0, aborting (illegal read clause for $description)";
-',
-                                    'expr' => undef,
                                     'fname' => './bin/vigilia',
-                                    'line' => 4074
-                                  },
-                                  {
-                                    'type' => 'user',
-                                    'expr' => undef,
-                                    'fname' => './bin/vigilia',
-                                    'line' => '2222',
-                                    'text' => '    if ($short)
-',
-                                    'value' => '1'
-                                  },
-                                  {
-                                    'type' => 'user',
-                                    'value' => '1',
-                                    'text' => '    if (! defined $error_report_directory)
-',
-                                    'fname' => './bin/vigilia',
-                                    'expr' => undef,
-                                    'line' => 1221
-                                  },
-                                  {
                                     'text' => '    if ($harness_command eq \'run-tests\')
 ',
-                                    'value' => '1',
-                                    'type' => 'user',
-                                    'fname' => './bin/vigilia',
-                                    'expr' => undef,
-                                    'line' => 405
-                                  },
-                                  {
-                                    'value' => '1',
-                                    'type' => 'user',
-                                    'text' => '    my $command_tests = $command_definition->{command_tests};
-',
-                                    'fname' => './bin/vigilia',
-                                    'expr' => undef,
-                                    'line' => 1325
-                                  },
-                                  {
-                                    'line' => '2317',
-                                    'text' => '    return $error;
-',
-                                    'value' => '1',
-                                    'type' => 'user',
-                                    'fname' => './bin/vigilia',
                                     'expr' => undef
                                   },
                                   {
+                                    'value' => '1',
+                                    'line' => '5321',
+                                    'fname' => './bin/vigilia',
+                                    'text' => '    if ($type eq \'application_output\')
+',
+                                    'type' => 'user',
+                                    'expr' => undef
+                                  },
+                                  {
+                                    'text' => '    return $error;
+',
+                                    'fname' => './bin/vigilia',
+                                    'line' => 2329,
+                                    'value' => '1',
+                                    'expr' => undef,
+                                    'type' => 'user'
+                                  },
+                                  {
+                                    'type' => 'user',
+                                    'expr' => undef,
+                                    'value' => '1',
+                                    'line' => 1336,
+                                    'fname' => './bin/vigilia',
+                                    'text' => '    my $command_tests = $command_definition->{command_tests};
+'
+                                  },
+                                  {
+                                    'value' => '1',
+                                    'fname' => './bin/vigilia',
+                                    'line' => 2234,
+                                    'text' => '    if ($short)
+',
+                                    'type' => 'user',
+                                    'expr' => undef
+                                  },
+                                  {
+                                    'text' => '    if (! defined $error_report_directory)
+',
+                                    'line' => 1232,
+                                    'value' => '1',
                                     'fname' => './bin/vigilia',
                                     'expr' => undef,
-                                    'type' => 'user',
-                                    'line' => 4072,
-                                    'value' => '1',
-                                    'text' => '		    my $description = $command_test->{description};
-'
+                                    'type' => 'user'
                                   }
                                 ]
          };
 $expr_list = [
                {
-                 'expr' => '$error',
-                 'depth' => -1
+                 'depth' => -1,
+                 'expr' => '$error'
                },
                {
                  'depth' => -1,
                  'expr' => '$test_result'
                },
                {
-                 'expr' => '$reporter',
-                 'depth' => 1
+                 'depth' => 1,
+                 'expr' => '$reporter'
                },
                {
-                 'depth' => -1,
-                 'expr' => '$self'
+                 'expr' => '$self',
+                 'depth' => -1
                },
                {
                  'expr' => '$read',
