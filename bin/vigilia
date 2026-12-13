@@ -5279,6 +5279,13 @@ sub ct_run_command
 	   expected => $expected_output,
 	  };
 
+    if ($self->{white_space} eq 'convert seen 0a to 0d 0a newlines')
+    {
+	$reporter->report_message("message_details", "Converting seen \\x0a to \\x0d \\x0a newlines\n");
+
+	$expected_output =~ s(\x0a)(\x0d\x0a)g;
+    }
+
     if ($expected_output eq $application_output)
     {
 	$test_result->{before_match} = $application_output;
