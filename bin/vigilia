@@ -4253,7 +4253,7 @@ sub ct_run_complete
         # disabled modules into speculative skipped assertion records.
         if ($global_result_recorder && $executor->ex_supports_runtime_assertions())
         {
-            my $status = $not_started eq 'is disbled' ? 'skipped'
+            my $status = $not_started eq 'is disabled' ? 'skipped'
                        : $not_started eq 'has the error flag' ? 'error'
                        : undef;
             $global_result_recorder->record_test($command_test,
@@ -7337,7 +7337,7 @@ sub ec_examine
     {
 	# return to skip it
 
-	return "is disbled";
+	return "is disabled";
     }
 
     # if this test has been flagged with an error
