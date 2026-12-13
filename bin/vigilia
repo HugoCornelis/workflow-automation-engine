@@ -11,6 +11,7 @@ use IPC::Open3;
 use IO::Select;
 
 use Neurospaces::Tester;
+use Neurospaces::Tester::ResultRecorder;
 
 use POSIX qw( strftime );
 use Symbol qw(gensym);
@@ -55,6 +56,7 @@ my $option_random_order;
 my $option_regex_selector = ".*";
 my $option_module_paths = [];
 my $option_report_disabled_tests;
+my $option_report_success_directories;
 my $option_reporting_directory;
 my $option_select_context_path = '.*';
 my $option_show_command_descriptions;
@@ -136,6 +138,7 @@ options:
     --regex-selector             Defines a regex to run specific tests.
     --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).
     --report-disabled-tests      Include information of disabled tests in the test report.
+    --report-success-directories Save evidence for successful command tests in individual directories.
     --reporting-directory        The directory to use to write reports to (default is '.').
     --select-context-path        Select only the matching context paths (default is '$option_select_context_path').
     --show-command-descriptions  Show tests that would be run using the current configuration.
@@ -188,6 +191,7 @@ options:
 					    "regex-selector=s" => \$option_regex_selector,
                                             "module=s" => $option_module_paths,
 					    "report-disabled-tests!" => \$option_report_disabled_tests,
+					    "report-success-directories!" => \$option_report_success_directories,
 					    "reporting-directory=s" => \$option_reporting_directory,
 					    "select-context-path=s" => \$option_select_context_path,
 					    "show-command-descriptions!" => \$option_show_command_descriptions,
@@ -332,6 +336,7 @@ my $global_error_count = 0;
 our $global_fd_output;
 my $global_previous_command_side_effects;
 my $global_test_report;
+my $global_result_recorder;
 
 
 package CommandLineDispatcher;
@@ -702,6 +707,7 @@ sub parse_options
 	   random_order => $option_random_order,
 	   regex_selector => $option_regex_selector,
 	   report_disabled_tests => $option_report_disabled_tests,
+	   report_success_directories => $option_report_success_directories,
 	   reporting_directory => $option_reporting_directory,
 	   select_context_path => $option_select_context_path,
 	   show_command_descriptions => $option_show_command_descriptions,
@@ -2052,6 +2058,17 @@ sub harness_command_run_tests
 
     my $reporter = shift;
 
+    # Recording is part of execution, not of specification-only converters.
+    # Initialize before loading modules to retain loader infrastructure errors.
+    if ($global_test_report->{output_format} eq 'executor')
+    {
+        $global_result_recorder = Neurospaces::Tester::ResultRecorder->new(
+            directory => $global_config->{reporting_directory},
+            success_directories => $option_report_success_directories,
+        );
+        $reporter->{result_recorder} = $global_result_recorder;
+    }
+
     # find all the test module files
 
     my $test_library = Heterarch::Test::Library->new($global_config->{tests_directory}, $reporter, );
@@ -2098,6 +2115,11 @@ sub harness_command_run_tests
     {
 	$global_test_report->{random_seed} = 'not randomized';
     }
+
+    # Register identities from definition order before any selection or
+    # execution.  The identity must not depend on execution counters.
+    $global_result_recorder->register_definitions($module_definitions)
+        if $global_result_recorder;
 
     # if there are model libraries
 
@@ -2899,6 +2921,12 @@ sub report_exit
         && $exit_code eq 3)
     {
 	print STDERR "*** die: $description\n";
+    }
+
+    if ($global_result_recorder)
+    {
+        $global_result_recorder->close();
+        $global_result_recorder = undef;
     }
 
     report_file_dump();
@@ -4182,8 +4210,25 @@ sub ct_run_complete
 
     if ($not_started)
     {
-	return "command_test start failed ($not_started)";
+        # Do not record tests excluded by selection, nor expand whole
+        # disabled modules into speculative skipped assertion records.
+        if ($global_result_recorder && $executor->ex_supports_runtime_assertions())
+        {
+            my $status = $not_started eq 'is disbled' ? 'skipped'
+                       : $not_started eq 'has the error flag' ? 'error'
+                       : undef;
+            $global_result_recorder->record_test($command_test,
+                {
+                    status => $status,
+                    description => $command_test->{description} // '',
+                    command_description => $command_definition->{description} // '',
+                    reason => $not_started,
+                }) if $status;
+        }
+        return "command_test start failed ($not_started)";
     }
+
+    my $result_started = Time::HiRes::time();
 
     # run the test executor which will run the command_test
 
@@ -4249,8 +4294,41 @@ sub ct_run_complete
 		  module_name => $module_name,
 		  seen => $before_match,
 		  subdescription => $command_definition_description,
+                  junit_assertion_failure => 1,
 		 },
 		);
+    }
+
+    # The complete command-test result is known only after optional exit_code
+    # checking.  Capture it before ec_end() removes the execution context;
+    # reparation errors remain separate infrastructure events.
+    if ($global_result_recorder && $executor->ex_supports_runtime_assertions())
+    {
+        my $status = $error ? 'failed' : 'passed';
+        my $properties = {
+            status => $status,
+            description => $command_test->{description} // '',
+            command_description => $command_definition->{description} // '',
+            duration => Time::HiRes::time() - $result_started,
+            (defined $error ? (error => "$error") : ()),
+        };
+        for my $field (qw(expected_exit_code actual_exit_code exit_signal))
+        {
+            $properties->{$field} = $execution_result->{$field}
+                if defined $execution_result->{$field};
+        }
+        if ($error)
+        {
+            $properties->{expected} = $execution_result->{expected}
+                if defined $execution_result->{expected};
+            $properties->{seen} = $execution_result->{before_match}
+                if defined $execution_result->{before_match};
+        }
+        $global_result_recorder->record_test($command_test, $properties,
+            {
+                expected => $execution_result->{expected},
+                seen => $execution_result->{before_match},
+            });
     }
 
     # end the execution of this test
@@ -6691,7 +6769,8 @@ sub has_error_flag
 		  description => $description,
 		  error => "this test was tagged with the error flag",
 		  module_name => $module_name,
-		  subdescription => $error,
+          subdescription => $error,
+          (defined $command_test ? (junit_assertion_failure => 1) : ()),
 		 },
 		);
 
@@ -7068,6 +7147,11 @@ sub new
     bless $self, $package;
 
     $self->{external_model_libraries_shas} = $model_library_shas;
+
+    # The multiplexer has two child reporters.  Attach to the top-level
+    # reporter only, so one error creates one journal event.
+    $reporter->{result_recorder} = $global_result_recorder
+        if $global_result_recorder;
 
     $reporter->start();
 
@@ -14816,6 +14900,11 @@ sub _report_error_add
 	print $fd_output "*** Warning: cannot create directory $report_error_directory for error reporting ($error).\n";
     }
 
+    if ($self->{result_recorder} && !$arguments->{junit_assertion_failure})
+    {
+        $self->{result_recorder}->record_infrastructure_error($arguments);
+    }
+
     _global_error_add($self, $error_report);
 
     return $error_report;
@@ -15493,6 +15582,11 @@ sub report_error_add
     my $arguments = shift;
 
     $self->{error_count}++;
+
+    if ($self->{result_recorder} && !$arguments->{junit_assertion_failure})
+    {
+        $self->{result_recorder}->record_infrastructure_error($arguments);
+    }
 
     my $error_report;
 
