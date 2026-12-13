@@ -3,6 +3,8 @@ package Neurospaces::Tester::ResultRecorder;
 use strict;
 use warnings;
 
+use Digest::SHA qw(sha256_hex);
+use Encode qw(encode);
 use File::Path qw(make_path);
 use JSON::PP ();
 use Scalar::Util qw(refaddr);
@@ -121,6 +123,51 @@ sub record_test
     }
 
     return $self->_append($record);
+}
+
+# Success evidence is opt-in.  Store precisely the available expected/seen
+# data without constructing a diff for a successful comparison.  Keep the
+# manifest small and hash the actual bytes written to each evidence file.
+sub _record_success_evidence
+{
+    my ($self, $record, $evidence) = @_;
+    my $description = $record->{description} // 'test';
+    $description =~ s/[^A-Za-z0-9._-]+/-/g;
+    $description =~ s/\A[.-]+|[.-]+\z//g;
+    $description = substr($description || 'test', 0, 70);
+
+    my $ordinal = ++$self->{success_count};
+    my $relative = sprintf('successes/%06d-%s', $ordinal, $description);
+    my $directory = "$self->{directory}/$relative";
+    die "success directory already exists: $directory\n" if -e $directory;
+    make_path($directory);
+    die "could not create success directory: $directory\n" unless -d $directory;
+
+    my %files = (expected => '010_expected.txt', seen => '020_seen.txt');
+    my %manifest;
+    for my $field (qw(expected seen))
+    {
+        next unless defined $evidence->{$field};
+        my $filename = $files{$field};
+        my $data = $evidence->{$field};
+        $data = encode('UTF-8', $data) if utf8::is_utf8($data);
+        open my $output, '>:raw', "$directory/$filename"
+            or die "cannot write $directory/$filename: $!\n";
+        print {$output} $data or die "cannot write $directory/$filename: $!\n";
+        close $output or die "cannot close $directory/$filename: $!\n";
+        $manifest{$field} = { path => $filename, sha256 => sha256_hex($data) };
+    }
+
+    $record->{success_directory} = $relative;
+    $record->{evidence} = \%manifest;
+
+    # The per-success manifest contains the test identity and outcome as well
+    # as references to the available supporting evidence.
+    open my $summary, '>:raw', "$directory/000_summary.json"
+        or die "cannot create $directory/000_summary.json: $!\n";
+    print {$summary} $self->{json}->encode({ %$record, run_id => $self->{run_id} }), "\n"
+        or die "cannot write $directory/000_summary.json: $!\n";
+    close $summary or die "cannot close $directory/000_summary.json: $!\n";
 }
 
 sub record_infrastructure_error
