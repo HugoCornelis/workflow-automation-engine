@@ -42,7 +42,7 @@ $recorder->register_definitions([$module, $second_module]);
 $recorder->record_test($passed, {
     status => 'passed', description => $passed->{description}, duration => 0.125,
     actual_exit_code => 0, expected_exit_code => 0,
-}, { expected => 'Café & tea', seen => 'Café & tea' });
+}, { expected => 'Café & tea', seen => 'Café & tea', before_match => 'prompt: ' });
 $recorder->record_test($failed, {
     status => 'failed', description => $failed->{description}, duration => 0.25,
     error => "wrong <exit> & \"status\"\x01", expected => '<0&', seen => '>1&',
@@ -134,6 +134,8 @@ class JUnitReportTest(unittest.TestCase):
             self.assertFalse((folder / "030_expected-minus-seen.diff").exists())
         self.assertEqual((self.directory / passing[0]["success_directory"] / "010_expected.txt")
                          .read_text(), "Café & tea")
+        self.assertEqual((self.directory / passing[0]["success_directory"] / "025_before_match.txt")
+                         .read_text(), "prompt: ")
 
     def test_ci_validator_checks_counts_and_unique_identities(self):
         _, root = self.generate()

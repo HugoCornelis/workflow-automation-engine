@@ -69,12 +69,17 @@ report_<package>/
       000_summary.json
       010_expected.txt           # when comparison evidence is available
       020_seen.txt               # when comparison evidence is available
+      025_before_match.txt       # optional unmatched prefix from Expect
 ```
 
 A success manifest contains the test identity and outcome plus paths and
 SHA-256 hashes of all available evidence files. It does not invent an
 observed value or comparison diff for a test type that does not supply one.
-Some tests expose no expected/observed data; their manifest is still created.
+For an Expect-based successful match, `seen` is the matched string rather
+than the `before_match` prefix; the latter is preserved separately when
+available. These strings are evidence of the asserted interaction, **not
+necessarily the complete stdout stream**. Some tests expose no
+expected/observed data; their manifest is still created.
 The files are stored as bytes (UTF-8 when originally held in Perl as Unicode
 characters). A test's `duration` measures its executor and final assertions;
 module/command preparation and reparation are tracked separately.

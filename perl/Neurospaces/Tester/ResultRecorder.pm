@@ -143,9 +143,10 @@ sub _record_success_evidence
     make_path($directory);
     die "could not create success directory: $directory\n" unless -d $directory;
 
-    my %files = (expected => '010_expected.txt', seen => '020_seen.txt');
+    my %files = (expected => '010_expected.txt', seen => '020_seen.txt',
+                 before_match => '025_before_match.txt');
     my %manifest;
-    for my $field (qw(expected seen))
+    for my $field (qw(expected seen before_match))
     {
         next unless defined $evidence->{$field};
         my $filename = $files{$field};

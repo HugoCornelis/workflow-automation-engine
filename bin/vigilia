@@ -4366,7 +4366,13 @@ sub ct_run_complete
         $global_result_recorder->record_test($command_test, $properties,
             {
                 expected => $execution_result->{expected},
-                seen => $execution_result->{before_match},
+                # Expect's before_match is the prefix preceding the match,
+                # not the string that satisfied the assertion.
+                seen => (defined $execution_result->{successfully_matching_string}
+                    ? $execution_result->{successfully_matching_string}
+                    : $execution_result->{before_match}),
+                (defined $execution_result->{successfully_matching_string}
+                    ? (before_match => $execution_result->{before_match}) : ()),
             });
     }
 
