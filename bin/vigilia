@@ -12,6 +12,8 @@ use IO::Select;
 
 use Neurospaces::Tester;
 use Neurospaces::Tester::ResultRecorder;
+use Neurospaces::Tester::JUnit;
+use Time::HiRes ();
 
 use POSIX qw( strftime );
 use Symbol qw(gensym);
@@ -43,6 +45,7 @@ my $option_output_latex;
 my $option_output_levels = [];
 my $option_output_logo = "/usr/local/neurospaces/images/images/ns-main-logo-dark2.jpg";
 my $option_output_pdf;
+my $option_output_xml_junit;
 
 # the following option is not yet available from the command line interface
 
@@ -134,6 +137,7 @@ options:
     --output-levels              Generate output for these levels (default is '" . ( join ', ', @$global_all_output_levels ) . "'.
     --output-logo                The logo to use in PDF output.
     --output-pdf                 Generate PDF output.
+    --output-xml-junit           Generate JUnit XML from the structured result journal.
     --randomize-order            Randomize the order of the tests before executing them (require List::Util to be installed).
     --regex-selector             Defines a regex to run specific tests.
     --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).
@@ -187,6 +191,7 @@ options:
 					    "output-levels=s" => $option_output_levels,
 					    "output-logo=s" => \$option_output_logo,
 					    "output-pdf" => \$option_output_pdf,
+					    "output-xml-junit!" => \$option_output_xml_junit,
 					    "randomize-order=s" => \$option_random_order,
 					    "regex-selector=s" => \$option_regex_selector,
                                             "module=s" => $option_module_paths,
@@ -672,6 +677,12 @@ sub parse_options
 	$option_console_type = 'linear';
     }
 
+    if (($option_output_xml_junit || $option_report_success_directories)
+        && $global_test_report->{output_format} ne 'executor')
+    {
+        die "$0: --output-xml-junit and --report-success-directories require test execution, not a specification converter\n";
+    }
+
     if (not scalar @$option_output_levels)
     {
 	use Clone 'clone';
@@ -704,6 +715,7 @@ sub parse_options
 	   output_levels => $option_output_levels,
 	   output_logo => $option_output_logo,
 	   output_pdf => $option_output_pdf,
+	   output_xml_junit => $option_output_xml_junit,
 	   random_order => $option_random_order,
 	   regex_selector => $option_regex_selector,
 	   report_disabled_tests => $option_report_disabled_tests,
@@ -2925,8 +2937,35 @@ sub report_exit
 
     if ($global_result_recorder)
     {
-        $global_result_recorder->close();
+        my $recorder = $global_result_recorder;
         $global_result_recorder = undef;
+        my $journal = $recorder->filename();
+        my $report_directory = $global_config->{reporting_directory};
+        my $junit_filename = "$report_directory/junit.xml";
+
+        my $report_error;
+        {
+            # Avoid re-entering the global DIE handler while finalizing
+            # reports.  A broken exporter must not produce a green CI job.
+            local $SIG{'__DIE__'} = undef;
+            eval
+            {
+                $recorder->close();
+                Neurospaces::Tester::JUnit->generate(
+                    journal => $journal,
+                    output => $junit_filename,
+                    run_status => $global_test_report->{global}->{status},
+                ) if $option_output_xml_junit;
+                1;
+            } or $report_error = $@ || 'unknown JUnit reporting error';
+        }
+        if ($report_error)
+        {
+            print STDERR "*** Error: structured reporting failed: $report_error\n";
+            $global_test_report->{global}->{status} = 'ReportingError'
+                if $global_test_report->{global}->{status} eq 'Finished';
+            $exit_code ||= 3;
+        }
     }
 
     report_file_dump();
