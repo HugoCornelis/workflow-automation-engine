@@ -1,0 +1,98 @@
+# `vigilia` run metadata (`run.json`, schema version 1)
+
+Every execution-mode `vigilia` run creates a `run.json` file in the same
+reporting directory as `results.jsonl` and `report.yml`. This file describes
+**one run**, not one command test. The result journal remains the authoritative
+record of individual test outcomes; JUnit XML remains a derived CI interface.
+Spec-only inspections and documentation exporters do not create `run.json`.
+
+## Lifecycle and failure semantics
+
+`run.json` is written atomically when the result recorder opens, before module
+loading. Its initial `status` is `Running` and its `finished_at`, `exit_code`
+and `result_counts` are JSON `null`. After the result journal has been closed,
+optional JUnit XML has been generated, and the native YAML report has been
+written, `vigilia` replaces `run.json` atomically with a finalized record.
+
+A killed process that never reaches finalization leaves the initial `Running`
+record; the validator **rejects** it as completed evidence. Normal user
+interruptions (`SIGINT`) and caught fatal errors attempt to finalize with
+`Interrupted` and `Died` respectively. A reporting failure uses
+`ReportingError`. These statuses have nonzero exit codes. A `Finished` status
+means the execution reached normal termination, **not** that all tests passed:
+`exit_code` and `result_counts` must be inspected separately.
+
+Atomic replacement prevents a partially written JSON document from being
+mistaken for a valid one. It does **not** provide durability against sudden
+power loss, authenticity, remote attestation, or cryptographic tamper
+resistance. Those properties require separate work.
+
+## Version 1 structure
+
+The example values below are illustrative:
+
+```json
+{
+  "schema_version": 1,
+  "run_id": "1797276942-12345",
+  "producer": {"name": "vigilia"},
+  "status": "Finished",
+  "started_at": "2026-12-14T16:35:42Z",
+  "finished_at": "2026-12-14T16:40:53Z",
+  "exit_code": 0,
+  "result_counts": {
+    "journal_records": 263,
+    "passed": 258,
+    "failed": 0,
+    "skipped": 5,
+    "error": 0,
+    "infrastructure_errors": 0
+  },
+  "artifacts": {
+    "results_jsonl": "results.jsonl",
+    "report_yml": "report.yml",
+    "junit_xml": "junit.xml"
+  }
+}
+```
+
+- `schema_version` is the integer **1**. A validator must reject unknown major
+  versions instead of guessing their semantics.
+- `run_id` is the same identifier written on each `results.jsonl` record.
+- `producer.name` identifies the recorder's top-level application.
+- `started_at` and `finished_at` are UTC timestamps in RFC 3339 format. They
+  describe **recorder lifetime**, not necessarily the complete CI job.
+- `status` retains the native run lifecycle: `Running`, `Finished`,
+  `Interrupted`, `Died`, or `ReportingError`.
+- `exit_code` is the intended process exit code after recording/reporting
+  failures have been accounted for. It is `null` until finalization.
+- `result_counts.journal_records` counts all journal events. The `passed`,
+  `failed`, `skipped`, and `error` fields count events by status; `error`
+  **includes** infrastructure errors. `infrastructure_errors` is a subset of
+  `error`, not an additional number of test cases. The counts are `null` until
+  finalization, because an abruptly interrupted journal may contain later
+  events than the initial metadata record.
+- `artifacts` contains relative filenames that actually exist. `results_jsonl`
+  is always present; `report_yml` and `junit_xml` are recorded if generated.
+  Optional success evidence is referenced by individual journal records.
+
+This first increment intentionally does **not** record Git revision, source
+working-tree state, executor hashes, container digests, requirements IDs,
+cryptographic signatures, or a chain of trust. Those are separate provenance
+and assurance milestones, not implicit claims made by `run.json` v1.
+
+## Verification
+
+```sh
+python3 ci/validate-run-metadata.py report_workflow-automation-engine/run.json
+```
+
+The validator uses Python's standard library. It checks the metadata schema,
+run state and timestamps, relative artifact paths, shared `run_id`, and
+agreement of `result_counts` with the append-only journal. It accepts a
+finalized **failed** run as valid evidence, but rejects unfinished or internally
+inconsistent evidence. It does not validate the native YAML report or JUnit
+XML; those have separate validators.
+
+`ci/test.sh` runs this validator as the `validate-run-metadata` stage, along
+with `validate-report` and `validate-junit`.
