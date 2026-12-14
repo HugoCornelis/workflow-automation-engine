@@ -97,12 +97,20 @@ manage access to success evidence accordingly.
 | --- | --- | --- |
 | Completed assertion(s) all pass | `test` / `passed` | `<testcase/>` |
 | Output or exit-code assertion fails | `test` / `failed` | `<failure>` |
+| Expected or observed file cannot be read | `test` / `error` | `<error>` |
 | Selected command test explicitly disabled | `test` / `skipped` | `<skipped>` |
 | Test itself marked with an error flag | `test` / `error` | `<error>` |
 | Preparation, cleanup or infrastructure failure | `infrastructure_error` / `error` | Synthetic `<testcase><error>` |
 | Unselected test | No event | No JUnit testcase |
 | Entire disabled module/command | Native disabled reporting | No fabricated skipped assertions |
 | A run terminates before completion | Completed events retained; incomplete run status | Extra `<error>` on handled termination |
+
+An unreadable file used in a command-test comparison is recorded as **one**
+execution error for that test, not as a separate infrastructure event followed
+by a derivative output mismatch. If both files are missing, their read errors
+are combined into one test outcome. A successfully read but unequal pair of
+files remains a normal assertion failure. Numeric-approximation logic cannot
+turn a read error into a passing result.
 
 A test's assertion failure is not counted twice as a synthetic infrastructure
 error. A cleanup error does not retroactively change a completed assertion's

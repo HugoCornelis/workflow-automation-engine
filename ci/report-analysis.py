@@ -9,6 +9,7 @@ from datetime import datetime
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import zipfile
 
@@ -24,6 +25,12 @@ def read_selection(directory, manifest_file):
     directory = directory.resolve()
     if not manifest_file.resolve().is_relative_to(directory):
         raise artifacts.ArtifactError('Manifest outside artifact directory')
+    # Refuse a manifest placed under another SHA before following its
+    # artifact paths. The original archive integrity checks remain mandatory.
+    with manifest_file.open(encoding='utf-8') as stream:
+        header = json.load(stream)
+    if header.get('revision') != manifest_file.parent.name:
+        raise artifacts.ArtifactError('Manifest revision does not match its directory')
     manifest = artifacts.artifact_verify(manifest_file)
     records = []
     for item in manifest['artifacts']:
@@ -102,8 +109,28 @@ def latest_manifest(directory):
     return manifest
 
 
-def selections(directory, last):
-    first = latest_manifest(directory)
+def explicit_manifest(directory, argument):
+    """Resolve a manifest without modifying the latest-selection pointer.
+
+    Paths supplied relative to the current directory work directly (for
+    example ci-artifacts/SHA/manifest.json). Alternatively SHA/manifest.json
+    is resolved beneath --directory. Do not follow symlinks out of that root.
+    """
+    path = argument.expanduser()
+    if not path.is_absolute():
+        path = path if path.is_file() else directory / path
+    path = path.resolve()
+    if not path.is_relative_to(directory):
+        raise artifacts.ArtifactError(f'Manifest outside artifact directory: {path}')
+    if path.parent.parent != directory or not re.fullmatch(r'[0-9a-f]{40}', path.parent.name):
+        raise artifacts.ArtifactError('Manifest must be inside a revision directory (<SHA>/manifest*.json)')
+    if not path.is_file():
+        raise artifacts.ArtifactError(f'Manifest not found: {path}')
+    return path
+
+
+def selections(directory, last, manifest=None):
+    first = explicit_manifest(directory, manifest) if manifest else latest_manifest(directory)
     if last == 1:
         return [first]
     others = [p for p in directory.glob('*/manifest*.json') if p != first]
@@ -125,6 +152,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings'))
     parser.add_argument('--directory', type=Path, default=ROOT / 'ci-artifacts')
+    parser.add_argument('--manifest', type=Path,
+                        help='Use a previously downloaded selection; do not change latest.json')
     parser.add_argument('--profile', choices=artifacts.PROFILES, default='full')
     parser.add_argument('--provider', action='append', choices=('github', 'gitlab'))
     parser.add_argument('--last', type=int, default=1, help='Recent distinct revisions (timings only)')
@@ -134,9 +163,12 @@ def main(argv=None):
         parser.error('--last must be 1..50; --top must be 1..100')
     if args.command != 'timings' and (args.last != 1 or args.top != 10):
         parser.error('--last and --top are for timings')
+    if args.manifest is not None and args.last != 1:
+        parser.error('--manifest cannot be combined with --last other than 1')
     directory = args.directory.resolve()
     results = []
-    for manifest in selections(directory, args.last if args.command == 'timings' else 1):
+    for manifest in selections(directory, args.last if args.command == 'timings' else 1,
+                               args.manifest):
         selection = read_selection(directory, manifest)
         selection['records'] = [r for r in selection['records']
                                 if r['profile'] == args.profile and

@@ -58,6 +58,31 @@ revision is checked only against provider API metadata and the manifest records
 are reused. The archives are *not extracted* or executed. `verify` checks
 previous downloads without contacting either provider.
 
+
+### Analyze a specific downloaded selection
+
+`ci results`, `ci failures`, `ci compare`, and `ci timings` normally analyze
+the selection named in `ci-artifacts/latest.json`. A provider-only download
+changes that pointer, **not** the archives or earlier manifests. To analyze
+a prior combined selection without downloading again or changing the pointer,
+pass `--manifest PATH` after the workflow option separator:
+
+```sh
+automation-workflow ci results -- --manifest ci-artifacts/<SHA>/manifest-<ID>.json
+automation-workflow ci failures -- --manifest ci-artifacts/<SHA>/manifest-<ID>.json
+automation-workflow ci compare -- --manifest ci-artifacts/<SHA>/manifest-<ID>.json
+automation-workflow ci timings -- --manifest ci-artifacts/<SHA>/manifest-<ID>.json --top 10
+```
+
+Use the actual manifest filename printed by `artifacts_download` or found
+under `ci-artifacts/<SHA>/`. Absolute paths and paths relative to
+`--directory` (such as `<SHA>/manifest.json`) are also accepted, but every
+manifest must reside inside the artifact directory and a matching revision
+subdirectory. The tool verifies artifact SHA-256 checksums and embedded
+revisions before interpreting the native reports; the manifest is never
+trusted merely because a path was supplied. `--manifest` cannot be combined
+with `timings --last N` for N greater than 1.
+
 ## REST authentication
 
 Use a GitHub fine-grained personal access token scoped to the repository with

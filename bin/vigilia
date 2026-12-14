@@ -4034,8 +4034,10 @@ sub after_testing
     {
 	# if things don't match
 
-	if ($test_result->{error})
+	if ($test_result->{error} && !$test_result->{read_error})
 	{
+	    # A missing file is an execution error, not an output mismatch;
+	    # numerical approximation must not turn it into a pass.
 	    # if allowed to compare numerically
 
 	    if ((!$self->{string_only}
@@ -4343,7 +4345,7 @@ sub ct_run_complete
     # reparation errors remain separate infrastructure events.
     if ($global_result_recorder && $executor->ex_supports_runtime_assertions())
     {
-        my $status = $error ? 'failed' : 'passed';
+        my $status = $error ? ($execution_result->{read_error} ? 'error' : 'failed') : 'passed';
         my $properties = {
             status => $status,
             description => $command_test->{description} // '',
@@ -5512,19 +5514,26 @@ sub ct_run_command
 
     $reporter->report_message("message_details", "Application output file: $application_output_file (in $pwd)\n");
 
-    my $application_output = $self->file_content_read('application_output', $execution_context, "command_test $self->{description}", $application_output_file);
+    my ($application_output, $application_read_error)
+	= $self->file_content_read('application_output', $execution_context,
+			"command_test $self->{description}", $application_output_file);
 
     # and compare it with the expected output file
 
     my $expected_output_file = $read->{expected_output_file};
 
     my $expected_output;
+    my @read_errors = grep { defined $_ } ($application_read_error);
 
     if ($expected_output_file)
     {
 	$reporter->report_message("message_details", "Expected output file: $expected_output_file\n");
 
-	$expected_output = $self->file_content_read('expected_output', $execution_context, "command_test $self->{description}", $expected_output_file);
+	my $expected_read_error;
+	($expected_output, $expected_read_error)
+	    = $self->file_content_read('expected_output', $execution_context,
+				"command_test $self->{description}", $expected_output_file);
+	push @read_errors, $expected_read_error if defined $expected_read_error;
     }
     elsif (defined $read->{expected_output})
     {
@@ -5536,27 +5545,36 @@ sub ct_run_command
 	   expected => $expected_output,
 	  };
 
-    if (exists $self->{white_space})
+    if (@read_errors)
     {
-	if ($self->{white_space} eq 'convert seen 0a to 0d 0a newlines')
-	{
-	    $reporter->report_message("message_details", "Converting seen \\x0a to \\x0d \\x0a newlines\n");
-
-	    $expected_output =~ s(\x0a)(\x0d\x0a)g;
-	}
-    }
-
-    if ($expected_output eq $application_output)
-    {
-	$test_result->{before_match} = $application_output;
+        # A file read failure is one command-test execution error, not a
+        # stand-alone infrastructure error plus an output mismatch.
+        $test_result->{error} = join('; ', @read_errors);
+        $test_result->{read_error} = 1;
+        $test_result->{before_match} = $application_output
+            if defined $application_output;
     }
     else
     {
-	$test_result->{before_match} = $application_output;
+        if (exists $self->{white_space}
+            && defined $self->{white_space}
+            && $self->{white_space} eq 'convert seen 0a to 0d 0a newlines')
+        {
+            $reporter->report_message("message_details", "Converting seen \\x0a to \\x0d \\x0a newlines\n");
 
-	$read = $expected_output;
+            $expected_output =~ s(\x0a)(\x0d\x0a)g;
+        }
 
-	$test_result->{error} = 'expected_output does not match application_output';
+        if ($expected_output eq $application_output)
+        {
+            $test_result->{before_match} = $application_output;
+        }
+        else
+        {
+            $test_result->{before_match} = $application_output;
+
+            $test_result->{error} = 'expected_output does not match application_output';
+        }
     }
 
     # try correcting
@@ -5603,7 +5621,7 @@ sub file_content_read
 
 	    if (defined $content)
 	    {
-		return $content;
+		return ($content, undef);
 	    }
 	}
     }
@@ -5624,30 +5642,15 @@ sub file_content_read
 
 	    $file->close();
 
-	    return $content;
+	    return ($content, undef);
 	}
     }
 
 
-    # the remote or local file is not found
+    # Propagate read errors to ct_run_complete() rather than reporting them
+    # independently. The final test outcome will be one JUnit <error> case.
+    return (undef, "$description cannot open file $filename");
 
-    my $module_definition = $execution_context->get_module_definition();
-
-    my $module_name = $module_definition->{name};
-
-    my $reporter = $execution_context->{reporter};
-
-    $reporter->report_error_add
-	(
-	 {
-	  context_path => $execution_context->get_context_path(),
-	  description => "file open error for $description",
-	  error => "$description cannot open file $filename",
-	  module_name => $module_name,
-	 },
-	);
-
-    return $content;
 }
 
 

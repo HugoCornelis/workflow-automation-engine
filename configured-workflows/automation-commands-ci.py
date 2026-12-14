@@ -398,6 +398,7 @@ def _ci_analysis_completor(operation, argv, analysis):
         'operation_path': ['ci', operation],
         'positional_arguments': [{'completions': {
             '--directory': 'Downloaded artifact root',
+            '--manifest': 'Previously downloaded manifest JSON; overrides latest.json',
             '--profile': 'full, docker, smoke, or regression',
             '--provider': 'github or gitlab',
             **({'--last': 'Number of recent revisions (1..50)',
@@ -423,17 +424,21 @@ def ci_timings_completor(command, argv, analysis):
 
 
 def ci_results_help(command, argv):
-    return f'{command}: Summarize native Vigilia counters from verified downloaded artifacts.\n'
+    return (f'{command}: Summarize native Vigilia counters from verified downloaded artifacts.\n'
+            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
 
 
 def ci_failures_help(command, argv):
-    return f'{command}: Show failed assertions and affected modules from verified report.yml files.\n'
+    return (f'{command}: Show failed assertions and affected modules from verified report.yml files.\n'
+            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
 
 
 def ci_compare_help(command, argv):
-    return f'{command}: Compare GitHub and GitLab counts, failures and durations at one revision.\n'
+    return (f'{command}: Compare GitHub and GitLab counts, failures and durations at one revision.\n'
+            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
 
 
 def ci_timings_help(command, argv):
     return (f'{command}: Show elapsed test duration and slowest assertion groups.\n'
-            '  Options: --last N (up to 50 distinct revisions), --top N (up to 100).\n')
+            '  Options: --last N (up to 50 distinct revisions), --top N (up to 100);\n'
+            '  --manifest PATH selects one stored manifest instead of --last.\n')
