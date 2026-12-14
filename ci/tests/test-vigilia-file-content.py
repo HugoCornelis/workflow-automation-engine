@@ -117,5 +117,142 @@ print STDOUT $result;
         self.assertNotIn("convert seen 0a to 0d 0a newlines", content)
 
 
+# The file-comparison test obtains an error from file_content_read() and must
+# not report that error separately from ct_run_complete(). Exercise the actual
+# methods with a small harness and in-memory result recorder, without Docker.
+
+def _file_test_driver():
+    source = SOURCE.read_text()
+    file_package = source.index('\npackage Heterarch::Test::CommandTest::Interactive::File;')
+    next_package = source.index('\npackage ', file_package + 3)
+    file_methods = source[file_package:next_package]
+    start = source.index('\nsub ct_run_complete\n')
+    end = source.index('\n\n#\n# rebless', start)
+    completion = source[start:end]
+    start = source.index('\nsub after_testing\n')
+    end = source.index('\nsub _before_run\n', start)
+    after_testing = source[start:end]
+    return r'''
+use strict;
+use warnings;
+use JSON::PP;
+use Time::HiRes ();
+my $global_result_recorder;
+my $global_test_report = {global => {test_counters => {current => {command_test => 0}}}};
+my $global_previous_command_side_effects = 0;
+my $option_timings = 0;
+my $option_numerical_compare = 0;
+our $option_verbose = 0;
+package FakeReporter;
+sub report_message { }
+sub report_progress { }
+sub report_error_add { my ($self, $record) = @_; push @{$self->{errors}}, $record; }
+package FakeModule;
+sub check_name { $_[0]->{name} }
+package FakeHarness;
+sub hs_file_content_read { my ($self, $file) = @_; return $self->{contents}{$file}; }
+package FakeContext;
+sub get_module_definition { $_[0]->{module} }
+sub get_command_definition { $_[0]->{command} }
+sub get_command_definition_path { 'command_definitions/100.yml' }
+sub get_context_path { '1.1.1' }
+sub harness_current { $_[0]->{harness} }
+sub ec_examine { 0 }
+sub ec_end { }
+package FakeRecorder;
+sub record_test { my ($self, $test, $properties) = @_; push @{$self->{records}}, $properties; }
+package Neurospaces::Tester::Comparators;
+sub numerical { die 'unexpected numerical comparison of a read error' }
+package FakeExecutor;
+sub ex_supports_runtime_assertions { 1 }
+sub ex_ct_run { $_[1]->ct_run_command($_[0]->{context}, $_[0]) }
+package Heterarch::Test::CommandTest;
+''' + after_testing + completion + r'''
+package Heterarch::Test::CommandTest::Interactive;
+our @ISA = ('Heterarch::Test::CommandTest');
+''' + file_methods + r'''
+sub before_testing { }
+sub check_exit_code { return $_[2] }
+package main;
+my ($kind, $expected_path, $observed_path) = @ARGV;
+my $reporter = bless { errors => [] }, 'FakeReporter';
+my $module = bless { name => 'module/summary.yml' }, 'FakeModule';
+my $command = { command => 'cat file', description => 'read file' };
+my $harness = bless { contents => { "$observed_path" =>
+    ($kind eq 'observed-missing' || $kind eq 'both-missing' ? undef :
+     ($kind eq 'mismatch' ? "wrong\n" : ($kind eq 'empty' ? '' : "expected\n"))) } }, 'FakeHarness';
+my $context = bless { module => $module, command => $command,
+    harness => $harness, reporter => $reporter,
+    last_command_line => { command_prefix => [] } }, 'FakeContext';
+my $test = bless { description => 'a file comparison', white_space => '',
+    numerical_compare => ($kind eq 'observed-missing' ? 1 : 0),
+    read => { application_output_file => $observed_path,
+              expected_output_file => $expected_path } },
+    'Heterarch::Test::CommandTest::Interactive::File';
+my $executor = bless { context => $context }, 'FakeExecutor';
+$global_result_recorder = bless { records => [] }, 'FakeRecorder';
+$test->Heterarch::Test::CommandTest::ct_run_complete($context, $executor);
+print JSON::PP->new->canonical->encode({ native_errors => $reporter->{errors},
+    records => $global_result_recorder->{records},
+    executed => $global_test_report->{global}{test_counters}{current}{command_test} });
+'''
+
+
+class FileOutcomeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.expected = self.directory / 'expected.txt'
+        self.expected.write_bytes(b'expected\n')
+
+    def run_file_test(self, kind):
+        if kind == 'empty':
+            self.expected.write_bytes(b'')
+        expected = str(self.expected if kind not in ('expected-missing', 'both-missing')
+                       else self.directory / 'missing-expected.txt')
+        completed = subprocess.run(
+            ['perl', '-e', _file_test_driver(), kind, expected, 'observed.txt'],
+            capture_output=True, text=True, cwd=ROOT, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return json.loads(completed.stdout)
+
+    def test_missing_observed_file_is_one_execution_error(self):
+        data = self.run_file_test('observed-missing')
+        self.assertEqual(data['executed'], 1)
+        self.assertEqual(len(data['native_errors']), 1)
+        self.assertEqual(len(data['records']), 1)
+        self.assertEqual(data['records'][0]['status'], 'error')
+        self.assertIn('cannot open file observed.txt', data['native_errors'][0]['error'])
+        self.assertNotIn('does not match', data['native_errors'][0]['error'])
+
+    def test_missing_expected_file_is_one_execution_error(self):
+        data = self.run_file_test('expected-missing')
+        self.assertEqual(len(data['native_errors']), 1)
+        self.assertEqual(data['records'][0]['status'], 'error')
+        self.assertIn('cannot open file', data['records'][0]['error'])
+
+    def test_both_missing_files_report_one_test_error(self):
+        data = self.run_file_test('both-missing')
+        self.assertEqual(len(data['native_errors']), 1)
+        self.assertEqual(data['records'][0]['status'], 'error')
+        self.assertEqual(data['records'][0]['error'].count('cannot open file'), 2)
+
+    def test_mismatch_remains_assertion_failure(self):
+        data = self.run_file_test('mismatch')
+        self.assertEqual(len(data['native_errors']), 1)
+        self.assertEqual(data['records'][0]['status'], 'failed')
+        self.assertIn('does not match', data['native_errors'][0]['error'])
+
+    def test_matching_files_pass(self):
+        data = self.run_file_test('matching')
+        self.assertEqual(data['native_errors'], [])
+        self.assertEqual(data['records'][0]['status'], 'passed')
+
+    def test_empty_files_pass(self):
+        data = self.run_file_test('empty')
+        self.assertEqual(data['native_errors'], [])
+        self.assertEqual(data['records'][0]['status'], 'passed')
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
