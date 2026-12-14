@@ -243,6 +243,26 @@ class ArtifactDownloadTests(unittest.TestCase):
                          ['application/vnd.github+json', 'application/vnd.github+json'])
         self.assertEqual(self.server.state['storage_accepts'], ['*/*'] * 4)
 
+    def test_branch_resolution_prefers_checkout_then_explicit_override(self):
+        cfg = {'branch': 'ci/regression-integration'}
+        with patch.object(mod, 'local_git_branch', return_value='master'):
+            self.assertEqual(mod.selected_branch(None, cfg), 'master')
+            self.assertEqual(mod.selected_branch('feature/test', cfg), 'feature/test')
+        with patch.object(mod, 'local_git_branch', return_value=None):
+            self.assertEqual(mod.selected_branch(None, cfg), 'ci/regression-integration')
+
+    def test_status_missing_run_is_not_mislabeled_not_started(self):
+        self.server.state['gh_missing_polls'] = 1
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+             patch.object(mod, 'local_git_branch', return_value='master'):
+            self.assertEqual(self.invoke('status', '--revision', SHA), 1)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data['branch'], 'master')
+        self.assertEqual(data['providers']['github']['status'], 'not-found')
+        self.assertIn('branch', err.getvalue())
+        self.assertNotIn('not-started', out.getvalue())
+
     def test_status_reports_exact_revision_without_downloading(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

@@ -116,6 +116,19 @@ automation-workflow ci artifacts_verify
 automation-workflow ci artifacts_report
 ```
 
+By default, the artifact tooling now queries the branch checked out in the
+source repository (`git branch --show-current`). A detached HEAD falls back to
+`ci_artifacts.branch`; `--branch NAME` always overrides the selection. This
+prevents reporting `not-found` for a new `master` commit while silently
+querying an old integration branch. `status` preserves its nonzero exit code
+for failing or missing runs, and `not-found` means that no API result matched
+that SHA on that branch, **not** proof that CI never started.
+
+For investigations of pipelines that have **already finished with failures**,
+use `--mode latest` (the default `latest-successful` intentionally omits such
+runs). `latest-wait` pins the checked-out HEAD and polls for future or ongoing
+executions; do not use it to inspect a different branch or older run.
+
 The `automation-workflow` command-line parser reserves option-looking arguments
 for itself. Separate the workflow target/operation from the downstream command's
 options with `--`:

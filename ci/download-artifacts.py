@@ -402,6 +402,25 @@ def select(providers, candidates, mode, revision):
                       for provider in providers}
 
 
+def local_git_branch():
+    """Use the checked-out branch for CI queries; None in detached HEAD.
+
+    This is deliberately read-only and consults the source checkout rather
+    than the caller's current working directory.
+    """
+    try:
+        return subprocess.check_output(
+            ['git', '-C', str(ROOT), 'symbolic-ref', '--quiet', '--short', 'HEAD'],
+            stderr=subprocess.DEVNULL, text=True).strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def selected_branch(explicit, config):
+    """Explicit CLI selection wins; detached checkouts use the configured branch."""
+    return explicit or local_git_branch() or config.get('branch', 'ci/regression-integration')
+
+
 def local_git_head():
     """Use the source checkout, not an arbitrary directory under the caller's cwd."""
     try:
@@ -444,7 +463,7 @@ def wait_for_runs(providers, objects, branch, revision, run_id, timeout, interva
             match = next((r for r in runs if r['sha'] == target), None)
             if match is None:
                 complete = False
-                display.append(f'{provider}=not-started')
+                display.append(f'{provider}=not-found (branch {branch})')
                 continue
             selected[provider] = match
             terminal = TERMINAL_GITHUB if provider == 'github' else TERMINAL_GITLAB
@@ -461,7 +480,10 @@ def wait_for_runs(providers, objects, branch, revision, run_id, timeout, interva
             return target, selected
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ArtifactError(f"Timed out waiting for {target} after {timeout}s: {', '.join(display)}")
+            raise ArtifactError(
+                f"Timed out waiting for {target} on branch {branch!r} after {timeout}s: "
+                f"{', '.join(display)}. Check the branch with 'ci runs -- --branch BRANCH' "
+                "or use --mode latest for completed failures.")
         time.sleep(min(interval, remaining))
 
 
@@ -568,7 +590,7 @@ def main(argv=None):
         if not (0 <= timeout <= 86400 and 0 < interval <= 3600):
             raise ArtifactError('Expected --wait-timeout 0..86400 and --poll-interval >0..3600 seconds')
     revision = args.revision
-    branch = args.branch or cfg.get('branch', 'ci/regression-integration')
+    branch = selected_branch(args.branch, cfg)
     objects = {provider: (GitHub(cfg['github']) if provider == 'github' else GitLab(cfg['gitlab']))
                for provider in providers}
     if args.command in ('status', 'wait'):
@@ -596,9 +618,20 @@ def main(argv=None):
                 raise ArtifactError('Expected --wait-timeout 0..86400 and --poll-interval >0..3600')
             sha, runs = wait_for_runs(providers, objects, branch, revision,
                                       args.run_id, timeout, interval)
-        summary = {'revision': sha, 'providers': {provider: (runs[provider] or
-                   {'status': 'not-started'}) for provider in providers}}
+        summary = {'revision': sha, 'branch': branch,
+                   'providers': {provider: (runs[provider] or
+                       {'status': 'not-found', 'branch': branch}) for provider in providers}}
         print(json.dumps(summary, indent=2, sort_keys=True))
+        for provider in providers:
+            if runs[provider] is None:
+                print(f'No {provider} CI run found for revision {sha[:12]} '
+                      f'on branch {branch!r}. Check --branch, or use '
+                      f'"ci runs -- --branch {branch}" to list recent runs.',
+                      file=sys.stderr)
+        if any(run and run['status'] not in ('success',) for run in runs.values()):
+            print('CI status: one or more matching runs have not succeeded; '
+                  'use artifacts_download with --mode latest to inspect completed failures.',
+                  file=sys.stderr)
         return 0 if all(x and x['status'] == 'success' for x in runs.values()) else 1
     if mode == 'latest-wait':
         sha, chosen = wait_for_runs(providers, objects, branch, revision, args.run_id,
@@ -615,7 +648,11 @@ def main(argv=None):
         if args.command == 'list':
             print(json.dumps(candidates, indent=2))
             return 0
-        sha, chosen = select(providers, candidates, mode, revision)
+        try:
+            sha, chosen = select(providers, candidates, mode, revision)
+        except ArtifactError as exc:
+            raise ArtifactError(f'{exc} (queried branch {branch!r}; '
+                                'check --branch, or use --mode latest for failed runs)') from exc
     if not re.fullmatch('[0-9a-f]{40}', sha):
         raise ArtifactError('Unexpected revision from API')
     if args.command == 'inventory':
@@ -685,6 +722,10 @@ def main(argv=None):
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except KeyboardInterrupt:
+        print('CI artifact operation interrupted by user (no artifacts downloaded by a waiting poll).',
+              file=sys.stderr)
+        sys.exit(130)
     except (ArtifactError, KeyError, OSError, ValueError) as exc:
         print(f'Artifact retrieval failed: {exc}', file=sys.stderr)
         sys.exit(1)
