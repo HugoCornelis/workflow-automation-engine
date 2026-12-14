@@ -131,6 +131,7 @@ if (( ! focused )); then
     run_step report-analysis-regression python3 ci/tests/test-report-analysis.py
     run_step junit-regression python3 ci/tests/test-junit-report.py
     run_step run-metadata-regression python3 ci/tests/test-run-metadata.py
+    run_step evidence-integrity-regression python3 ci/tests/test-evidence-integrity.py
     run_step docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
 fi
 
@@ -162,6 +163,11 @@ junit_rc=0
 run_step validate-junit python3 ci/validate-junit.py "$VIGILIA_REPORT_DIR/junit.xml" || junit_rc=$?
 metadata_rc=0
 run_step validate-run-metadata python3 ci/validate-run-metadata.py "$VIGILIA_REPORT_DIR/run.json" || metadata_rc=$?
+evidence_rc=0
+run_step evidence-seal python3 ci/evidence.py seal "$VIGILIA_REPORT_DIR" || evidence_rc=$?
+if (( evidence_rc == 0 )); then
+    run_step evidence-verify python3 ci/evidence.py verify "$VIGILIA_REPORT_DIR" || evidence_rc=$?
+fi
 
 # Keep make's original nonzero status even if report validation also fails.
 if (( check_rc != 0 )); then
@@ -173,4 +179,7 @@ fi
 if (( junit_rc != 0 )); then
     exit "$junit_rc"
 fi
-exit "$metadata_rc"
+if (( metadata_rc != 0 )); then
+    exit "$metadata_rc"
+fi
+exit "$evidence_rc"
