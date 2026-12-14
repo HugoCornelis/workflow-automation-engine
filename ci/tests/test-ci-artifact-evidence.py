@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Offline CI-artifact inventory, ZIP verification and signature regression."""
+
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "ci" / "ci-artifact-evidence.py"
+
+
+class ArtifactFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.results = self.base / "ci-results"
+        self.results.mkdir()
+        (self.results / "deps.log").write_text("dependencies installed\n")
+        (self.results / "docker-preflight.log").write_text("daemon ok\n")
+        run = self.results / "run.ABC123"
+        run.mkdir()
+        (run / "environment.txt").write_text("a" * 40 + "\nLinux\n")
+        (run / "make-check.log").write_text("all tests passed\n")
+        (run / "make-check.exit-code.txt").write_text("0\n")
+        (run / "exit-code.txt").write_text("0\n")
+        (run / "run_harness.sh.log").write_text("automake\n")
+        report = run / "report"
+        report.mkdir()
+        (report / "run.json").write_text('{"status":"Finished"}\n')
+        (report / "results.jsonl").write_text('{"status":"passed"}\n')
+        (self.results / "negative-probe").mkdir()
+        (self.results / "negative-probe" / "probe.log").write_text("expected rejection\n")
+
+    def invoke(self, action, *options, succeeds=True):
+        result = subprocess.run(["python3", str(TOOL), action, str(self.results),
+                                 *map(str, options)], capture_output=True, text=True, cwd=ROOT)
+        if succeeds:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+        return result
+
+    def archive(self, prefix="", remove=(), add=None):
+        dest = self.base / ("prefixed.zip" if prefix else "flat.zip")
+        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+            for path in sorted(self.results.rglob("*")):
+                if path.is_file():
+                    rel = path.relative_to(self.results).as_posix()
+                    if rel not in remove:
+                        z.write(path, prefix + rel)
+            if add:
+                z.writestr(prefix + add[0], add[1])
+        return dest
+
+    def verify_zip(self, archive, *options, succeeds=True):
+        result = subprocess.run(["python3", str(TOOL), "verify-zip", str(archive),
+                                 *map(str, options)], capture_output=True, text=True)
+        if succeeds:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+        return result
+
+
+class CIInventoryTests(ArtifactFixture):
+    def test_inventory_contains_all_job_and_run_logs(self):
+        self.invoke("seal")
+        manifest = json.loads((self.results / "ci-evidence-manifest.json").read_text())
+        paths = [entry["path"] for entry in manifest["files"]]
+        self.assertEqual(paths, sorted(paths))
+        self.assertIn("ci-artifact-context.json", paths)
+        for path in ("deps.log", "docker-preflight.log", "run.ABC123/environment.txt",
+                     "run.ABC123/make-check.log", "run.ABC123/run_harness.sh.log",
+                     "run.ABC123/report/run.json", "negative-probe/probe.log"):
+            self.assertIn(path, paths)
+        self.assertEqual(json.loads((self.results / "ci-artifact-context.json").read_text())[
+            "phase"], "after-diagnostics-before-upload")
+        self.assertIn("UNSIGNED", self.invoke("verify").stdout)
+        self.invoke("seal", succeeds=False)
+
+    def test_mutated_missing_new_file_and_nested_symlink_rejected(self):
+        self.invoke("seal")
+        log = self.results / "deps.log"
+        log.write_text("tampered\n")
+        self.assertIn("SHA-256", self.invoke("verify", succeeds=False).stderr)
+        log.write_text("dependencies installed\n")
+        log.unlink()
+        self.assertIn("inventory changed", self.invoke("verify", succeeds=False).stderr)
+        log.write_text("dependencies installed\n")
+        (self.results / "unexpected.txt").write_text("added after seal\n")
+        self.assertIn("inventory changed", self.invoke("verify", succeeds=False).stderr)
+        (self.results / "unexpected.txt").unlink()
+        (self.results / "link").symlink_to(self.results / "deps.log")
+        self.assertIn("symlink", self.invoke("verify", succeeds=False).stderr)
+
+    def test_zip_flat_and_prefixed_and_tamper(self):
+        self.invoke("seal")
+        self.assertIn("Verified", self.verify_zip(self.archive()).stdout)
+        prefixed = self.archive("ci-results/")
+        self.verify_zip(prefixed)
+        tampered = self.archive(add=("extra.txt", "not sealed"))
+        self.assertIn("inventory changed", self.verify_zip(tampered, succeeds=False).stderr)
+        missing = self.archive(remove=("deps.log",))
+        self.verify_zip(missing, succeeds=False)
+
+    def test_archive_rejects_duplicate_and_unsafe_members(self):
+        self.invoke("seal")
+        archive = self.base / "malicious.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("ci-evidence-manifest.json", (self.results / "ci-evidence-manifest.json").read_bytes())
+            z.writestr("../secret.txt", "fake")
+        self.assertIn("unsafe", self.verify_zip(archive, succeeds=False).stderr)
+        archive = self.archive()
+        with zipfile.ZipFile(archive, "a") as z:
+            z.write(self.results / "deps.log", "deps.log")
+        self.assertIn("duplicate", self.verify_zip(archive, succeeds=False).stderr)
+
+    def test_missing_manifest_rejected_and_incomplete_run_can_be_sealed(self):
+        self.invoke("verify", succeeds=False)
+        self.invoke("seal")
+        self.verify_zip(self.archive())
+        self.assertEqual(json.loads((self.results / "ci-artifact-context.json").read_text())[
+            "provider"], "local")
+
+    def test_context_is_allowlisted_not_full_environment(self):
+        self.invoke("seal")
+        context = (self.results / "ci-artifact-context.json").read_text()
+        self.assertNotIn("GITHUB_TOKEN", context)
+        self.assertNotIn("GITLAB_TOKEN", context)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "requires OpenSSL for Ed25519 tests")
+class CISignatureTests(ArtifactFixture):
+    def setUp(self):
+        super().setUp()
+        self.private = self.base / "private.pem"
+        self.public = self.base / "public.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out",
+                        str(self.private)], check=True, capture_output=True)
+        subprocess.run(["openssl", "pkey", "-in", str(self.private), "-pubout",
+                        "-out", str(self.public)], check=True, capture_output=True)
+        self.invoke("seal")
+
+    def sign(self):
+        self.invoke("sign", "--private-key", self.private, "--public-key", self.public)
+
+    def test_directory_and_zip_signature(self):
+        self.sign()
+        self.invoke("verify", "--public-key", self.public, "--require-signature")
+        self.verify_zip(self.archive(), "--public-key", self.public, "--require-signature")
+        self.assertIn("SIGNATURE NOT VERIFIED", self.verify_zip(self.archive()).stdout)
+        self.assertNotIn("private.pem", [p.name for p in self.results.iterdir()])
+
+    def test_wrong_trust_anchor_or_unsigned_requires_signature(self):
+        other_private = self.base / "other-private.pem"
+        other_public = self.base / "other-public.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out",
+                        str(other_private)], check=True, capture_output=True)
+        subprocess.run(["openssl", "pkey", "-in", str(other_private), "-pubout",
+                        "-out", str(other_public)], check=True, capture_output=True)
+        self.verify_zip(self.archive(), "--public-key", self.public, succeeds=False)
+        self.sign()
+        self.verify_zip(self.archive(), "--public-key", other_public, succeeds=False)
+        self.invoke("verify", "--require-signature", succeeds=False)
+
+    def test_rewritten_log_and_recomputed_manifest_rejected_by_signature(self):
+        self.sign()
+        log = self.results / "deps.log"
+        log.write_text("forged\n")
+        manifest_path = self.results / "ci-evidence-manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        entry = next(item for item in manifest["files"] if item["path"] == "deps.log")
+        entry["sha256"] = hashlib.sha256(log.read_bytes()).hexdigest()
+        entry["size"] = log.stat().st_size
+        manifest_path.write_bytes((json.dumps(manifest, separators=(",", ":"),
+                                              sort_keys=True, ensure_ascii=False) + "\n").encode())
+        self.assertIn("SIGNATURE NOT VERIFIED", self.invoke("verify").stdout)
+        self.verify_zip(self.archive(), "--public-key", self.public, succeeds=False)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

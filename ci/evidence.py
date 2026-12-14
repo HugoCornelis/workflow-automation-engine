@@ -48,19 +48,22 @@ def read_json(path):
         raise EvidenceError(f"cannot read {path}: {error}") from error
 
 
-def safe_relative(value):
+def safe_relative(value, excluded=None):
     require(isinstance(value, str) and value and "\\" not in value and "\0" not in value,
             "invalid evidence path")
     relative = PurePosixPath(value)
     require(not relative.is_absolute() and value == relative.as_posix()
             and all(part not in ("", ".", "..") for part in value.split("/")),
             f"unsafe evidence path: {value!r}")
-    require(value not in EXCLUDED, "envelope file cannot be included in inventory")
+    require(value not in (EXCLUDED if excluded is None else excluded),
+            "envelope file cannot be included in inventory")
     return relative
 
 
-def inventory(directory):
+def inventory(directory, excluded=None):
     """Walk without following symlinks or accepting devices/special files."""
+    if excluded is None:
+        excluded = EXCLUDED
     require(directory.is_dir() and not directory.is_symlink(),
             f"invalid evidence directory: {directory}")
     paths = []
@@ -73,8 +76,8 @@ def inventory(directory):
                     walk(Path(entry.path), relative + "/")
                 elif stat.S_ISREG(mode):
                     # Only the three fixed top-level envelope entries are excluded.
-                    if relative not in EXCLUDED:
-                        safe_relative(relative)
+                    if relative not in excluded:
+                        safe_relative(relative, excluded=excluded)
                         paths.append(relative)
                         require(len(paths) <= MAX_FILES, "evidence file limit exceeded")
                 else:
