@@ -29,7 +29,10 @@ def _ci_artifacts_schedule(subcommand, argv):
     command = 'python3 ' + program + ' ' + shlex.quote(subcommand)
     if arguments:
         command += ' ' + ' '.join(shlex.quote(str(a)) for a in arguments)
-    execute_command_array([command])
+    # These are read-only CI probes. Nonzero codes are expected for failed
+    # pipelines, absent runs and invalid selections: preserve the exit code
+    # and Python diagnostic without an unrelated Perl backtrace.
+    execute_command_array([command], {'propagate_exit_code': 1})
 
 
 def ci_artifacts_list(argv):
@@ -330,7 +333,7 @@ def _ci_analysis_schedule(action, argv):
     command = 'python3 ' + program + ' ' + shlex.quote(action)
     if argv:
         command += ' ' + ' '.join(shlex.quote(str(arg)) for arg in argv)
-    execute_command_array([command])
+    execute_command_array([command], {'propagate_exit_code': 1})
 
 
 def ci_results(argv):

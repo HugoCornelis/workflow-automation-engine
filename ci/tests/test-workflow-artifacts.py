@@ -9,9 +9,17 @@ SCRIPT = Path(__file__).resolve().parents[2] / 'configured-workflows/automation-
 class WorkflowAdapterTests(unittest.TestCase):
     def setUp(self):
         self.commands = []
-        namespace = {'execute_command_array': self.commands.append}
+        self.options = []
+        def schedule(commands, options=None):
+            self.commands.append(commands)
+            self.options.append(options)
+        namespace = {'execute_command_array': schedule}
         exec(compile(SCRIPT.read_text(), str(SCRIPT), 'exec'), namespace)
         self.ns = namespace
+
+    def test_ci_probe_propagates_child_failure_without_perl_traceback(self):
+        self.ns['ci_status'](['--revision', 'a' * 40])
+        self.assertEqual(self.options, [{'propagate_exit_code': 1}])
 
     def test_schedules_without_invoking_api(self):
         self.ns['ci_artifacts_download'](['latest-successful', '--provider', 'github'])

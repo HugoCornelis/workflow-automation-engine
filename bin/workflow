@@ -1637,6 +1637,7 @@ our \$project_settings = \$::global_technical_project_configuration->{project_se
     #   background: run the command in the background with 'setsid  >/dev/null 2>&1 ... &'
     #   dry_run: do not execute this command.
     #   role: a role that is defined in $project_name-configuration.
+    #   propagate_exit_code: preserve the failure status of a child process without throwing a Perl stack trace.
     #   quiet: do not provide feedback to the terminal about this command.
     #   sudo: invoke the command prefixed with sudo.
     #   timeout: this command will fail after the given timeout.
@@ -4535,6 +4536,7 @@ def ${target}_${operation}(argv):
     #   background: run the command in the background with 'setsid  >/dev/null 2>&1 ... &'
     #   dry_run: do not execute this command.
     #   role: a role that is defined in $project_name-configuration.
+    #   propagate_exit_code: preserve the failure status of a child process without throwing a Perl stack trace.
     #   quiet: do not provide feedback to the terminal about this command.
     #   sudo: invoke the command prefixed with sudo.
     #   timeout: this command will fail after the given timeout.
@@ -4612,6 +4614,7 @@ package Command;
     #   background: run the command in the background with 'setsid  >/dev/null 2>&1 ... &'
     #   dry_run: do not execute this command.
     #   role: a role that is defined in $project_name-configuration.
+    #   propagate_exit_code: preserve the failure status of a child process without throwing a Perl stack trace.
     #   quiet: do not provide feedback to the terminal about this command.
     #   sudo: invoke the command prefixed with sudo.
     #   timeout: this command will fail after the given timeout.
@@ -13281,6 +13284,17 @@ sub execute_scheduled_command
 	elsif ($allow_fail_silent)
 	{
 	    # nothing here
+	}
+	elsif ($options->{propagate_exit_code})
+	{
+	    # Read-only CI commands routinely return nonzero for failed pipelines
+	    # or missing artifacts. The child has printed the actionable diagnosis;
+	    # preserve its failure status without throwing a Perl stack trace.
+	    # The scheduler's status is sometimes a wait(2) value (256 for exit 1).
+	    my $code = $exit_status > 255 ? ($exit_status >> 8) : $exit_status;
+	    $code = 1 if not $code;
+	    print STDERR "$global_program_name: CI operation exited with status $code; see diagnostics above.\n";
+	    exit $code;
 	}
 	else
 	{
