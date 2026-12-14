@@ -44,6 +44,8 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get('Authorization')
         private = self.headers.get('PRIVATE-TOKEN')
         if path.startswith('/storage/'):
+            if state['storage_http_error']:
+                return self.send_error(state['storage_http_error'])
             state['storage_headers'].append((auth, private))
             state['storage_accepts'].append(self.headers.get('Accept'))
             if auth or private:
@@ -63,7 +65,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if path.startswith('/gh/'):
-            if auth != 'Bearer github-test-token' or private:
+            public_metadata = (state['gh_public_metadata'] and not auth and
+                               not path.endswith('/zip'))
+            if not public_metadata and (auth != 'Bearer github-test-token' or private):
                 return self.send_error(401)
             if state['gh_non_json_responses'] > 0:
                 state['gh_non_json_responses'] -= 1
@@ -102,6 +106,8 @@ class Handler(BaseHTTPRequestHandler):
                     {'id': 104, 'name': 'vigilia-full-111-1', 'expired': False},
                 ]}
             elif '/artifacts/' in path and path.endswith('/zip'):
+                if state['gh_zip_http_error']:
+                    return self.send_error(state['gh_zip_http_error'])
                 # Match the real GitHub API: incorrect binary Accept values
                 # are rejected before the signed artifact-storage redirect.
                 state['github_zip_accepts'].append(self.headers.get('Accept'))
@@ -198,7 +204,9 @@ class ArtifactDownloadTests(unittest.TestCase):
                                  gh_missing_polls=0, gl_missing_polls=0, include_old_run=False,
                                  gh_run_reads=0, gl_run_reads=0,
                                  gh_non_json_responses=0, gl_unavailable_responses=0,
-                                 gh_inventory_reads=0, gl_inventory_reads=0)
+                                 gh_inventory_reads=0, gl_inventory_reads=0,
+                                 gh_public_metadata=False, gh_zip_http_error=0,
+                                 storage_http_error=0)
         port = self.server.server_port
         settings = {'ci_artifacts': {
             'branch': 'ci/regression-integration',
@@ -510,6 +518,52 @@ class ArtifactDownloadTests(unittest.TestCase):
             with self.assertRaisesRegex(mod.ArtifactError, 'HTTP 401'):
                 client.json('/runs')
         sleep.assert_not_called()
+
+    def test_public_inventory_succeeds_but_artifact_download_requires_auth(self):
+        # Public GitHub metadata does not prove that the ZIP endpoint is usable.
+        self.server.state['gh_public_metadata'] = True
+        with patch.dict(os.environ, {'GITHUB_TOKEN': '', 'GH_TOKEN': ''}), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.invoke('inventory', '--provider', 'github',
+                                         '--mode', 'latest'), 0)
+            with self.assertRaises(mod.ArtifactError) as raised:
+                self.invoke('download', '--provider', 'github', '--mode', 'latest',
+                            '--profile', 'full')
+        message = str(raised.exception)
+        self.assertIn('HTTP 401', message)
+        self.assertIn('no GitHub token', message)
+        self.assertIn('GITHUB_TOKEN or GH_TOKEN', message)
+        self.assertIn('Actions: read', message)
+        self.assertFalse((self.output / 'latest.json').exists())
+
+    def test_github_zip_permission_error_identifies_token_source(self):
+        self.server.state['gh_zip_http_error'] = 403
+        with self.assertRaises(mod.ArtifactError) as raised:
+            self.invoke('download', '--provider', 'github', '--mode', 'latest',
+                        '--profile', 'full')
+        message = str(raised.exception)
+        self.assertIn('HTTP 403', message)
+        self.assertIn('GITHUB_TOKEN was supplied', message)
+        self.assertIn('Actions: read', message)
+        self.assertNotIn('github-test-token', message)
+
+    def test_storage_unauthorized_is_not_mislabeled_github_token_failure(self):
+        self.server.state['storage_http_error'] = 401
+        with self.assertRaises(mod.ArtifactError) as raised:
+            self.invoke('download', '--provider', 'github', '--mode', 'latest',
+                        '--profile', 'full')
+        message = str(raised.exception)
+        self.assertIn('artifact storage returned HTTP 401', message)
+        self.assertIn('not forwarded', message)
+        self.assertNotIn('GITHUB_TOKEN was supplied', message)
+        self.assertNotIn('github-test-token', message)
+
+    def test_github_zip_410_gives_expiration_hint(self):
+        self.server.state['gh_zip_http_error'] = 410
+        with self.assertRaises(mod.ArtifactError) as raised:
+            self.invoke('download', '--provider', 'github', '--mode', 'latest',
+                        '--profile', 'full')
+        self.assertIn('retention', str(raised.exception))
 
     def test_urlerror_is_classified_as_transient(self):
         client = mod.RestClient(f'http://127.0.0.1:{self.server.server_port}/gh',

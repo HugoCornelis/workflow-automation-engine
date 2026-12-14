@@ -53,10 +53,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class RestClient:
-    def __init__(self, base, token, provider):
+    def __init__(self, base, token, provider, token_source=None):
         self.base = base.rstrip('/')
         self.token = token
         self.provider = provider
+        self.token_source = token_source
         parsed = urllib.parse.urlsplit(self.base)
         if parsed.scheme != 'https' and not (parsed.scheme == 'http' and
                 parsed.hostname in ('localhost', '127.0.0.1', '::1')):
@@ -83,6 +84,7 @@ class RestClient:
             else:
                 headers['PRIVATE-TOKEN'] = self.token
         # Do not send credentials to redirected artifact-storage domains.
+        redirected_to_storage = False
         for hop in range(5):
             req = urllib.request.Request(url, headers=headers)
             try:
@@ -104,7 +106,40 @@ class RestClient:
                     headers.pop('PRIVATE-TOKEN', None)
                     headers.pop('X-GitHub-Api-Version', None)
                     headers['Accept'] = '*/*'
+                    redirected_to_storage = True
                     continue
+                # Metadata for public GitHub repositories can be listed without
+                # a token, but the artifact ZIP endpoint requires authenticated
+                # Actions access. Keep the distinction explicit for CI triage.
+                is_github_zip = (self.provider == 'github' and download and
+                                 '/actions/artifacts/' in path and path.endswith('/zip'))
+                if is_github_zip and exc.code in (401, 403):
+                    if redirected_to_storage:
+                        # Never reveal the signed storage URL or query string.
+                        raise ArtifactError(
+                            f'GitHub artifact storage returned HTTP {exc.code} after '
+                            f'the download redirect for {path}. API credentials were '
+                            'intentionally not forwarded to storage. Retry the '
+                            'download; if it persists, check network/proxy handling '
+                            'of signed storage URLs.') from exc
+                    if not self.token:
+                        raise ArtifactError(
+                            f'GitHub artifact download returned HTTP {exc.code} for {path}: '
+                            'no GitHub token is configured. Public artifact inventory '
+                            'can work anonymously, but ZIP downloads need '
+                            'GITHUB_TOKEN or GH_TOKEN with repository Actions: read '
+                            'permission (classic PAT: repo scope).') from exc
+                    source = self.token_source or 'the configured GitHub token'
+                    raise ArtifactError(
+                        f'GitHub artifact download returned HTTP {exc.code} for {path}: '
+                        f'{source} was supplied but access was denied. Check that the '
+                        'token is valid, not expired, authorized for the repository, '
+                        'and has Actions: read permission (classic PAT: repo scope). '
+                        'Public artifact inventory may still succeed without this access.') from exc
+                if is_github_zip and exc.code == 410:
+                    raise ArtifactError(
+                        f'GitHub artifact archive is gone (HTTP 410) for {path}. '
+                        'Check artifact expiration/retention with artifacts_inventory.') from exc
                 if exc.code in (429, 500, 502, 503, 504):
                     raise TransientArtifactError(
                         f'{self.provider} API returned HTTP {exc.code} for {path}') from exc
@@ -234,8 +269,12 @@ class GitHub:
         self.repo = settings['repository']
         self.workflow = settings['workflow']
         self.names = settings.get('artifact_names', {})
-        token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
-        self.http = RestClient(settings.get('api_base', 'https://api.github.com'), token, 'github')
+        github_token = os.environ.get('GITHUB_TOKEN')
+        gh_token = os.environ.get('GH_TOKEN')
+        token = github_token or gh_token
+        source = 'GITHUB_TOKEN' if github_token else ('GH_TOKEN' if gh_token else None)
+        self.http = RestClient(settings.get('api_base', 'https://api.github.com'),
+                               token, 'github', token_source=source)
         self.base = '/repos/' + '/'.join(urllib.parse.quote(x, safe='') for x in self.repo.split('/'))
 
     @staticmethod

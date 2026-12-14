@@ -76,6 +76,28 @@ python3 ci/download-artifacts.py download
 unset GITHUB_TOKEN GITLAB_TOKEN
 ```
 
+A successful `artifacts_inventory` is not proof of artifact-download
+permission: public GitHub artifact metadata may be listed without credentials,
+while downloading the ZIP requires authorization. If a ZIP download returns
+HTTP 401/403, check which token is present without displaying its value:
+
+```sh
+for var in GITHUB_TOKEN GH_TOKEN GITLAB_TOKEN; do
+    if [ -n "$(printenv "$var")" ]; then
+        printf '%s: configured\n' "$var"
+    else
+        printf '%s: not configured\n' "$var"
+    fi
+done
+```
+
+If `GITHUB_TOKEN` is set, it takes precedence over `GH_TOKEN`; an expired or
+underprivileged `GITHUB_TOKEN` can therefore mask a working `GH_TOKEN`.
+Download errors distinguish missing credentials, rejected credentials, and
+errors from redirected artifact storage. No token, response body, or signed
+redirect URL is printed. To diagnose GitLab independently, use
+`artifacts_download full -- --provider gitlab --branch master --mode latest`.
+
 The GitHub API artifact download is a short-lived HTTPS redirect; the
 implementation does **not** forward credentials to redirected storage hosts.
 All network requests time out. HTTP API endpoints are accepted only for
