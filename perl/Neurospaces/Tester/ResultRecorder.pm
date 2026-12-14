@@ -6,7 +6,9 @@ use warnings;
 use Digest::SHA qw(sha256_hex);
 use Encode qw(encode);
 use File::Path qw(make_path);
+use File::Temp qw(tempfile);
 use JSON::PP ();
+use POSIX qw(strftime);
 use Scalar::Util qw(refaddr);
 use Time::HiRes qw(time);
 
@@ -28,7 +30,7 @@ sub new
         or die "cannot open $filename for recording test results: $!\n";
     $output->autoflush(1);
 
-    return bless {
+    my $self = bless {
         directory => $directory,
         filename => $filename,
         output => $output,
@@ -38,7 +40,102 @@ sub new
         infrastructure_occurrences => {},
         success_directories => $options{success_directories} ? 1 : 0,
         success_count => 0,
+        result_counts => {
+            journal_records => 0,
+            passed => 0,
+            failed => 0,
+            skipped => 0,
+            error => 0,
+            infrastructure_errors => 0,
+        },
     }, $class;
+
+    # A running record is written before the first test is loaded. A process
+    # killed without reaching finish() cannot leave a successful run.json.
+    $self->{run_metadata} = {
+        schema_version => 1,
+        run_id => $self->{run_id},
+        producer => { name => 'vigilia' },
+        status => 'Running',
+        started_at => _utc_timestamp(),
+        finished_at => undef,
+        exit_code => undef,
+        result_counts => undef,
+        artifacts => { results_jsonl => 'results.jsonl' },
+    };
+    $self->_write_run_metadata();
+    return $self;
+}
+
+sub _utc_timestamp
+{
+    return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime(time()));
+}
+
+# Replace the entire document atomically. Partial JSON must never be treated
+# as a usable evidence record, including after an interrupted write.
+sub _write_run_metadata
+{
+    my ($self) = @_;
+    my $filename = "$self->{directory}/run.json";
+    my ($output, $temporary) = tempfile('.run.json.XXXXXXXX',
+                                        DIR => $self->{directory}, UNLINK => 0);
+    binmode $output, ':raw';
+    my $ok = eval {
+        print {$output} $self->{json}->encode($self->{run_metadata}), "\n"
+            or die "cannot write $temporary: $!\n";
+        close $output or die "cannot close $temporary: $!\n";
+        rename($temporary, $filename)
+            or die "cannot rename $temporary to $filename: $!\n";
+        1;
+    };
+    unless ($ok)
+    {
+        my $error = $@ || "unknown run metadata write error\n";
+        close $output;
+        unlink $temporary;
+        die $error;
+    }
+}
+
+# Called after the result journal and any optional JUnit export are closed.
+# Status is the native run status, not a claim that all tests passed: a
+# Finished run can have a nonzero exit code and failed assertions.
+sub finish
+{
+    my ($self, %options) = @_;
+    die "result journal must be closed before finishing metadata\n"
+        if $self->{output};
+    die "run metadata was already finalized\n"
+        unless $self->{run_metadata}->{status} eq 'Running';
+
+    my $status = $options{status} // '';
+    die "invalid terminal run status '$status'\n"
+        unless $status =~ /\A(?:Finished|Interrupted|Died|ReportingError)\z/;
+    my $exit_code = $options{exit_code};
+    die "invalid run exit code\n"
+        unless defined $exit_code && $exit_code =~ /\A[0-9]+\z/;
+    die "nonzero exit code required for a non-finished run\n"
+        if $status ne 'Finished' && !$exit_code;
+    die "zero exit code cannot describe failed test results\n"
+        if !$exit_code && ($self->{result_counts}->{failed}
+                          || $self->{result_counts}->{error});
+
+    my %artifacts = %{$self->{run_metadata}->{artifacts}};
+    $artifacts{report_yml} = 'report.yml'
+        if -f "$self->{directory}/report.yml";
+    $artifacts{junit_xml} = 'junit.xml'
+        if -f "$self->{directory}/junit.xml";
+
+    $self->{run_metadata} = {
+        %{$self->{run_metadata}},
+        status => $status,
+        finished_at => _utc_timestamp(),
+        exit_code => int($exit_code),
+        result_counts => { %{$self->{result_counts}} },
+        artifacts => \%artifacts,
+    };
+    $self->_write_run_metadata();
 }
 
 sub filename { return $_[0]->{filename}; }
@@ -97,6 +194,10 @@ sub _append
     my $encoded = $self->{json}->encode($record);
     print { $self->{output} } $encoded, "\n"
         or die "cannot append test result to $self->{filename}: $!\n";
+    $self->{result_counts}->{journal_records}++;
+    $self->{result_counts}->{$record->{status}}++;
+    $self->{result_counts}->{infrastructure_errors}++
+        if $record->{kind} eq 'infrastructure_error';
     return $record;
 }
 

@@ -2935,10 +2935,10 @@ sub report_exit
 	print STDERR "*** die: $description\n";
     }
 
-    if ($global_result_recorder)
+    my $recorder = $global_result_recorder;
+    $global_result_recorder = undef;
+    if ($recorder)
     {
-        my $recorder = $global_result_recorder;
-        $global_result_recorder = undef;
         my $journal = $recorder->filename();
         my $report_directory = $global_config->{reporting_directory};
         my $junit_filename = "$report_directory/junit.xml";
@@ -2968,7 +2968,37 @@ sub report_exit
         }
     }
 
-    report_file_dump();
+    # Report writing is part of the evidence transaction. A successful test
+    # run must not exit successfully if its native report could not be saved.
+    my $dump_error = report_file_dump();
+    if ($dump_error)
+    {
+        $global_test_report->{global}->{status} = 'ReportingError'
+            if $global_test_report->{global}->{status} eq 'Finished';
+        $exit_code ||= 3;
+    }
+
+    $exit_code ||= 1 if $global_error_count;
+
+    if ($recorder)
+    {
+        my $metadata_error;
+        {
+            local $SIG{'__DIE__'} = undef;
+            eval {
+                $recorder->finish(
+                    status => $global_test_report->{global}->{status},
+                    exit_code => $exit_code,
+                );
+                1;
+            } or $metadata_error = $@ || 'unknown run metadata error';
+        }
+        if ($metadata_error)
+        {
+            print STDERR "*** Error: run metadata finalization failed: $metadata_error\n";
+            $exit_code ||= 3;
+        }
+    }
 
     # if email enabled by the options
 
@@ -3012,19 +3042,24 @@ sub report_file_dump
 
     my $report_filename = "$report_directory/report.yml";
 
-    eval
+    my $error;
     {
-	Utilities::yaml_dump_file($report_filename, $global_test_report);
-    };
+        local $SIG{'__DIE__'} = undef;
+        eval {
+            Utilities::yaml_dump_file($report_filename, $global_test_report);
+            1;
+        } or $error = $@ || 'unknown report write error';
+    }
 
-    if ($@)
+    if ($error)
     {
-	print STDERR "*** Error: Failed to write output report to $report_filename ($@).\n";
+        print STDERR "*** Error: Failed to write output report to $report_filename ($error).\n";
     }
     else
     {
-	print $global_fd_output "*** Info: See '$report_filename' for the detailed report.\n";
+        print $global_fd_output "*** Info: See '$report_filename' for the detailed report.\n";
     }
+    return $error;
 }
 
 

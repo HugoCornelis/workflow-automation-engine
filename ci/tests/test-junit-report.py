@@ -66,6 +66,10 @@ Neurospaces::Tester::JUnit->generate(
     output => "$directory/junit.xml",
     run_status => $finish_status,
 );
+$recorder->finish(
+    status => $finish_status,
+    exit_code => ($finish_status eq 'Finished' ? 1 : 2),
+);
 '''
 
 
@@ -115,6 +119,25 @@ class JUnitReportTest(unittest.TestCase):
         self.assertEqual(len(root.findall(".//error")), 2)
         self.assertEqual(len(root.findall(".//testcase[@time='0.125000']")), 1)
         self.assertFalse((self.directory / "successes").exists())
+        run = json.loads((self.directory / "run.json").read_text())
+        self.assertEqual(run["schema_version"], 1)
+        self.assertEqual(run["producer"], {"name": "vigilia"})
+        self.assertEqual(run["run_id"], records[0]["run_id"])
+        self.assertEqual(run["status"], "Finished")
+        self.assertEqual(run["exit_code"], 1)
+        self.assertTrue(run["started_at"].endswith("Z"))
+        self.assertTrue(run["finished_at"].endswith("Z"))
+        self.assertEqual(run["result_counts"], {
+            "journal_records": 6,
+            "passed": 2,
+            "failed": 1,
+            "skipped": 1,
+            "error": 2,
+            "infrastructure_errors": 1,
+        })
+        self.assertEqual(run["artifacts"], {
+            "results_jsonl": "results.jsonl", "junit_xml": "junit.xml",
+        })
 
     def test_success_directories_contain_hashed_evidence(self):
         records, _ = self.generate(success_dirs=True)
@@ -157,6 +180,32 @@ class JUnitReportTest(unittest.TestCase):
         self.assertEqual(root.get("tests"), "7")
         self.assertEqual(root.get("errors"), "3")
         self.assertIn("did not finish", root.find(".//testsuite[@name='<vigilia-run>']/testcase/error").text)
+        run = json.loads((self.directory / "run.json").read_text())
+        self.assertEqual(run["status"], "Interrupted")
+        self.assertEqual(run["exit_code"], 2)
+
+    def test_unfinalized_process_leaves_running_metadata(self):
+        script = r"""
+use strict;
+use warnings;
+use Neurospaces::Tester::ResultRecorder;
+my $recorder = Neurospaces::Tester::ResultRecorder->new(directory => $ARGV[0]);
+my $test = {description => 'completed before signal'};
+$recorder->register_definitions([{name => 'one', command_definitions => [{
+    command_tests => [$test],
+}]}]);
+$recorder->record_test($test, {status => 'passed'});
+# Model an abrupt termination, without calling report_exit() or finish().
+"""
+        perl("-e", script, str(self.directory))
+        metadata = json.loads((self.directory / "run.json").read_text())
+        records = [json.loads(row) for row in
+                   (self.directory / "results.jsonl").read_text().splitlines()]
+        self.assertEqual(metadata["status"], "Running")
+        self.assertIsNone(metadata["finished_at"])
+        self.assertIsNone(metadata["exit_code"])
+        self.assertIsNone(metadata["result_counts"])
+        self.assertEqual(metadata["run_id"], records[0]["run_id"])
 
     def test_duplicate_identity_refused_without_clobbering_xml(self):
         records, _ = self.generate()
