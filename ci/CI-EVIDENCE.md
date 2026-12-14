@@ -111,3 +111,63 @@ covered unless it is explicitly recorded inside `ci-results/`.
 * Never put credentials, Docker TLS client keys, or signing private keys in
   the evidence tree. CI logs should be reviewed for secret leakage before
   publication; use controlled access and retention periods.
+
+## Local Ed25519 key provisioning through `automation-workflow`
+
+The `ci evidence_keys_generate` workflow is a deliberate **development/test**
+convenience. It is not a trusted signing service and it never runs during an
+ordinary CI job. The generated private key is unencrypted (OpenSSL PKCS#8),
+so **do not use it as a production assurance key on a shared workstation or
+CI runner**. Production keys should be managed by a separately controlled
+signer or hardware-backed service with a documented issuance/rotation/revocation
+policy. Never commit private keys or put them in the evidence ZIP.
+
+The destination is required and must be outside the source checkout, CI
+artifact folders and `CI_RESULTS_DIR`. It must be an owner-only directory
+(mode `0700`; created if absent). The private file uses `0600`; the public
+file uses `0644`. Existing key files are never overwritten and directory
+symlinks are rejected. The CLI uses OpenSSL's Ed25519 implementation.
+
+Example with a **throwaway** local keypair:
+
+```sh
+KEY_DIR="$(mktemp -d /tmp/vigilia-keys.XXXXXX)"
+# mktemp creates an owner-only directory.
+automation-workflow ci evidence_keys_generate -- --directory "$KEY_DIR"
+PRIVATE="$KEY_DIR/assurance-private.pem"
+PUBLIC="$KEY_DIR/assurance-public.pem"
+automation-workflow ci evidence_keys_check -- \
+  --private-key "$PRIVATE" --public-key "$PUBLIC"
+automation-workflow ci evidence_keys_fingerprint -- --public-key "$PUBLIC"
+```
+
+The public key must be copied to an **independent trusted** location before
+any authenticity decision. The key's fingerprint printed by the tool is the
+SHA-256 of the DER-encoded Ed25519 SubjectPublicKeyInfo, matching the
+`public_key_spki_sha256` value in the evidence signature descriptors.
+The descriptor's own fingerprint is NOT proof that the key is trusted.
+
+The following workflows wrap the existing evidence tools (arguments are
+forwarded after `--`, and their exit statuses are preserved):
+
+```sh
+automation-workflow ci evidence_report_seal -- report_workflow-automation-engine
+automation-workflow ci evidence_report_sign -- report_workflow-automation-engine \
+  --private-key "$PRIVATE" --public-key "$PUBLIC"
+automation-workflow ci evidence_report_verify -- report_workflow-automation-engine \
+  --public-key /independently/trusted/public.pem --require-signature
+
+automation-workflow ci evidence_artifact_seal -- ci-results
+automation-workflow ci evidence_artifact_sign -- ci-results \
+  --private-key "$PRIVATE" --public-key "$PUBLIC"
+automation-workflow ci evidence_artifact_verify -- ci-results \
+  --public-key /independently/trusted/public.pem --require-signature
+# or verify a downloaded GitHub/GitLab ZIP without extraction:
+automation-workflow ci evidence_artifact_verify_zip -- /path/to/ci-artifact.zip \
+  --public-key /independently/trusted/public.pem --require-signature
+```
+
+Generate/sign/verify workflows do not run without an explicit user invocation.
+Run `vigilia` in a disposable environment for the integration test described
+in `vigilia/specifications/20_vigilia/60_evidence_workflows.module.yml`.
+The test generates keys under `/tmp` and removes them on completion.

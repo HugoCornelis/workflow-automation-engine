@@ -153,6 +153,37 @@ class WorkflowAdapterTests(unittest.TestCase):
         self.assertIn('latest', downloads['option_descriptions'])
         self.assertIn('latest-wait', downloads['option_descriptions'])
 
+    def test_evidence_key_generation_requires_directory_and_schedules_only(self):
+        with self.assertRaises(ValueError):
+            self.ns['ci_evidence_keys_generate']([])
+        self.ns['ci_evidence_keys_generate'](['--directory', '/tmp/secure keys'])
+        self.assertIn('ci/evidence-keys.py', self.commands[-1][0])
+        self.assertIn("--directory '/tmp/secure keys'", self.commands[-1][0])
+        self.assertEqual(self.options[-1], {'propagate_exit_code': 1})
+
+    def test_evidence_workflows_quote_arguments_and_support_completion(self):
+        invocations = {
+            'evidence_report_seal': 'evidence.py" seal',
+            'evidence_report_sign': 'evidence.py" sign',
+            'evidence_report_verify': 'evidence.py" verify',
+            'evidence_artifact_seal': 'ci-artifact-evidence.py" seal',
+            'evidence_artifact_sign': 'ci-artifact-evidence.py" sign',
+            'evidence_artifact_verify': 'ci-artifact-evidence.py" verify',
+            'evidence_artifact_verify_zip': 'ci-artifact-evidence.py" verify-zip',
+        }
+        for name, expected in invocations.items():
+            self.ns['ci_' + name](['/tmp/report; touch /tmp/UNSAFE'])
+            self.assertIn(expected, self.commands[-1][0])
+            self.assertIn("'/tmp/report; touch /tmp/UNSAFE'", self.commands[-1][0])
+            self.assertEqual(self.options[-1], {'propagate_exit_code': 1})
+        self.ns['_completor_generic_expander'] = lambda result: result
+        completion = self.ns['ci_evidence_keys_generate_completor'](
+            'ci evidence_keys_generate', [], {})
+        self.assertEqual(completion['operation_path'], ['ci', 'evidence_keys_generate'])
+        self.assertIn('--directory', completion['option_descriptions'])
+        self.assertIn('ci evidence_keys_generate',
+                      self.ns['ci_evidence_keys_generate_help']('ci evidence_keys_generate', []))
+
     def test_inventory_path_completion(self):
         self.ns['_completor_generic_expander'] = lambda obj: obj
         result = self.ns['ci_artifacts_inventory_completor']('ci artifacts_inventory', [], {})

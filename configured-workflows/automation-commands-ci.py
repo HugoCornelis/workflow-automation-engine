@@ -442,3 +442,188 @@ def ci_timings_help(command, argv):
     return (f'{command}: Show elapsed test duration and slowest assertion groups.\n'
             '  Options: --last N (up to 50 distinct revisions), --top N (up to 100);\n'
             '  --manifest PATH selects one stored manifest instead of --last.\n')
+
+# Evidence assurance commands. These adapters schedule a *single* CLI
+# invocation, retaining the underlying command's exit status. Private keys
+# are never generated or accessed while workflow configurations are loaded,
+# expanded, or inspected; generation requires explicit --directory.
+def _ci_evidence_schedule(script, operation, argv):
+    arguments = list(argv or [])
+    if script == 'evidence-keys.py' and operation == 'generate':
+        if '--directory' not in arguments and not any(
+                str(arg).startswith('--directory=') for arg in arguments):
+            raise ValueError('evidence_keys_generate requires --directory outside the checkout')
+    command = 'python3 "$(git rev-parse --show-toplevel)/ci/' + script + '" ' + operation
+    if arguments:
+        command += ' ' + ' '.join(shlex.quote(str(arg)) for arg in arguments)
+    execute_command_array([command], {'propagate_exit_code': 1})
+
+
+def ci_evidence_keys_generate(argv):
+    _ci_evidence_schedule('evidence-keys.py', 'generate', argv)
+
+
+def ci_evidence_keys_check(argv):
+    _ci_evidence_schedule('evidence-keys.py', 'check', argv)
+
+
+def ci_evidence_keys_fingerprint(argv):
+    _ci_evidence_schedule('evidence-keys.py', 'fingerprint', argv)
+
+
+def ci_evidence_report_seal(argv):
+    _ci_evidence_schedule('evidence.py', 'seal', argv)
+
+
+def ci_evidence_report_sign(argv):
+    _ci_evidence_schedule('evidence.py', 'sign', argv)
+
+
+def ci_evidence_report_verify(argv):
+    _ci_evidence_schedule('evidence.py', 'verify', argv)
+
+
+def ci_evidence_artifact_seal(argv):
+    _ci_evidence_schedule('ci-artifact-evidence.py', 'seal', argv)
+
+
+def ci_evidence_artifact_sign(argv):
+    _ci_evidence_schedule('ci-artifact-evidence.py', 'sign', argv)
+
+
+def ci_evidence_artifact_verify(argv):
+    _ci_evidence_schedule('ci-artifact-evidence.py', 'verify', argv)
+
+
+def ci_evidence_artifact_verify_zip(argv):
+    _ci_evidence_schedule('ci-artifact-evidence.py', 'verify-zip', argv)
+
+
+def _ci_evidence_completor(name, argv, analysis):
+    options = {
+        '--directory': 'Explicit owner-only key directory (outside source/evidence)',
+        '--label': 'Keypair filename label (default assurance)',
+        '--private-key': 'Local private Ed25519 PEM key (never commit)',
+        '--public-key': 'Trusted public Ed25519 PEM key',
+        '--require-signature': 'Fail if no trusted signed evidence is available',
+    }
+    if name == 'evidence_keys_generate':
+        options = {k: v for k, v in options.items() if k in ('--directory', '--label')}
+    elif name == 'evidence_keys_check':
+        options = {k: v for k, v in options.items() if k in ('--private-key', '--public-key')}
+    elif name == 'evidence_keys_fingerprint':
+        options = {'--public-key': options['--public-key']}
+    elif name.endswith('_seal'):
+        options = {}
+    elif name.endswith('_sign'):
+        options.pop('--directory')
+        options.pop('--label')
+        options.pop('--require-signature')
+    else:
+        options = {k: v for k, v in options.items()
+                   if k in ('--public-key', '--require-signature')}
+    return _ci_complete(['ci', name], argv, analysis, options)
+
+
+# Explicit function declarations are needed by workflow's Python plugin
+# binding (and by the isolated workflow adapter regression harness).
+
+def ci_evidence_keys_generate_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_keys_generate', argv, analysis)
+
+
+def ci_evidence_keys_generate_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_keys_generate).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_keys_check_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_keys_check', argv, analysis)
+
+
+def ci_evidence_keys_check_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_keys_check).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_keys_fingerprint_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_keys_fingerprint', argv, analysis)
+
+
+def ci_evidence_keys_fingerprint_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_keys_fingerprint).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_report_seal_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_report_seal', argv, analysis)
+
+
+def ci_evidence_report_seal_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_report_seal).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_report_sign_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_report_sign', argv, analysis)
+
+
+def ci_evidence_report_sign_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_report_sign).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_report_verify_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_report_verify', argv, analysis)
+
+
+def ci_evidence_report_verify_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_report_verify).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_artifact_seal_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_artifact_seal', argv, analysis)
+
+
+def ci_evidence_artifact_seal_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_artifact_seal).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_artifact_sign_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_artifact_sign', argv, analysis)
+
+
+def ci_evidence_artifact_sign_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_artifact_sign).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_artifact_verify_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_artifact_verify', argv, analysis)
+
+
+def ci_evidence_artifact_verify_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_artifact_verify).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
+
+def ci_evidence_artifact_verify_zip_completor(command, argv, analysis):
+    return _ci_evidence_completor('evidence_artifact_verify_zip', argv, analysis)
+
+
+def ci_evidence_artifact_verify_zip_help(command, argv):
+    return (f'{command}: Evidence assurance workflow (evidence_artifact_verify_zip).\n'
+            '  Pass tool options after --; source and signing keys are explicit.\n'
+            '  Key generation must use --directory outside source and CI artifacts.\n'
+            '  No key material or evidence is changed by --dry-run.\n')
