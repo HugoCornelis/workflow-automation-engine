@@ -134,6 +134,7 @@ if (( ! focused )); then
     run_step evidence-integrity-regression python3 ci/tests/test-evidence-integrity.py
     run_step ci-artifact-evidence-regression python3 ci/tests/test-ci-artifact-evidence.py
     run_step evidence-keys-regression python3 ci/tests/test-evidence-keys.py
+    run_step requirements-trace-regression python3 ci/tests/test-requirements-trace.py
     run_step docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
 fi
 
@@ -165,6 +166,18 @@ junit_rc=0
 run_step validate-junit python3 ci/validate-junit.py "$VIGILIA_REPORT_DIR/junit.xml" || junit_rc=$?
 metadata_rc=0
 run_step validate-run-metadata python3 ci/validate-run-metadata.py "$VIGILIA_REPORT_DIR/run.json" || metadata_rc=$?
+# Build a self-contained catalog snapshot and a conservative traceability
+# report before sealing. Partial-profile jobs may contain unexecuted links;
+# policy gating on full verification is an explicit separate decision.
+requirements_rc=0
+if (( metadata_rc == 0 )); then
+    run_step requirements-generate python3 ci/requirements-trace.py generate \
+        "$VIGILIA_REPORT_DIR" --catalog ci/requirements/catalog.json || requirements_rc=$?
+    if (( requirements_rc == 0 )); then
+        run_step requirements-verify python3 ci/requirements-trace.py verify \
+            "$VIGILIA_REPORT_DIR" --catalog ci/requirements/catalog.json || requirements_rc=$?
+    fi
+fi
 evidence_rc=0
 run_step evidence-seal python3 ci/evidence.py seal "$VIGILIA_REPORT_DIR" || evidence_rc=$?
 if (( evidence_rc == 0 )); then
@@ -183,5 +196,8 @@ if (( junit_rc != 0 )); then
 fi
 if (( metadata_rc != 0 )); then
     exit "$metadata_rc"
+fi
+if (( requirements_rc != 0 )); then
+    exit "$requirements_rc"
 fi
 exit "$evidence_rc"

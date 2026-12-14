@@ -16,5 +16,9 @@ command_definitions:
     command: bash vigilia/specifications/20_vigilia/60_evidence_workflows.bash
     command_tests:
       - description: Do the workflows provision and verify independently trusted evidence?
+        requirements:
+          - WV-ASSURE-KEY-001
+          - WV-ASSURE-REPORT-001
+          - WV-ASSURE-ARCHIVE-001
         exit_code: 0
         timeout: 300
