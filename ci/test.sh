@@ -132,6 +132,7 @@ if (( ! focused )); then
     run_step junit-regression python3 ci/tests/test-junit-report.py
     run_step run-metadata-regression python3 ci/tests/test-run-metadata.py
     run_step evidence-integrity-regression python3 ci/tests/test-evidence-integrity.py
+    run_step ci-artifact-evidence-regression python3 ci/tests/test-ci-artifact-evidence.py
     run_step docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
 fi
 

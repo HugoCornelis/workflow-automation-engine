@@ -34,6 +34,19 @@ vigilia-regression:
       export CI_RESULTS_DIR="$CI_PROJECT_DIR/ci-results"
       mkdir -p "$CI_RESULTS_DIR"
 
+      # EXIT runs even when a test or the negative probe fails. Produce the
+      # outer seal after the final collected log, before GitLab uploads files.
+      # An integrity failure must fail an otherwise successful CI job.
+      seal_ci_artifact() {
+        local rc=$? seal_rc=0
+        trap - EXIT
+        python3 ci/ci-artifact-evidence.py seal "$CI_RESULTS_DIR" &&
+          python3 ci/ci-artifact-evidence.py verify "$CI_RESULTS_DIR" || seal_rc=$?
+        if (( rc == 0 && seal_rc != 0 )); then rc=$seal_rc; fi
+        exit "$rc"
+      }
+      trap seal_ci_artifact EXIT
+
       # GitLab.com hosted Linux jobs use a disposable VM with a Docker
       # executor. Bootstrap only this job container; do not share a host.
       if (( EUID != 0 )); then
@@ -142,11 +155,16 @@ vigilia-docker-pilot:
       # The Docker daemon runs in a privileged, disposable service container.
       # Preserve diagnostics on failure, including when provisioning fails.
       capture_docker_diagnostics() {
-        local rc=$?
+        local rc=$? seal_rc=0
+        trap - EXIT
         docker ps -a > "$CI_RESULTS_DIR/docker-containers.log" 2>&1 || true
         docker network ls > "$CI_RESULTS_DIR/docker-networks.log" 2>&1 || true
         docker image ls > "$CI_RESULTS_DIR/docker-images.log" 2>&1 || true
         docker logs vigilia_test_container > "$CI_RESULTS_DIR/docker-container.log" 2>&1 || true
+        # All diagnostics must be written before the artifact is sealed.
+        python3 ci/ci-artifact-evidence.py seal "$CI_RESULTS_DIR" &&
+          python3 ci/ci-artifact-evidence.py verify "$CI_RESULTS_DIR" || seal_rc=$?
+        if (( rc == 0 && seal_rc != 0 )); then rc=$seal_rc; fi
         exit "$rc"
       }
       trap capture_docker_diagnostics EXIT
