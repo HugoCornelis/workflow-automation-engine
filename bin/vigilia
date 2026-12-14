@@ -4,6 +4,18 @@
 
 use strict;
 
+# When executing this script from a source checkout, use the matching Perl
+# modules from that checkout rather than a potentially older system install.
+# Installed executables continue to use their installed modules.
+use FindBin ();
+BEGIN {
+    my $source_perl = "$FindBin::Bin/../perl";
+    if (-f "$source_perl/Neurospaces/Tester/ResultRecorder.pm") {
+        require lib;
+        lib->import($source_perl);
+    }
+}
+
 my $loaded_mail_sender = eval "require Mail::Sender";
 
 use Data::Transformator;
@@ -2074,6 +2086,17 @@ sub harness_command_run_tests
     # Initialize before loading modules to retain loader infrastructure errors.
     if ($global_test_report->{output_format} eq 'executor')
     {
+        # Fail before running any test when this executable and its recorder
+        # come from incompatible installations. Otherwise all tests could pass
+        # yet the process would fail only during run.json finalization.
+        unless (Neurospaces::Tester::ResultRecorder->can('finish'))
+        {
+            my $loaded = $INC{'Neurospaces/Tester/ResultRecorder.pm'}
+                // '<unknown location>';
+            die "$0: incompatible ResultRecorder at '$loaded': missing "
+                . "finish() required by run.json; use matching source modules "
+                . "or reinstall workflow-vigilia\n";
+        }
         $global_result_recorder = Neurospaces::Tester::ResultRecorder->new(
             directory => $global_config->{reporting_directory},
             success_directories => $option_report_success_directories,

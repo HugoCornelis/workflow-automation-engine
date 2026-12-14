@@ -2,6 +2,7 @@
 """Offline regression tests for run.json v1 and its independent validator."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -56,6 +57,75 @@ class RunMetadataTest(unittest.TestCase):
         result = invoke_validator(self.run_json)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(phrase, result.stderr)
+
+    def test_source_module_bootstrap_precedes_stale_installed_module(self):
+        # Exercise the exact bootstrap from bin/vigilia without depending on
+        # all other Perl modules required to start the full test harness.
+        executable = (ROOT / "bin" / "vigilia").read_text()
+        bootstrap = executable.split("use strict;", 1)[1].split(
+            "my $loaded_mail_sender", 1
+        )[0]
+        checkout = self.directory / "checkout"
+        bin_dir = checkout / "bin"
+        source_module = checkout / "perl" / "Neurospaces" / "Tester"
+        stale_module = self.directory / "stale" / "Neurospaces" / "Tester"
+        for path in (bin_dir, source_module, stale_module):
+            path.mkdir(parents=True, exist_ok=True)
+        (source_module / "ResultRecorder.pm").write_text(
+            "package Neurospaces::Tester::ResultRecorder; "
+            "sub finish { return 'source' } 1;\n"
+        )
+        (stale_module / "ResultRecorder.pm").write_text(
+            "die 'STALE RESULT RECORDER LOADED';\n"
+        )
+        probe = bin_dir / "vigilia-probe.pl"
+        probe.write_text(
+            "use strict;" + bootstrap +
+            "use Neurospaces::Tester::ResultRecorder;\n" +
+            "print Neurospaces::Tester::ResultRecorder->finish(), qq(\\n);\n"
+        )
+        env = os.environ.copy()
+        env["PERL5LIB"] = str(self.directory / "stale")
+        result = subprocess.run(
+            ["perl", str(probe)], cwd=ROOT, env=env,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "source")
+
+    def test_source_executable_prefers_its_recorder_over_stale_perl5lib(self):
+        # The real executable must use modules co-located with the checkout.
+        # In a minimal offline test environment without the application's
+        # normal Perl dependencies, the other recorder tests still run.
+        prerequisites = subprocess.run(
+            ["perl", "-MData::Transformator", "-MYAML::PP", "-e", "1"],
+            capture_output=True, text=True, cwd=ROOT, check=False,
+        )
+        if prerequisites.returncode != 0:
+            self.skipTest("full vigilia Perl dependencies are not installed")
+
+        shadow = self.directory / "stale" / "Neurospaces" / "Tester"
+        shadow.mkdir(parents=True)
+        (shadow / "ResultRecorder.pm").write_text(
+            "die 'STALE RESULT RECORDER LOADED\\n';\n"
+        )
+        env = os.environ.copy()
+        env["PERL5LIB"] = str(self.directory / "stale") + (
+            os.pathsep + env["PERL5LIB"] if env.get("PERL5LIB") else ""
+        )
+        report = self.directory / "real-vigilia-report"
+        report.mkdir()
+        result = subprocess.run(
+            [str(ROOT / "bin" / "vigilia"),
+             "--module", "20_vigilia/10_help/summary.yml",
+             "--reporting-directory", str(report),
+             "--console-type", "linear", "--output-xml-junit"],
+            capture_output=True, text=True, cwd=ROOT, env=env, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout[-3000:])
+        self.assertNotIn("STALE RESULT RECORDER LOADED", result.stderr)
+        self.assertEqual(json.loads((report / "run.json").read_text())["exit_code"], 0)
+        self.assertEqual(invoke_validator(report / "run.json").returncode, 0)
 
     def test_completed_success(self):
         run = self.generate()
