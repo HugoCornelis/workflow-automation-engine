@@ -71,3 +71,38 @@ No signing or approval is performed automatically in a CI job.
 
 Verification covers recorded bytes; it does not establish that the policy is
 adequate, that omitted tests are accounted for, or that the runner was trusted.
+
+A development-only example (use **two distinct** disposable keypairs, with a
+separately trusted approver public key, and complete/policy-satisfied evidence):
+
+```sh
+# Report must first be generated, trace/policy assessed, sealed, and signed.
+# Neither tool below is invoked from CI/test.sh.
+mkdir -m 700 /tmp/my-assurance-approvals
+python3 ci/assurance-approval.py issue report_workflow-automation-engine \
+  /tmp/my-assurance-approvals \
+  --trusted-policy ci/requirements/assurance-policy.json \
+  --trusted-catalog ci/requirements/catalog.json \
+  --evidence-public-key /trusted/evidence-signer-public.pem \
+  --approver-private-key /secure/independent-reviewer-private.pem \
+  --approver-public-key /trusted/independent-reviewer-public.pem \
+  --approver-id independent.reviewer \
+  --scope 'Approved for precisely the referenced requirements and run'
+python3 ci/assurance-approval.py verify report_workflow-automation-engine \
+  /tmp/my-assurance-approvals \
+  --trusted-policy ci/requirements/assurance-policy.json \
+  --trusted-catalog ci/requirements/catalog.json \
+  --evidence-public-key /trusted/evidence-signer-public.pem \
+  --approver-public-key /trusted/independent-reviewer-public.pem
+```
+
+The approval files are `assurance-approval.json` and
+`assurance-approval.sig`. They must **never** be added to the already-sealed
+report directory. A separate approval archive/retention policy is needed;
+subsequent updates to the test evidence invalidate approval verification.
+The issue command refuses incomplete policy satisfaction, stale or unsigned
+report evidence, a changed baseline, reused signing/approval keys, and
+accidental overwrites. The verifier authenticates the approval against the
+**externally supplied** approver key and repeats the complete evidence and
+policy checks. This is a technical approval attestation, not a substitute for
+organizational authority or independent review of test adequacy.
