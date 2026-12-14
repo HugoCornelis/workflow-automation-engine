@@ -8179,33 +8179,44 @@ sub hs_file_content_read
 
     my $execution_context = shift;
 
-    # Reuse the very command prefix that runs test commands inside this
-    # harness (for example 'docker exec -it --user U NAME bash -ic'), so a
-    # file produced inside the harness can be read back for comparison by
-    # 'application_output_file'.  Docker::Remote inherits this method and
-    # reads the file from inside the container.
+    # Tests run under Expect, which provides a pseudo-terminal for Docker's
+    # interactive '-it' option.  This file reader runs via a pipe instead;
+    # notably CI jobs need not have an input terminal.  Do not reuse the
+    # interactive command prefix here: docker exec -t fails without a TTY,
+    # and a terminal would also translate LF to CRLF in the file contents.
+    #
+    # Execute cat directly in the container, without a shell or PTY.  The
+    # list-form pipe avoids shell interpolation of file names and preserves
+    # the file's exact bytes, including newlines and embedded NULs.
 
-    my $command_prefix = $self->_generate_command_prefix($command_definition, $execution_context);
+    my $harness_class = $self->{class};
 
-    # The prefix ends with the inner shell ('bash -ic'), which takes a
-    # single command-string argument.  Wrap 'cat' in double quotes and
-    # single-quote the filename inside, matching the quoting convention used
-    # elsewhere for harnessed commands.  Filenames are ordinary paths; a
-    # name containing a single or double quote is not supported here.
+    my $container_name = $harness_class->{docker}->{name_container};
 
-    my $command = join(' ', @$command_prefix) . " \"cat -- '$filename'\"";
+    my $user = exists $command_definition->{command_user}
+        ? $command_definition->{command_user}
+        : $harness_class->{docker}->{default_user};
 
-    my $content = `$command`;
+    my @command = ($docker_command_no_redirect, 'exec');
 
-    # A non-zero status means the file could not be read through the
-    # harness; let the caller fall through to its error reporting.
+    push @command, ('--user', $user) if defined $user;
 
-    if ($?)
-    {
-	return undef;
-    }
+    push @command, ($container_name, 'cat', '--', $filename);
 
-    return $content;
+    my $pipe;
+
+    return undef if !open($pipe, '-|', @command);
+
+    binmode($pipe);
+
+    local $/;
+
+    my $content = <$pipe>;
+
+    return undef if !close($pipe);
+
+    # An empty file is valid output, not a read error.
+    return defined $content ? $content : '';
 }
 
 
