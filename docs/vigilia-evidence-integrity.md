@@ -38,3 +38,57 @@ manifest*. Someone who can rewrite the report can also recompute an unsigned
 manifest. It is not proof of authenticity, authorization, or trusted execution.
 In addition, hashes do not independently attest to container or host integrity.
 The sealing tool does not prevent concurrent writers; reports must be quiescent.
+
+## Optional Ed25519 detached digital signatures
+
+Signing is a **separate and explicit step** after successful sealing. The
+private signing key must be held outside the source checkout, evidence report,
+and published CI archives. Do not put an unattended private key into untrusted
+pull-request jobs. Use an isolated, trusted signing process or protected runner.
+
+Example key setup (performed once, in a protected location, not in this repo):
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/vigilia/signing"
+openssl genpkey -algorithm ED25519 \
+  -out "$HOME/.config/vigilia/signing/assurance-private.pem"
+openssl pkey -in "$HOME/.config/vigilia/signing/assurance-private.pem" \
+  -pubout -out "$HOME/.config/vigilia/signing/assurance-public.pem"
+```
+
+Sign a completed sealed report:
+
+```sh
+python3 ci/evidence.py sign report_workflow-automation-engine \
+  --private-key "$HOME/.config/vigilia/signing/assurance-private.pem" \
+  --public-key "$HOME/.config/vigilia/signing/assurance-public.pem"
+```
+
+Verify it with a separately provisioned **trusted** public key:
+
+```sh
+python3 ci/evidence.py verify report_workflow-automation-engine \
+  --public-key /trusted/location/assurance-public.pem \
+  --require-signature
+```
+
+This produces `evidence-manifest.sig` (binary, detached Ed25519 signature) and
+`evidence-signature.json` (algorithm, signed filename, signature filename, and
+SHA-256 fingerprint of the public SubjectPublicKeyInfo DER encoding). Ed25519
+is implemented using the system `openssl` CLI; OpenSSL with Ed25519 support is
+required for signing and signature verification, but **not** to verify the
+unsigned integrity inventory.
+
+The verifier always rechecks the full evidence inventory before authenticating
+the manifest. Signature verification fails on an incorrect public key, changed
+manifest, changed evidence files, or a missing signature. Replacing both the
+manifest and signature with an attacker-owned key will fail against the
+independently trusted public key. Merely providing the public key found beside
+an archive, without authenticating it through another channel, does **not**
+establish the signer's identity. Key custody, rotation, revocation, compromise
+response, and trustworthy timestamps remain external policy requirements.
+
+`ci/test.sh` automatically **seals and checks the unsigned report**, but
+never signs it or handles private keys. An authorized signing step can run
+after the artifact is finalized, independently of the test executor.

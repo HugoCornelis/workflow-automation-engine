@@ -112,5 +112,73 @@ class EvidenceTests(EvidenceFixture, unittest.TestCase):
         self.assertIn("duplicates", self.invoke("verify", succeeds=False).stderr)
 
 
+@unittest.skipUnless(shutil.which("openssl"), "requires OpenSSL for Ed25519 tests")
+class SignatureTests(EvidenceFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.private = self.root / "private.pem"
+        self.public = self.root / "public.pem"
+        result = subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519",
+                                 "-out", str(self.private)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = subprocess.run(["openssl", "pkey", "-in", str(self.private),
+                                 "-pubout", "-out", str(self.public)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.invoke("seal")
+
+    def sign(self):
+        return self.invoke("sign", "--private-key", self.private,
+                           "--public-key", self.public)
+
+    def test_detached_ed25519_signature_and_independent_verification(self):
+        self.sign()
+        self.assertEqual((self.report / "evidence-manifest.sig").stat().st_size, 64)
+        self.assertNotIn("private.pem", [p.name for p in self.report.iterdir()])
+        self.assertIn("signature", self.invoke("verify", "--public-key", self.public,
+                                                "--require-signature").stdout)
+        self.invoke("sign", "--private-key", self.private,
+                    "--public-key", self.public, succeeds=False)
+
+    def test_signature_cannot_be_verified_by_untrusted_key(self):
+        self.sign()
+        other_private = self.root / "other-private.pem"
+        other_public = self.root / "other-public.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519",
+                        "-out", str(other_private)], check=True)
+        subprocess.run(["openssl", "pkey", "-in", str(other_private), "-pubout",
+                        "-out", str(other_public)], check=True)
+        self.assertIn("fingerprint", self.invoke("verify", "--public-key", other_public,
+                                                   succeeds=False).stderr)
+
+    def test_signature_detects_manifest_replacement_even_if_hashes_recomputed(self):
+        self.sign()
+        # Alter a file and repair the unsigned manifest, without the signer.
+        target = self.report / "successes" / "00001" / "seen.bin"
+        target.write_bytes(b"forged")
+        manifest_path = self.report / "evidence-manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        record = next(item for item in manifest["files"] if item["path"].endswith("seen.bin"))
+        record["sha256"] = hashlib.sha256(b"forged").hexdigest()
+        record["size"] = 6
+        manifest_path.write_bytes((json.dumps(manifest, separators=(",", ":"),
+                                              sort_keys=True, ensure_ascii=False) + "\n").encode())
+        self.assertIn("SIGNATURE NOT VERIFIED", self.invoke("verify").stdout)
+        self.assertIn("OpenSSL operation failed", self.invoke("verify", "--public-key", self.public,
+                                                                succeeds=False).stderr)
+
+    def test_signature_required_without_external_trust_anchor_fails(self):
+        self.sign()
+        self.assertIn("trusted --public-key", self.invoke(
+            "verify", "--require-signature", succeeds=False).stderr)
+        self.assertIn("SIGNATURE NOT VERIFIED", self.invoke("verify").stdout)
+
+    def test_missing_signature_is_not_authenticated(self):
+        self.sign()
+        (self.report / "evidence-manifest.sig").unlink()
+        self.assertIn("missing detached", self.invoke("verify", "--public-key", self.public,
+                                                       succeeds=False).stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

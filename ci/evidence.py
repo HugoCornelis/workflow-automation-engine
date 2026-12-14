@@ -200,22 +200,115 @@ def verify_integrity(directory):
     return len(entries)
 
 
+def run_openssl(*args, stdin=None):
+    try:
+        result = subprocess.run(["openssl", *map(str, args)], input=stdin,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False)
+    except OSError as error:
+        raise EvidenceError(f"OpenSSL unavailable: {error}") from error
+    if result.returncode:
+        raise EvidenceError(f"OpenSSL operation failed ({args[0]}): "
+                            f"{result.stderr.decode('utf-8', 'replace').strip()[:300]}")
+    return result.stdout
+
+
+def public_spki(path, private=False):
+    args = ["pkey", "-in", path, "-pubout", "-outform", "DER"]
+    if not private:
+        args.insert(1, "-pubin")
+    der = run_openssl(*args)
+    require(len(der) == len(ED25519_SPKI_PREFIX) + 32 and
+            der.startswith(ED25519_SPKI_PREFIX),
+            "signing key must be Ed25519")
+    return der
+
+
+def sign(directory, private_key, public_key):
+    verify_integrity(directory)
+    require(not any((directory / name).exists() or (directory / name).is_symlink()
+                    for name in (SIGNATURE, SIGNATURE_INFO)),
+            "evidence already signed")
+    private_spki = public_spki(private_key, private=True)
+    trusted_spki = public_spki(public_key)
+    require(private_spki == trusted_spki, "private/public signing keys do not match")
+    signature = run_openssl("pkeyutl", "-sign", "-rawin", "-inkey", private_key,
+                            "-in", directory / MANIFEST)
+    require(len(signature) == 64, "invalid Ed25519 signature size")
+    fingerprint = hashlib.sha256(trusted_spki).hexdigest()
+    descriptor = {"schema_version": 1, "algorithm": "ed25519",
+                  "signed_file": MANIFEST, "signature_file": SIGNATURE,
+                  "public_key_spki_sha256": fingerprint}
+    atomic_write(directory / SIGNATURE, signature)
+    atomic_write(directory / SIGNATURE_INFO, canonical_json(descriptor))
+    # Re-check all evidence and signature immediately after signing.
+    verify_signature(directory, public_key)
+    return fingerprint
+
+
+def verify_signature(directory, public_key):
+    verify_integrity(directory)
+    require((directory / SIGNATURE).is_file() and
+            not (directory / SIGNATURE).is_symlink(), "missing detached signature")
+    require((directory / SIGNATURE_INFO).is_file() and
+            not (directory / SIGNATURE_INFO).is_symlink(), "missing signature descriptor")
+    descriptor = read_json(directory / SIGNATURE_INFO)
+    require(isinstance(descriptor, dict) and set(descriptor) == {
+        "schema_version", "algorithm", "signed_file", "signature_file",
+        "public_key_spki_sha256"}, "invalid signature descriptor")
+    require(descriptor["schema_version"] == 1 and descriptor["algorithm"] == "ed25519" and
+            descriptor["signed_file"] == MANIFEST and
+            descriptor["signature_file"] == SIGNATURE,
+            "unsupported signature descriptor")
+    require((directory / SIGNATURE_INFO).read_bytes() == canonical_json(descriptor),
+            "noncanonical signature descriptor")
+    spki = public_spki(public_key)
+    fingerprint = hashlib.sha256(spki).hexdigest()
+    require(descriptor["public_key_spki_sha256"] == fingerprint,
+            "signing key fingerprint does not match trusted public key")
+    require((directory / SIGNATURE).stat().st_size == 64,
+            "invalid Ed25519 signature length")
+    run_openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", public_key,
+                "-sigfile", directory / SIGNATURE, "-in", directory / MANIFEST)
+    return fingerprint
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for name in ("seal", "verify"):
+    for name in ("seal", "verify", "sign"):
         command = sub.add_parser(name)
         command.add_argument("report_dir", type=Path)
+        if name == "sign":
+            command.add_argument("--private-key", type=Path, required=True)
+            command.add_argument("--public-key", type=Path, required=True)
+        if name == "verify":
+            command.add_argument("--public-key", type=Path)
+            command.add_argument("--require-signature", action="store_true")
     args = parser.parse_args()
     try:
         directory = args.report_dir.resolve()
         if args.action == "seal":
             count = seal(directory)
             print(f"Sealed {count} evidence files in {directory}")
+        elif args.action == "sign":
+            fingerprint = sign(directory, args.private_key, args.public_key)
+            print(f"Signed evidence with Ed25519 public key SPKI SHA-256 {fingerprint}")
         else:
+            if args.require_signature and not args.public_key:
+                raise EvidenceError("--require-signature needs a trusted --public-key")
             count = verify_integrity(directory)
-            print(f"Verified SHA-256 inventory of {count} evidence files "
-                  "(UNSIGNED; no authenticity established)")
+            if args.public_key:
+                fingerprint = verify_signature(directory, args.public_key)
+                print(f"Verified {count} evidence files and Ed25519 signature "
+                      f"(trusted public key SPKI SHA-256 {fingerprint})")
+            else:
+                if (directory / SIGNATURE).exists() or (directory / SIGNATURE_INFO).exists():
+                    print(f"Verified SHA-256 inventory of {count} evidence files "
+                          "(SIGNATURE NOT VERIFIED; supply a trusted --public-key)")
+                else:
+                    print(f"Verified SHA-256 inventory of {count} evidence files "
+                          "(UNSIGNED; no authenticity established)")
         return 0
     except (EvidenceError, OSError) as error:
         print(f"Evidence {args.action} failed: {error}", file=sys.stderr)
