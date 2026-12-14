@@ -29,7 +29,10 @@ def _ci_artifacts_schedule(subcommand, argv):
     command = 'python3 ' + program + ' ' + shlex.quote(subcommand)
     if arguments:
         command += ' ' + ' '.join(shlex.quote(str(a)) for a in arguments)
-    execute_command_array([command])
+    # These are read-only CI probes. Nonzero codes are expected for failed
+    # pipelines, absent runs and invalid selections: preserve the exit code
+    # and Python diagnostic without an unrelated Perl backtrace.
+    execute_command_array([command], {'propagate_exit_code': 1})
 
 
 def ci_artifacts_list(argv):
@@ -52,31 +55,73 @@ def ci_artifacts_report(argv):
     _ci_artifacts_schedule('report', argv)
 
 
-def _ci_artifacts_completor(operation, argv, analysis):
+# Candidate values for options with a constrained vocabulary. Never contact
+# providers during completion: selection remains a normal REST operation.
+_CI_OPTION_VALUES = {
+    '--provider': {'github': 'GitHub Actions', 'gitlab': 'GitLab CI'},
+    '--mode': {'latest': 'Latest completed (including failures)',
+               'latest-successful': 'Latest successful on both providers',
+               'latest-wait': 'Wait for the checked-out revision',
+               'revision': 'Select an explicit Git revision'},
+    '--profile': {'smoke': 'Smoke suite', 'regression': 'Regression suite',
+                  'docker': 'Docker pilot', 'full': 'Complete suite'},
+    '--branch': {'master': 'Default branch',
+                 'ci/regression-integration': 'Integration branch'},
+}
+
+
+def _ci_complete(operation_path, argv, analysis, options, positional=None):
+    """Complete downstream options after workflow's `--` separator.
+
+    The generic expander treats option names as keys. When a completed option
+    requires a value, temporarily use its allowed values as the leaf choices.
+    """
+    words = list(argv or [])
+    full_path = list(operation_path)
+    if words[:len(full_path)] == full_path:
+        words = words[len(full_path):]
+    before = analysis.get('string_before_point', '') if isinstance(analysis, dict) else ''
+    complete_word = not before or before.endswith((' ', '\t'))
+    preceding = words if complete_word else words[:-1]
+    values = _CI_OPTION_VALUES.get(preceding[-1]) if preceding else None
+    if values is not None:
+        options = values
     return _completor_generic_expander({
         'analysis': analysis,
         'complete_arguments_array': argv,
-        'operation_path': ['ci', 'artifacts_' + operation],
-        'positional_arguments': [
-            {'completions': {
-                'latest': 'Most recent completed run (including failures)',
-                'latest-successful': 'Most recent common successful revision',
-                'latest-wait': 'Wait for current HEAD to finish on all selected providers',
-                '--mode': 'Select the run mode (including latest-wait)',
-                '--wait-timeout': 'Maximum CI wait time in seconds',
-                '--poll-interval': 'Polling interval in seconds',
-                '--revision': 'Select a specific Git revision',
-                '--provider': 'Select one or more providers',
-                '--profile': 'Select smoke, regression, Docker or full-suite archives',
-                'docker': 'Docker pilot artifact archive',
-                'all': 'All available job artifact archives',
-                '--run-id': 'GitHub run / GitLab pipeline ID',
-                '--id': 'Exact GitHub artifact / GitLab job ID',
-                '--name': 'Glob matching GitHub artifact / GitLab job name',
-                '--all': 'Download every available artifact archive',
-            }},
-        ],
+        'operation_path': operation_path,
+        'option_descriptions': options,
+        'positional_arguments': positional or [],
     })
+
+
+def _ci_artifacts_completor(operation, argv, analysis):
+    options = {
+        '--mode': 'Choose latest/latest-successful/latest-wait/revision',
+        '--wait-timeout': 'Maximum CI wait time in seconds',
+        '--poll-interval': 'Seconds between provider polls',
+        '--revision': 'Select a specific Git revision',
+        '--branch': 'Query a different branch',
+        '--provider': 'Choose github or gitlab (repeatable)',
+        '--profile': 'Choose smoke/regression/docker/full (repeatable)',
+        '--run-id': 'Specific GitHub run or GitLab pipeline ID',
+        '--id': 'Specific artifact or job ID',
+        '--name': 'Glob matching artifact or job name',
+        '--all': 'Download every available artifact archive',
+        '--output': 'Local output directory',
+    }
+    selector = {
+        'latest': 'Most recent completed run including failures',
+        'latest-successful': 'Most recent common successful revision',
+        'latest-wait': 'Wait for the checked-out revision',
+        'smoke': 'Smoke suite',
+        'regression': 'Regression suite',
+        'docker': 'Docker pilot',
+        'full': 'Complete suite',
+        'all': 'Every artifact',
+    }
+    return _ci_complete(['ci', 'artifacts_' + operation], argv, analysis,
+                        options, [{'completions': selector}])
 
 
 def ci_artifacts_list_completor(command, argv, analysis):
@@ -280,18 +325,16 @@ def ci_wait(argv):
 
 
 def _ci_run_completor(operation, argv, analysis):
-    return _completor_generic_expander({
-        'analysis': analysis, 'complete_arguments_array': argv,
-        'operation_path': ['ci', operation],
-        'positional_arguments': [{'completions': {
-            '--revision': 'Full Git SHA (defaults to checked-out HEAD)',
-            '--provider': 'github or gitlab (repeatable)',
-            '--branch': 'CI branch (defaults to configured branch)',
-            '--run-id': 'Specific provider run ID',
-            **({'--wait-timeout': 'Maximum seconds to wait',
-                '--poll-interval': 'Seconds between API polls'} if operation == 'wait' else {}),
-        }}],
-    })
+    options = {
+        '--revision': 'Full Git SHA (defaults to checked-out HEAD)',
+        '--provider': 'github or gitlab (repeatable)',
+        '--branch': 'CI branch (defaults to current checkout)',
+        '--run-id': 'Specific provider run ID',
+    }
+    if operation == 'wait':
+        options.update({'--wait-timeout': 'Maximum seconds to wait',
+                        '--poll-interval': 'Seconds between API polls'})
+    return _ci_complete(['ci', operation], argv, analysis, options)
 
 
 def ci_runs_completor(command, argv, analysis):
@@ -330,7 +373,7 @@ def _ci_analysis_schedule(action, argv):
     command = 'python3 ' + program + ' ' + shlex.quote(action)
     if argv:
         command += ' ' + ' '.join(shlex.quote(str(arg)) for arg in argv)
-    execute_command_array([command])
+    execute_command_array([command], {'propagate_exit_code': 1})
 
 
 def ci_results(argv):

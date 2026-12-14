@@ -129,6 +129,7 @@ if (( ! focused )); then
     run_step docker-suite-regression python3 ci/tests/test-docker-suite.py
     run_step report-analysis-regression python3 ci/tests/test-report-analysis.py
     run_step junit-regression python3 ci/tests/test-junit-report.py
+    run_step docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
 fi
 
 if (( build )); then

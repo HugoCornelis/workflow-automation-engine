@@ -76,6 +76,28 @@ python3 ci/download-artifacts.py download
 unset GITHUB_TOKEN GITLAB_TOKEN
 ```
 
+A successful `artifacts_inventory` is not proof of artifact-download
+permission: public GitHub artifact metadata may be listed without credentials,
+while downloading the ZIP requires authorization. If a ZIP download returns
+HTTP 401/403, check which token is present without displaying its value:
+
+```sh
+for var in GITHUB_TOKEN GH_TOKEN GITLAB_TOKEN; do
+    if [ -n "$(printenv "$var")" ]; then
+        printf '%s: configured\n' "$var"
+    else
+        printf '%s: not configured\n' "$var"
+    fi
+done
+```
+
+If `GITHUB_TOKEN` is set, it takes precedence over `GH_TOKEN`; an expired or
+underprivileged `GITHUB_TOKEN` can therefore mask a working `GH_TOKEN`.
+Download errors distinguish missing credentials, rejected credentials, and
+errors from redirected artifact storage. No token, response body, or signed
+redirect URL is printed. To diagnose GitLab independently, use
+`artifacts_download full -- --provider gitlab --branch master --mode latest`.
+
 The GitHub API artifact download is a short-lived HTTPS redirect; the
 implementation does **not** forward credentials to redirected storage hosts.
 All network requests time out. HTTP API endpoints are accepted only for
@@ -116,6 +138,19 @@ automation-workflow ci artifacts_verify
 automation-workflow ci artifacts_report
 ```
 
+By default, the artifact tooling now queries the branch checked out in the
+source repository (`git branch --show-current`). A detached HEAD falls back to
+`ci_artifacts.branch`; `--branch NAME` always overrides the selection. This
+prevents reporting `not-found` for a new `master` commit while silently
+querying an old integration branch. `status` preserves its nonzero exit code
+for failing or missing runs, and `not-found` means that no API result matched
+that SHA on that branch, **not** proof that CI never started.
+
+For investigations of pipelines that have **already finished with failures**,
+use `--mode latest` (the default `latest-successful` intentionally omits such
+runs). `latest-wait` pins the checked-out HEAD and polls for future or ongoing
+executions; do not use it to inspect a different branch or older run.
+
 The `automation-workflow` command-line parser reserves option-looking arguments
 for itself. Separate the workflow target/operation from the downstream command's
 options with `--`:
@@ -155,8 +190,11 @@ The default download profile is `full`, because routine trusted-branch
 pipelines no longer repeat the smoke, regression or focused Docker subset.
 Use `--profile smoke`, `--profile regression`, or `--profile docker` for
 historical or explicitly requested jobs; the provider's latest run may not
-contain those artifacts. For failed full pipelines use `--profile full
---mode latest-wait` or an explicit pipeline/run ID to retain diagnostics.
+contain those artifacts. To investigate completed failing full pipelines, use
+`--profile full --mode latest --revision FULL_SHA` or an explicit run ID.
+Reserve `latest-wait` for pending executions of a revision that has not yet
+finished. Save the failed SHA **before** applying diagnostic patches: once new
+commits are created, the checkout's HEAD no longer identifies that old run.
 
 The new `inventory` operation queries the jobs/artifacts available in a
 specific completed run. Its output contains the provider-specific IDs,

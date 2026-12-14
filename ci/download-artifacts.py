@@ -53,10 +53,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class RestClient:
-    def __init__(self, base, token, provider):
+    def __init__(self, base, token, provider, token_source=None):
         self.base = base.rstrip('/')
         self.token = token
         self.provider = provider
+        self.token_source = token_source
         parsed = urllib.parse.urlsplit(self.base)
         if parsed.scheme != 'https' and not (parsed.scheme == 'http' and
                 parsed.hostname in ('localhost', '127.0.0.1', '::1')):
@@ -83,6 +84,7 @@ class RestClient:
             else:
                 headers['PRIVATE-TOKEN'] = self.token
         # Do not send credentials to redirected artifact-storage domains.
+        redirected_to_storage = False
         for hop in range(5):
             req = urllib.request.Request(url, headers=headers)
             try:
@@ -104,7 +106,40 @@ class RestClient:
                     headers.pop('PRIVATE-TOKEN', None)
                     headers.pop('X-GitHub-Api-Version', None)
                     headers['Accept'] = '*/*'
+                    redirected_to_storage = True
                     continue
+                # Metadata for public GitHub repositories can be listed without
+                # a token, but the artifact ZIP endpoint requires authenticated
+                # Actions access. Keep the distinction explicit for CI triage.
+                is_github_zip = (self.provider == 'github' and download and
+                                 '/actions/artifacts/' in path and path.endswith('/zip'))
+                if is_github_zip and exc.code in (401, 403):
+                    if redirected_to_storage:
+                        # Never reveal the signed storage URL or query string.
+                        raise ArtifactError(
+                            f'GitHub artifact storage returned HTTP {exc.code} after '
+                            f'the download redirect for {path}. API credentials were '
+                            'intentionally not forwarded to storage. Retry the '
+                            'download; if it persists, check network/proxy handling '
+                            'of signed storage URLs.') from exc
+                    if not self.token:
+                        raise ArtifactError(
+                            f'GitHub artifact download returned HTTP {exc.code} for {path}: '
+                            'no GitHub token is configured. Public artifact inventory '
+                            'can work anonymously, but ZIP downloads need '
+                            'GITHUB_TOKEN or GH_TOKEN with repository Actions: read '
+                            'permission (classic PAT: repo scope).') from exc
+                    source = self.token_source or 'the configured GitHub token'
+                    raise ArtifactError(
+                        f'GitHub artifact download returned HTTP {exc.code} for {path}: '
+                        f'{source} was supplied but access was denied. Check that the '
+                        'token is valid, not expired, authorized for the repository, '
+                        'and has Actions: read permission (classic PAT: repo scope). '
+                        'Public artifact inventory may still succeed without this access.') from exc
+                if is_github_zip and exc.code == 410:
+                    raise ArtifactError(
+                        f'GitHub artifact archive is gone (HTTP 410) for {path}. '
+                        'Check artifact expiration/retention with artifacts_inventory.') from exc
                 if exc.code in (429, 500, 502, 503, 504):
                     raise TransientArtifactError(
                         f'{self.provider} API returned HTTP {exc.code} for {path}') from exc
@@ -234,8 +269,12 @@ class GitHub:
         self.repo = settings['repository']
         self.workflow = settings['workflow']
         self.names = settings.get('artifact_names', {})
-        token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
-        self.http = RestClient(settings.get('api_base', 'https://api.github.com'), token, 'github')
+        github_token = os.environ.get('GITHUB_TOKEN')
+        gh_token = os.environ.get('GH_TOKEN')
+        token = github_token or gh_token
+        source = 'GITHUB_TOKEN' if github_token else ('GH_TOKEN' if gh_token else None)
+        self.http = RestClient(settings.get('api_base', 'https://api.github.com'),
+                               token, 'github', token_source=source)
         self.base = '/repos/' + '/'.join(urllib.parse.quote(x, safe='') for x in self.repo.split('/'))
 
     @staticmethod
@@ -402,6 +441,25 @@ def select(providers, candidates, mode, revision):
                       for provider in providers}
 
 
+def local_git_branch():
+    """Use the checked-out branch for CI queries; None in detached HEAD.
+
+    This is deliberately read-only and consults the source checkout rather
+    than the caller's current working directory.
+    """
+    try:
+        return subprocess.check_output(
+            ['git', '-C', str(ROOT), 'symbolic-ref', '--quiet', '--short', 'HEAD'],
+            stderr=subprocess.DEVNULL, text=True).strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def selected_branch(explicit, config):
+    """Explicit CLI selection wins; detached checkouts use the configured branch."""
+    return explicit or local_git_branch() or config.get('branch', 'ci/regression-integration')
+
+
 def local_git_head():
     """Use the source checkout, not an arbitrary directory under the caller's cwd."""
     try:
@@ -444,7 +502,7 @@ def wait_for_runs(providers, objects, branch, revision, run_id, timeout, interva
             match = next((r for r in runs if r['sha'] == target), None)
             if match is None:
                 complete = False
-                display.append(f'{provider}=not-started')
+                display.append(f'{provider}=not-found (branch {branch})')
                 continue
             selected[provider] = match
             terminal = TERMINAL_GITHUB if provider == 'github' else TERMINAL_GITLAB
@@ -461,7 +519,10 @@ def wait_for_runs(providers, objects, branch, revision, run_id, timeout, interva
             return target, selected
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ArtifactError(f"Timed out waiting for {target} after {timeout}s: {', '.join(display)}")
+            raise ArtifactError(
+                f"Timed out waiting for {target} on branch {branch!r} after {timeout}s: "
+                f"{', '.join(display)}. Check the branch with 'ci runs -- --branch BRANCH' "
+                "or use --mode latest for completed failures.")
         time.sleep(min(interval, remaining))
 
 
@@ -568,7 +629,7 @@ def main(argv=None):
         if not (0 <= timeout <= 86400 and 0 < interval <= 3600):
             raise ArtifactError('Expected --wait-timeout 0..86400 and --poll-interval >0..3600 seconds')
     revision = args.revision
-    branch = args.branch or cfg.get('branch', 'ci/regression-integration')
+    branch = selected_branch(args.branch, cfg)
     objects = {provider: (GitHub(cfg['github']) if provider == 'github' else GitLab(cfg['gitlab']))
                for provider in providers}
     if args.command in ('status', 'wait'):
@@ -596,9 +657,20 @@ def main(argv=None):
                 raise ArtifactError('Expected --wait-timeout 0..86400 and --poll-interval >0..3600')
             sha, runs = wait_for_runs(providers, objects, branch, revision,
                                       args.run_id, timeout, interval)
-        summary = {'revision': sha, 'providers': {provider: (runs[provider] or
-                   {'status': 'not-started'}) for provider in providers}}
+        summary = {'revision': sha, 'branch': branch,
+                   'providers': {provider: (runs[provider] or
+                       {'status': 'not-found', 'branch': branch}) for provider in providers}}
         print(json.dumps(summary, indent=2, sort_keys=True))
+        for provider in providers:
+            if runs[provider] is None:
+                print(f'No {provider} CI run found for revision {sha[:12]} '
+                      f'on branch {branch!r}. Check --branch, or use '
+                      f'"ci runs -- --branch {branch}" to list recent runs.',
+                      file=sys.stderr)
+        if any(run and run['status'] not in ('success',) for run in runs.values()):
+            print('CI status: one or more matching runs have not succeeded; '
+                  'use artifacts_download with --mode latest to inspect completed failures.',
+                  file=sys.stderr)
         return 0 if all(x and x['status'] == 'success' for x in runs.values()) else 1
     if mode == 'latest-wait':
         sha, chosen = wait_for_runs(providers, objects, branch, revision, args.run_id,
@@ -615,7 +687,11 @@ def main(argv=None):
         if args.command == 'list':
             print(json.dumps(candidates, indent=2))
             return 0
-        sha, chosen = select(providers, candidates, mode, revision)
+        try:
+            sha, chosen = select(providers, candidates, mode, revision)
+        except ArtifactError as exc:
+            raise ArtifactError(f'{exc} (queried branch {branch!r}; '
+                                'check --branch, or use --mode latest for failed runs)') from exc
     if not re.fullmatch('[0-9a-f]{40}', sha):
         raise ArtifactError('Unexpected revision from API')
     if args.command == 'inventory':
@@ -685,6 +761,10 @@ def main(argv=None):
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except KeyboardInterrupt:
+        print('CI artifact operation interrupted by user (no artifacts downloaded by a waiting poll).',
+              file=sys.stderr)
+        sys.exit(130)
     except (ArtifactError, KeyError, OSError, ValueError) as exc:
         print(f'Artifact retrieval failed: {exc}', file=sys.stderr)
         sys.exit(1)
