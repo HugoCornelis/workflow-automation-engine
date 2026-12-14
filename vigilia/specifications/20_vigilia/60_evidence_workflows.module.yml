@@ -1,0 +1,20 @@
+---
+name: 20_vigilia/60_evidence_workflows.module.yml
+description: Evidence signing workflow integration with disposable Ed25519 keys
+tags:
+  - ci:regression
+documentation:
+  purpose: >
+    Verify actual automation-workflow command dispatch for key provisioning,
+    report-level signing, and complete CI archive signature verification.
+  explanation: >
+    The test uses disposable keys and evidence fixtures under /tmp, exercises
+    genuine Perl result recording, and checks incorrect public keys, repeat
+    generation, and post-seal tampering. It never uses production signing keys.
+command_definitions:
+  - description: Exercise the end-to-end evidence-signing workflows
+    command: bash vigilia/specifications/20_vigilia/60_evidence_workflows.bash
+    command_tests:
+      - description: Do the workflows provision and verify independently trusted evidence?
+        exit_code: 0
+        timeout: 300
