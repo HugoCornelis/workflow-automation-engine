@@ -90,11 +90,17 @@ sub executor
     my $provenance = _digest_file($INC{'Neurospaces/Tester/Provenance.pm'});
     return { status => 'unavailable', reason => 'executor or reporting module not readable' }
         unless $script && $recorder && $junit && $provenance;
-    return {
-        status => 'recorded', script => $script,
-        modules => { result_recorder => $recorder, junit => $junit,
-                     provenance => $provenance },
-    };
+    my %modules = (result_recorder => $recorder, junit => $junit,
+                   provenance => $provenance);
+    if (exists $INC{'Neurospaces/Tester/DockerProvenance.pm'})
+    {
+        my $docker_provenance =
+            _digest_file($INC{'Neurospaces/Tester/DockerProvenance.pm'});
+        return { status => 'unavailable', reason => 'Docker provenance module not readable' }
+            unless $docker_provenance;
+        $modules{docker_provenance} = $docker_provenance;
+    }
+    return { status => 'recorded', script => $script, modules => \%modules };
 }
 
 1;

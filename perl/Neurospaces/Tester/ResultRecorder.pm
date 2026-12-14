@@ -67,6 +67,7 @@ sub new
             $options{source_directory}),
         executor => Neurospaces::Tester::Provenance::executor(
             script => $options{executor_path}),
+        environment => { docker => { resources => [] } },
     };
     $self->_write_run_metadata();
     return $self;
@@ -140,6 +141,20 @@ sub finish
         result_counts => { %{$self->{result_counts}} },
         artifacts => \%artifacts,
     };
+    $self->_write_run_metadata();
+}
+
+# Record each actual container/image identity immediately after the Docker
+# harness prepares it, not just at the end of the run. Container names and
+# mutable tags alone are insufficient to identify the executed image.
+sub record_docker_resource
+{
+    my ($self, $record) = @_;
+    die "cannot append Docker provenance to a finalized run\n"
+        unless $self->{run_metadata}->{status} eq 'Running';
+    die "Docker provenance must be an object\n"
+        unless ref($record) eq 'HASH';
+    push @{$self->{run_metadata}->{environment}->{docker}->{resources}}, $record;
     $self->_write_run_metadata();
 }
 

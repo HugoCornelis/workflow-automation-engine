@@ -98,11 +98,68 @@ def validate_source_and_executor(metadata):
             _digest_identity(executor.get("script"), "executor script")
             modules = executor.get("modules")
             require(isinstance(modules, dict), "missing executor module identities")
-            for name in ("result_recorder", "junit"):
+            for name in ("result_recorder", "junit", "provenance"):
                 _digest_identity(modules.get(name), f"executor module {name}")
+            if "docker_provenance" in modules:
+                _digest_identity(modules["docker_provenance"],
+                                 "executor module docker_provenance")
 
 
-def validate(filename):
+
+def validate_docker_provenance(metadata, require_complete=False):
+    environment = metadata.get("environment")
+    if environment is None:
+        require(not require_complete, "missing Docker provenance")
+        return
+    require(isinstance(environment, dict), "environment must be an object")
+    docker = environment.get("docker")
+    if docker is None:
+        require(not require_complete, "missing Docker provenance")
+        return
+    require(isinstance(docker, dict), "Docker provenance must be an object")
+    resources = docker.get("resources")
+    require(isinstance(resources, list), "Docker resources must be an array")
+    if require_complete:
+        require(bool(resources), "no Docker resources recorded")
+    if resources and metadata.get("executor", {}).get("status") == "recorded":
+        require("docker_provenance" in metadata["executor"]["modules"],
+                "Docker observations require the loaded Docker provenance module identity")
+
+    for number, item in enumerate(resources, 1):
+        label = f"Docker resource {number}"
+        status = _provenance_status(item, label)
+        require(item.get("type") in ("container", "image_snapshot"),
+                f"invalid {label} type")
+        require(isinstance(item.get("harness_id"), str) and bool(item["harness_id"]),
+                f"missing {label} harness identity")
+        utc_timestamp(item.get("observed_at"), f"{label} observed_at")
+        container = item.get("container")
+        require(isinstance(container, dict) and isinstance(container.get("name"), str),
+                f"invalid {label} container name")
+        image = item.get("image")
+        require(isinstance(image, dict) and isinstance(image.get("configured_name"), str),
+                f"invalid {label} image name")
+        if status == "unavailable":
+            require(not require_complete, f"{label} provenance is unavailable")
+            continue
+        if item["type"] == "container":
+            container_id = container.get("id")
+            require(isinstance(container_id, str) and
+                    re.fullmatch(r"[a-fA-F0-9]{64}", container_id),
+                    f"invalid {label} container ID")
+        image_id = image.get("id")
+        require(isinstance(image_id, str) and
+                re.fullmatch(r"sha256:[a-fA-F0-9]{64}", image_id),
+                f"invalid {label} immutable image ID")
+        digests = image.get("repository_digests")
+        require(isinstance(digests, list), f"invalid {label} repository digests")
+        for value in digests:
+            require(isinstance(value, str) and
+                    re.fullmatch(r"[^\s]+@sha256:[a-fA-F0-9]{64}", value),
+                    f"invalid {label} repository digest")
+
+
+def validate(filename, require_docker=False, require_source_executor=False):
     metadata = read_json(filename)
     require(isinstance(metadata, dict), "run.json must contain a JSON object")
     require(type(metadata.get("schema_version")) is int
@@ -111,6 +168,12 @@ def validate(filename):
     require(metadata.get("producer") == {"name": "vigilia"},
             "invalid run.json producer")
     validate_source_and_executor(metadata)
+    validate_docker_provenance(metadata, require_complete=require_docker)
+    if require_source_executor:
+        for name in ("source", "executor"):
+            require(isinstance(metadata.get(name), dict) and
+                    metadata[name].get("status") == "recorded",
+                    f"{name} provenance is unavailable")
     run_id = metadata.get("run_id")
     require(isinstance(run_id, str) and bool(run_id), "missing run_id")
     status = metadata.get("status")
@@ -179,9 +242,15 @@ def validate(filename):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_json", type=Path, help="Path to run.json")
+    parser.add_argument("--require-source-executor", action="store_true",
+                        help="Reject missing Git or executable/module provenance")
+    parser.add_argument("--require-docker-provenance", action="store_true",
+                        help="Require at least one Docker resource and no unavailable identities")
     args = parser.parse_args()
     try:
-        result = validate(args.run_json)
+        result = validate(args.run_json,
+                          require_docker=args.require_docker_provenance,
+                          require_source_executor=args.require_source_executor)
     except MetadataError as error:
         print(f"Invalid run metadata {args.run_json}: {error}", file=sys.stderr)
         return 1

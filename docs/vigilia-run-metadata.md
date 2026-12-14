@@ -83,7 +83,8 @@ remote URLs or the names of changed files. For a non-Git workspace it records
 the test recorder starts: changes made **during** the run are not reflected.
 
 `executor` records SHA-256 digests and resolved paths for the actual `vigilia`
-script and loaded `Neurospaces::Tester::{ResultRecorder,JUnit}` modules. When
+script and loaded `Neurospaces::Tester::{ResultRecorder,JUnit,Provenance}` modules, and the
+Docker provenance module when loaded. When
 any required file is unreadable, `status: unavailable` includes a reason.
 The hashes identify bytes, but are **not** an attestation of their provenance.
 The verifier validates hash formats but cannot independently re-hash executable
@@ -91,6 +92,41 @@ files from an archived result without separately preserved binaries.
 
 Requirement IDs, digital signatures, and a chain of trust are separate
 assurance milestones and are not implicit claims made by `run.json` v1.
+
+## Docker provenance (execution-time observations)
+
+`environment.docker.resources` is an array of observations made when a Docker
+harness prepares its container. Each observation contains the harness ID,
+configured image and container names, observation time, **actual immutable
+container ID**, and **image ID** returned by `docker container inspect`.
+Images committed by the `docker-snapshot` command have separate
+`image_snapshot` observations. Optional registry `repository_digests` are
+recorded when available; locally built images frequently have none.
+
+An inspection or preparation failure creates an explicit `unavailable`
+observation and a reason. These records are written atomically while the run
+is in progress, rather than only when it finishes. If the process is killed,
+its `run.json` retains the last observed resources but the run remains marked
+`Running` and cannot be accepted as completed evidence.
+
+No container environment variables, mounts, Docker credentials, or raw inspect
+JSON are stored. Image tags and names are **informational**; only the
+immutable ID identifies the image's content. Container IDs identify container
+instances but not the complete runtime configuration. Modifications to the
+container filesystem (for example installing the software under test after
+container creation) are not reflected in the original image ID. External Docker actions
+that do not go through the `vigilia` harness are not automatically captured.
+
+The default validator accepts missing Docker resources for non-Docker runs.
+Assurance profiles can require at least one successful resource observation:
+
+```sh
+python3 ci/validate-run-metadata.py --require-source-executor \
+    --require-docker-provenance report_workflow-automation-engine/run.json
+```
+
+This policy verifies presence and well-formedness of identity records; it does
+not independently authenticate the Docker daemon or attest image contents.
 
 ## Verification
 

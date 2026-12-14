@@ -171,6 +171,142 @@ $rec->finish(status => 'Finished', exit_code => 0);
         self.run_json.write_text(json.dumps(run))
         self.assert_invalid("invalid SHA-256")
 
+    def test_git_clean_modified_and_untracked_states(self):
+        repository = self.directory / "git-fixture"
+        repository.mkdir()
+        subprocess.run(["git", "init", "-q", str(repository)], check=True)
+        subprocess.run(["git", "-C", str(repository), "config", "user.name", "CI Test"], check=True)
+        subprocess.run(["git", "-C", str(repository), "config", "user.email", "ci@example.invalid"], check=True)
+        (repository / "tracked.txt").write_text("original\n")
+        subprocess.run(["git", "-C", str(repository), "add", "tracked.txt"], check=True)
+        subprocess.run(["git", "-C", str(repository), "commit", "-qm", "initial"], check=True)
+        probe = """use JSON::PP;
+use Neurospaces::Tester::Provenance;
+print JSON::PP->new->canonical->encode(Neurospaces::Tester::Provenance::source($ARGV[0]));
+"""
+
+        def state():
+            result = subprocess.run(["perl", f"-I{PERL_LIB}", "-e", probe, str(repository)],
+                                    cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        clean = state()
+        self.assertEqual(clean["status"], "recorded")
+        self.assertFalse(clean["dirty"])
+        (repository / "untracked.txt").write_text("new\n")
+        untracked = state()
+        self.assertTrue(untracked["dirty"])
+        self.assertFalse(untracked["tracked_dirty"])
+        self.assertTrue(untracked["untracked"])
+        (repository / "tracked.txt").write_text("updated\n")
+        modified = state()
+        self.assertTrue(modified["tracked_dirty"])
+        self.assertTrue(modified["untracked"])
+
+    def _docker_fixture(self, script, missing=False, snapshot=False):
+        fake = self.directory / "fake-docker"
+        fake.write_text(script)
+        fake.chmod(0o755)
+        fixture = r'''
+use strict;
+use warnings;
+use Neurospaces::Tester::ResultRecorder;
+use Neurospaces::Tester::DockerProvenance;
+my ($report, $docker, $snap) = @ARGV;
+my $rec = Neurospaces::Tester::ResultRecorder->new(directory => $report);
+my %options = (harness_id => 'harness-1', docker_executable => $docker,
+               container_name => 'fixture-container', image_name => 'test-image:latest');
+my $result = $snap
+    ? Neurospaces::Tester::DockerProvenance::inspect_snapshot(%options)
+    : Neurospaces::Tester::DockerProvenance::inspect_container(%options);
+$rec->record_docker_resource($result);
+$rec->close();
+$rec->finish(status => 'Finished', exit_code => 0);
+'''
+        result = subprocess.run(
+            ["perl", f"-I{PERL_LIB}", "-e", fixture,
+             str(self.directory), str(fake), "1" if snapshot else "0"],
+            capture_output=True, text=True, cwd=ROOT, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(self.run_json.read_text())
+
+    def test_docker_container_provenance_uses_immutable_inspected_ids(self):
+        script = """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:2] == ['container', 'inspect']:
+    print(json.dumps({'Id': 'a' * 64, 'Image': 'sha256:' + 'b' * 64,
+                      'Name': '/fixture-container',
+                      'Config': {'Env': ['SECRET=do-not-record']}}))
+elif args[:2] == ['image', 'inspect'] and '.RepoDigests' in args[3]:
+    print(json.dumps(['example.org/project@sha256:' + 'c' * 64]))
+else:
+    sys.exit(1)
+"""
+        run = self._docker_fixture(script)
+        entry = run["environment"]["docker"]["resources"][0]
+        self.assertEqual(entry["status"], "recorded")
+        self.assertEqual(entry["container"]["id"], "a" * 64)
+        self.assertEqual(entry["image"]["id"], "sha256:" + "b" * 64)
+        self.assertNotIn("SECRET", json.dumps(run))
+        self.assert_valid()
+        checked = subprocess.run(["python3", str(VALIDATOR),
+                                  "--require-docker-provenance", str(self.run_json)],
+                                 capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_docker_snapshot_image_id_is_inspected(self):
+        script = """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:2] == ['image', 'inspect'] and '.RepoDigests' not in args[3]:
+    print(json.dumps({'Id': 'sha256:' + 'd' * 64}))
+elif args[:2] == ['image', 'inspect']:
+    print('null')
+else:
+    sys.exit(1)
+"""
+        run = self._docker_fixture(script, snapshot=True)
+        entry = run["environment"]["docker"]["resources"][0]
+        self.assertEqual(entry["type"], "image_snapshot")
+        self.assertEqual(entry["image"]["id"], "sha256:" + "d" * 64)
+        self.assert_valid()
+
+    def test_unavailable_docker_inspection_is_explicit(self):
+        run = self._docker_fixture("#!/bin/sh\nexit 1\n")
+        entry = run["environment"]["docker"]["resources"][0]
+        self.assertEqual(entry["status"], "unavailable")
+        self.assertIn("reason", entry)
+        self.assert_valid()
+        checked = subprocess.run(["python3", str(VALIDATOR),
+                                  "--require-docker-provenance", str(self.run_json)],
+                                 capture_output=True, text=True)
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn("unavailable", checked.stderr)
+
+    def test_strict_docker_requires_nonempty_resources(self):
+        self.generate()
+        checked = subprocess.run(["python3", str(VALIDATOR),
+                                  "--require-docker-provenance", str(self.run_json)],
+                                 capture_output=True, text=True)
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn("no Docker resources", checked.stderr)
+
+    def test_modified_docker_image_id_is_rejected(self):
+        script = """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:2] == ['container', 'inspect']:
+    print(json.dumps({'Id': 'a'*64, 'Image': 'sha256:' + 'b'*64}))
+elif args[:2] == ['image', 'inspect']:
+    print('null')
+"""
+        run = self._docker_fixture(script)
+        run["environment"]["docker"]["resources"][0]["image"]["id"] = "tag:latest"
+        self.run_json.write_text(json.dumps(run))
+        self.assert_invalid("immutable image ID")
+
     def test_completed_success(self):
         run = self.generate()
         self.assertEqual(run["status"], "Finished")

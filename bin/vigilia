@@ -25,6 +25,7 @@ use IO::Select;
 use Neurospaces::Tester;
 use Neurospaces::Tester::ResultRecorder;
 use Neurospaces::Tester::JUnit;
+use Neurospaces::Tester::DockerProvenance ();
 use Time::HiRes ();
 
 use POSIX qw( strftime );
@@ -2874,6 +2875,25 @@ sub initialize_globals
     $global_previous_command_side_effects = 0;
 }
 
+
+# All Docker subclasses report identities through the same recorder. A failed
+# inspect is explicitly represented as unavailable and never silently replaced
+# with an image tag or container name.
+sub record_docker_harness_provenance
+{
+    my (%options) = @_;
+    return unless $global_result_recorder;
+    $global_result_recorder->record_docker_resource(
+        Neurospaces::Tester::DockerProvenance::inspect_container(%options));
+}
+
+sub record_docker_snapshot_provenance
+{
+    my (%options) = @_;
+    return unless $global_result_recorder;
+    $global_result_recorder->record_docker_resource(
+        Neurospaces::Tester::DockerProvenance::inspect_snapshot(%options));
+}
 
 sub initialize_docker_harness
 {
@@ -8328,6 +8348,13 @@ sub _docker_snapshot
         die "$0: *** Error: docker-snapshot failed (image-name $name_image, container-name $name_container).";
     }
 
+    main::record_docker_snapshot_provenance(
+        harness_id => $self->{class}->{identifier},
+        container_name => $name_container,
+        image_name => $name_image,
+        docker_executable => $docker_command_no_redirect,
+    );
+
     return $snapshot_id;
 }
 
@@ -8404,6 +8431,15 @@ sub hs_preparer
     # $DB::single = 1;
 
     my $preparation_result = $self->_docker_preparer();
+
+    main::record_docker_harness_provenance(
+        harness_id => $self->{class}->{identifier},
+        container_name => $self->{class}->{docker}->{name_container},
+        image_name => $self->{class}->{docker}->{name_image},
+        docker_executable => $docker_command_no_redirect,
+        (ref($preparation_result) eq 'SCALAR'
+            ? (preparation_error => $$preparation_result) : ()),
+    );
 
     if (ref $preparation_result eq 'SCALAR')
     {
