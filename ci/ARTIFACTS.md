@@ -168,8 +168,11 @@ The default download profile is `full`, because routine trusted-branch
 pipelines no longer repeat the smoke, regression or focused Docker subset.
 Use `--profile smoke`, `--profile regression`, or `--profile docker` for
 historical or explicitly requested jobs; the provider's latest run may not
-contain those artifacts. For failed full pipelines use `--profile full
---mode latest-wait` or an explicit pipeline/run ID to retain diagnostics.
+contain those artifacts. To investigate completed failing full pipelines, use
+`--profile full --mode latest --revision FULL_SHA` or an explicit run ID.
+Reserve `latest-wait` for pending executions of a revision that has not yet
+finished. Save the failed SHA **before** applying diagnostic patches: once new
+commits are created, the checkout's HEAD no longer identifies that old run.
 
 The new `inventory` operation queries the jobs/artifacts available in a
 specific completed run. Its output contains the provider-specific IDs,

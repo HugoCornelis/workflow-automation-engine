@@ -133,6 +133,23 @@ class WorkflowAdapterTests(unittest.TestCase):
             self.assertEqual(result['operation_path'], ['ci', name])
             self.assertIn('ci ' + name, self.ns['ci_' + name + '_help']('ci ' + name, []))
 
+    def test_ci_completion_after_separator_and_values(self):
+        self.ns['_completor_generic_expander'] = lambda obj: obj
+        complete = self.ns['ci_status_completor']
+        options = complete('ci status', ['ci', 'status', '--'],
+                           {'string_before_point': 'automation-workflow ci status -- '})
+        self.assertIn('--provider', options['option_descriptions'])
+        self.assertIn('--branch', options['option_descriptions'])
+        self.assertNotIn('--wait-timeout', options['option_descriptions'])
+        providers = complete('ci status', ['ci', 'status', '--', '--provider'],
+                             {'string_before_point': 'automation-workflow ci status -- --provider '})
+        self.assertEqual(set(providers['option_descriptions']), {'github', 'gitlab'})
+        downloads = self.ns['ci_artifacts_download_completor'](
+            'ci artifacts_download', ['ci', 'artifacts_download', 'full', '--', '--mode'],
+            {'string_before_point': 'automation-workflow ci artifacts_download full -- --mode '})
+        self.assertIn('latest', downloads['option_descriptions'])
+        self.assertIn('latest-wait', downloads['option_descriptions'])
+
     def test_inventory_path_completion(self):
         self.ns['_completor_generic_expander'] = lambda obj: obj
         result = self.ns['ci_artifacts_inventory_completor']('ci artifacts_inventory', [], {})

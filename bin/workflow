@@ -15747,10 +15747,11 @@ sub bash_completion
 			$position++;
 		    }
 
-		    if ($arguments->[$index] eq '--'
-			and $index != $comp_cword - 1)
+		    if ($arguments->[$index] eq '--')
 		    {
-			# two hyphens switch to external option completion, but this can still be overriden below
+			# The separator belongs to the completed words even when it
+			# immediately precedes the cursor. Switch to operation-specific
+			# completion on `ci status -- <TAB>` rather than workflow options.
 
 			$perform_workflow_option_completion = 0;
 		    }
