@@ -355,7 +355,9 @@ After downloading and verifying the full artifacts, use
 `automation-workflow ci results`, `ci failures`, `ci compare`, and
 `ci timings -- --last 10`. These operations read verified native YAML
 reports from existing ZIP archives in `ci-artifacts`; they make no provider
-API calls and do not regenerate or modify evidence. `ci compare` checks the
+API calls and do not regenerate or modify evidence. Use `-- --manifest PATH`
+to analyze an older downloaded selection without changing `latest.json`.
+`ci compare` checks the
 counts and measured durations for the same source revision.
 
 Durations originate from `global.time_start`/`global.time_end`; the per-module

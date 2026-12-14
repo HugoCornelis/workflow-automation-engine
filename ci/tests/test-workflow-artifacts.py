@@ -128,9 +128,12 @@ class WorkflowAdapterTests(unittest.TestCase):
             command = self.commands.pop()[0]
             self.assertIn('report-analysis.py', command)
             self.assertIn(' ' + name + ' --provider github', command)
+            self.ns['ci_' + name](['--manifest', 'ci-artifacts/abc/manifest.json'])
+            self.assertIn(' --manifest ci-artifacts/abc/manifest.json', self.commands.pop()[0])
             self.ns['_completor_generic_expander'] = lambda obj: obj
             result = self.ns['ci_' + name + '_completor']('ci ' + name, [], {})
             self.assertEqual(result['operation_path'], ['ci', name])
+            self.assertIn('--manifest', result['positional_arguments'][0]['completions'])
             self.assertIn('ci ' + name, self.ns['ci_' + name + '_help']('ci ' + name, []))
 
     def test_ci_completion_after_separator_and_values(self):

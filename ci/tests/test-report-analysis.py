@@ -83,6 +83,62 @@ class ReportAnalysisTests(unittest.TestCase):
         times = self.invoke('timings', '--last', '2', '--top', '1')
         self.assertEqual(times['runs'][0]['providers'][0]['slowest_modules'][0]['assertion_seconds'], 3.5)
 
+    def test_explicit_manifest_overrides_provider_only_latest(self):
+        base = self.root / SHA
+        combined = base / 'manifest-combined.json'
+        combined.write_bytes((base / 'manifest.json').read_bytes())
+        selected = json.loads(combined.read_text())
+        selected['artifacts'] = [item for item in selected['artifacts']
+                                 if item['provider'] == 'gitlab']
+        single = base / 'manifest-gitlab.json'
+        single.write_text(json.dumps(selected))
+        pointer = self.root / 'latest.json'
+        pointer.write_text(json.dumps({'revision': SHA, 'manifest': f'{SHA}/{single.name}'}))
+        before = pointer.read_bytes()
+
+        self.assertEqual(len(self.invoke('results')['records']), 1)
+        explicit = self.invoke('results', '--manifest', str(combined))
+        self.assertEqual({row['provider'] for row in explicit['records']},
+                         {'github', 'gitlab'})
+        relative = self.invoke('compare', '--manifest', f'{SHA}/{combined.name}')
+        self.assertEqual(set(relative['providers']), {'github', 'gitlab'})
+        self.assertEqual(len(self.invoke('failures', '--manifest', str(combined))['failures']), 1)
+        self.assertEqual(len(self.invoke('timings', '--manifest', str(combined), '--top', '1')['runs']), 1)
+        self.assertEqual(pointer.read_bytes(), before)
+
+    def test_explicit_manifest_requires_verified_in_root_revision(self):
+        base = self.root / SHA
+        external = Path(self.temp.name).parent / ('outside-' + SHA + '.json')
+        # Do not rely on any actual external file: reject the path itself.
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'outside artifact directory'):
+            self.invoke('results', '--manifest', str(external))
+
+        wrong = self.root / ('f' * 40)
+        wrong.mkdir()
+        (wrong / 'manifest.json').write_bytes((base / 'manifest.json').read_bytes())
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'revision does not match'):
+            self.invoke('results', '--manifest', str(wrong / 'manifest.json'))
+
+        nested = base / 'unexpected'
+        nested.mkdir()
+        (nested / 'manifest.json').write_bytes((base / 'manifest.json').read_bytes())
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'revision directory'):
+            self.invoke('results', '--manifest', str(nested / 'manifest.json'))
+
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'not found'):
+            self.invoke('results', '--manifest', f'{SHA}/missing.json')
+
+    def test_explicit_manifest_rejects_modified_archive_and_incompatible_last(self):
+        selected = self.root / SHA / 'manifest.json'
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            mod.main(['timings', '--directory', str(self.root), '--last', '2',
+                      '--manifest', str(selected)])
+        self.assertEqual(failure.exception.code, 2)
+        archive = self.root / SHA / 'github/full/artifact-100.zip'
+        archive.write_bytes(archive.read_bytes() + b'modified')
+        with self.assertRaises(mod.artifacts.ArtifactError):
+            self.invoke('results', '--manifest', str(selected))
+
     def test_modified_archive_is_rejected(self):
         path = self.root / SHA / 'github/full/artifact-100.zip'
         path.write_bytes(path.read_bytes() + b'corrupt')
