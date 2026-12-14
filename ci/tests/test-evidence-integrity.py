@@ -62,8 +62,10 @@ class EvidenceTests(EvidenceFixture, unittest.TestCase):
         manifest = json.loads((self.report / "evidence-manifest.json").read_text())
         names = [entry["path"] for entry in manifest["files"]]
         self.assertEqual(names, sorted(names))
-        self.assertEqual(names, ["junit.xml", "report.yml", "results.jsonl",
-                                 "run.json", "successes/00001/seen.bin"])
+        # ResultRecorder now publishes the loaded-definition/requirement index;
+        # the evidence seal must cover it alongside the execution journal.
+        self.assertEqual(names, ["junit.xml", "report.yml", "requirements-index.json",
+                                 "results.jsonl", "run.json", "successes/00001/seen.bin"])
         self.assertEqual(manifest["run_id"], json.loads((self.report / "run.json").read_text())["run_id"])
         entry = next(item for item in manifest["files"] if item["path"].endswith("seen.bin"))
         self.assertEqual(entry["sha256"], hashlib.sha256(b"abc\x00\xff\n").hexdigest())
@@ -73,6 +75,13 @@ class EvidenceTests(EvidenceFixture, unittest.TestCase):
 
     def test_modification_deletion_and_addition_rejected(self):
         self.invoke("seal")
+        # A modified requirements-to-test mapping must invalidate the seal,
+        # just like any other evidence file.
+        index_path = self.report / "requirements-index.json"
+        original_index = index_path.read_bytes()
+        index_path.write_bytes(original_index + b"\n")
+        self.assertIn("mismatch", self.invoke("verify", succeeds=False).stderr)
+        index_path.write_bytes(original_index)
         target = self.report / "successes" / "00001" / "seen.bin"
         target.write_bytes(b"modified")
         self.assertIn("mismatch", self.invoke("verify", succeeds=False).stderr)
