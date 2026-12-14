@@ -127,6 +127,50 @@ class RunMetadataTest(unittest.TestCase):
         self.assertEqual(json.loads((report / "run.json").read_text())["exit_code"], 0)
         self.assertEqual(invoke_validator(report / "run.json").returncode, 0)
 
+    def test_git_source_and_actual_executor_digest(self):
+        # Obtain real Git state, and hash the exact module files Perl loads.
+        fixture = r'''
+use strict;
+use warnings;
+use JSON::PP;
+use Neurospaces::Tester::ResultRecorder;
+use Neurospaces::Tester::JUnit;
+my ($report, $source, $script) = @ARGV;
+my $rec = Neurospaces::Tester::ResultRecorder->new(
+    directory => $report, source_directory => $source, executor_path => $script);
+$rec->close();
+$rec->finish(status => 'Finished', exit_code => 0);
+'''
+        result = subprocess.run(
+            ["perl", f"-I{PERL_LIB}", "-e", fixture,
+             str(self.directory), str(ROOT), str(ROOT / "bin" / "vigilia")],
+            capture_output=True, text=True, cwd=ROOT, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads(self.run_json.read_text())
+        self.assertEqual(record["source"]["status"], "recorded")
+        self.assertEqual(record["source"]["revision"], subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
+        import hashlib
+        self.assertEqual(record["executor"]["status"], "recorded")
+        self.assertEqual(record["executor"]["script"]["sha256"], hashlib.sha256(
+            (ROOT / "bin" / "vigilia").read_bytes()).hexdigest())
+        self.assert_valid()
+
+    def test_unavailable_source_is_explicit(self):
+        # A standalone, non-Git installation is legitimate for development.
+        self.generate()
+        run = json.loads(self.run_json.read_text())
+        self.assertEqual(run["source"]["status"], "unavailable")
+        self.assertIn("reason", run["source"])
+        self.assert_valid()
+
+    def test_bad_executor_hash_is_rejected(self):
+        self.test_git_source_and_actual_executor_digest()
+        run = json.loads(self.run_json.read_text())
+        run["executor"]["script"]["sha256"] = "not-a-sha256"
+        self.run_json.write_text(json.dumps(run))
+        self.assert_invalid("invalid SHA-256")
+
     def test_completed_success(self):
         run = self.generate()
         self.assertEqual(run["status"], "Finished")

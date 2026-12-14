@@ -76,10 +76,21 @@ The example values below are illustrative:
   is always present; `report_yml` and `junit_xml` are recorded if generated.
   Optional success evidence is referenced by individual journal records.
 
-This first increment intentionally does **not** record Git revision, source
-working-tree state, executor hashes, container digests, requirements IDs,
-cryptographic signatures, or a chain of trust. Those are separate provenance
-and assurance milestones, not implicit claims made by `run.json` v1.
+`source` records Git repository name, HEAD revision, optional branch, and the
+working-tree dirty state (tracked and untracked changes). It never includes
+remote URLs or the names of changed files. For a non-Git workspace it records
+`status: unavailable` and an explanatory reason. The snapshot is taken when
+the test recorder starts: changes made **during** the run are not reflected.
+
+`executor` records SHA-256 digests and resolved paths for the actual `vigilia`
+script and loaded `Neurospaces::Tester::{ResultRecorder,JUnit}` modules. When
+any required file is unreadable, `status: unavailable` includes a reason.
+The hashes identify bytes, but are **not** an attestation of their provenance.
+The verifier validates hash formats but cannot independently re-hash executable
+files from an archived result without separately preserved binaries.
+
+Requirement IDs, digital signatures, and a chain of trust are separate
+assurance milestones and are not implicit claims made by `run.json` v1.
 
 ## Verification
 

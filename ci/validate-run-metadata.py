@@ -10,6 +10,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -55,6 +56,52 @@ def artifact_path(directory, value):
     return target
 
 
+
+def _provenance_status(record, label):
+    require(isinstance(record, dict), f"{label} must be an object")
+    status = record.get("status")
+    require(status in ("recorded", "unavailable"), f"invalid {label} status")
+    if status == "unavailable":
+        require(isinstance(record.get("reason"), str) and bool(record["reason"]),
+                f"unavailable {label} needs a reason")
+    return status
+
+
+def _digest_identity(value, label):
+    require(isinstance(value, dict), f"{label} must be an object")
+    require(isinstance(value.get("path"), str) and value["path"].startswith("/"),
+            f"{label} must name the resolved executable/module path")
+    digest = value.get("sha256")
+    require(isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest),
+            f"invalid SHA-256 for {label}")
+
+
+def validate_source_and_executor(metadata):
+    if "source" in metadata:
+        source = metadata["source"]
+        if _provenance_status(source, "source") == "recorded":
+            require(isinstance(source.get("repository"), str) and bool(source["repository"]),
+                    "missing source repository")
+            revision = source.get("revision")
+            require(isinstance(revision, str) and re.fullmatch(r"[a-fA-F0-9]{40,64}", revision),
+                    "invalid Git revision")
+            require(source.get("branch") is None or
+                    (isinstance(source["branch"], str) and bool(source["branch"])),
+                    "invalid Git branch")
+            for field in ("dirty", "tracked_dirty", "untracked"):
+                require(type(source.get(field)) is bool, f"invalid source {field}")
+            require(source["dirty"] == (source["tracked_dirty"] or source["untracked"]),
+                    "inconsistent Git dirty state")
+    if "executor" in metadata:
+        executor = metadata["executor"]
+        if _provenance_status(executor, "executor") == "recorded":
+            _digest_identity(executor.get("script"), "executor script")
+            modules = executor.get("modules")
+            require(isinstance(modules, dict), "missing executor module identities")
+            for name in ("result_recorder", "junit"):
+                _digest_identity(modules.get(name), f"executor module {name}")
+
+
 def validate(filename):
     metadata = read_json(filename)
     require(isinstance(metadata, dict), "run.json must contain a JSON object")
@@ -63,6 +110,7 @@ def validate(filename):
             "unsupported run.json schema_version (expected 1)")
     require(metadata.get("producer") == {"name": "vigilia"},
             "invalid run.json producer")
+    validate_source_and_executor(metadata)
     run_id = metadata.get("run_id")
     require(isinstance(run_id, str) and bool(run_id), "missing run_id")
     status = metadata.get("status")

@@ -2100,6 +2100,8 @@ sub harness_command_run_tests
         $global_result_recorder = Neurospaces::Tester::ResultRecorder->new(
             directory => $global_config->{reporting_directory},
             success_directories => $option_report_success_directories,
+            source_directory => $global_config->{core_directory} // '.',
+            executor_path => $0,
         );
         $reporter->{result_recorder} = $global_result_recorder;
     }

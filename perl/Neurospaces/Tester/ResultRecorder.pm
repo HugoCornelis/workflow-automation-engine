@@ -8,6 +8,7 @@ use Encode qw(encode);
 use File::Path qw(make_path);
 use File::Temp qw(tempfile);
 use JSON::PP ();
+use Neurospaces::Tester::Provenance ();
 use POSIX qw(strftime);
 use Scalar::Util qw(refaddr);
 use Time::HiRes qw(time);
@@ -62,6 +63,10 @@ sub new
         exit_code => undef,
         result_counts => undef,
         artifacts => { results_jsonl => 'results.jsonl' },
+        source => Neurospaces::Tester::Provenance::source(
+            $options{source_directory}),
+        executor => Neurospaces::Tester::Provenance::executor(
+            script => $options{executor_path}),
     };
     $self->_write_run_metadata();
     return $self;
