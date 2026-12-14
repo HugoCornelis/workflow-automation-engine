@@ -5,38 +5,38 @@ command_tests:
   read: |
     /home/neurospaces/new-project/abcd-commands-perl_examples:29:sub perl_examples_single_command
     /home/neurospaces/new-project/abcd-commands-perl_examples:29:sub perl_examples_single_command
-    /home/neurospaces/new-project/abcd-commands-perl_examples:62:sub perl_examples_single_command_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:62:sub perl_examples_single_command_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:62:sub perl_examples_single_command_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:75:	   "4._Look_at_the_completion_function_of_perl_examples_single_command_completor_to_understand_how_it_works" => "further_explanation",
-    /home/neurospaces/new-project/abcd-commands-perl_examples:115:sub perl_examples_single_command_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:115:sub perl_examples_single_command_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:130:sub perl_examples_array_of_commands
-    /home/neurospaces/new-project/abcd-commands-perl_examples:130:sub perl_examples_array_of_commands
-    /home/neurospaces/new-project/abcd-commands-perl_examples:146:sub perl_examples_array_of_commands_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:146:sub perl_examples_array_of_commands_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:179:sub perl_examples_array_of_commands_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:179:sub perl_examples_array_of_commands_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:194:sub perl_examples_array_of_commands_remote_execution
-    /home/neurospaces/new-project/abcd-commands-perl_examples:194:sub perl_examples_array_of_commands_remote_execution
-    /home/neurospaces/new-project/abcd-commands-perl_examples:236:sub perl_examples_array_of_commands_remote_execution_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:236:sub perl_examples_array_of_commands_remote_execution_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:269:sub perl_examples_array_of_commands_remote_execution_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:269:sub perl_examples_array_of_commands_remote_execution_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:284:sub perl_examples_sequencing_and_composition
-    /home/neurospaces/new-project/abcd-commands-perl_examples:284:sub perl_examples_sequencing_and_composition
-    /home/neurospaces/new-project/abcd-commands-perl_examples:284:sub perl_examples_sequencing_and_composition
-    /home/neurospaces/new-project/abcd-commands-perl_examples:292:	   'echo this examples composes other examples into one sequence of commands',
-    /home/neurospaces/new-project/abcd-commands-perl_examples:284:sub perl_examples_sequencing_and_composition
-    /home/neurospaces/new-project/abcd-commands-perl_examples:297:    perl_examples_single_command();
-    /home/neurospaces/new-project/abcd-commands-perl_examples:284:sub perl_examples_sequencing_and_composition
-    /home/neurospaces/new-project/abcd-commands-perl_examples:298:    perl_examples_array_of_commands();
-    /home/neurospaces/new-project/abcd-commands-perl_examples:302:sub perl_examples_sequencing_and_composition_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:302:sub perl_examples_sequencing_and_composition_completor
-    /home/neurospaces/new-project/abcd-commands-perl_examples:335:sub perl_examples_sequencing_and_composition_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:335:sub perl_examples_sequencing_and_composition_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:335:sub perl_examples_sequencing_and_composition_help
-    /home/neurospaces/new-project/abcd-commands-perl_examples:339:    return "$command: an example that composes other examples into one sequence of commands.
+    /home/neurospaces/new-project/abcd-commands-perl_examples:63:sub perl_examples_single_command_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:63:sub perl_examples_single_command_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:63:sub perl_examples_single_command_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:76:	   "4._Look_at_the_completion_function_of_perl_examples_single_command_completor_to_understand_how_it_works" => "further_explanation",
+    /home/neurospaces/new-project/abcd-commands-perl_examples:116:sub perl_examples_single_command_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:116:sub perl_examples_single_command_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:131:sub perl_examples_array_of_commands
+    /home/neurospaces/new-project/abcd-commands-perl_examples:131:sub perl_examples_array_of_commands
+    /home/neurospaces/new-project/abcd-commands-perl_examples:147:sub perl_examples_array_of_commands_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:147:sub perl_examples_array_of_commands_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:180:sub perl_examples_array_of_commands_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:180:sub perl_examples_array_of_commands_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:195:sub perl_examples_array_of_commands_remote_execution
+    /home/neurospaces/new-project/abcd-commands-perl_examples:195:sub perl_examples_array_of_commands_remote_execution
+    /home/neurospaces/new-project/abcd-commands-perl_examples:237:sub perl_examples_array_of_commands_remote_execution_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:237:sub perl_examples_array_of_commands_remote_execution_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:270:sub perl_examples_array_of_commands_remote_execution_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:270:sub perl_examples_array_of_commands_remote_execution_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:285:sub perl_examples_sequencing_and_composition
+    /home/neurospaces/new-project/abcd-commands-perl_examples:285:sub perl_examples_sequencing_and_composition
+    /home/neurospaces/new-project/abcd-commands-perl_examples:285:sub perl_examples_sequencing_and_composition
+    /home/neurospaces/new-project/abcd-commands-perl_examples:293:	   'echo this examples composes other examples into one sequence of commands',
+    /home/neurospaces/new-project/abcd-commands-perl_examples:285:sub perl_examples_sequencing_and_composition
+    /home/neurospaces/new-project/abcd-commands-perl_examples:298:    perl_examples_single_command();
+    /home/neurospaces/new-project/abcd-commands-perl_examples:285:sub perl_examples_sequencing_and_composition
+    /home/neurospaces/new-project/abcd-commands-perl_examples:299:    perl_examples_array_of_commands();
+    /home/neurospaces/new-project/abcd-commands-perl_examples:303:sub perl_examples_sequencing_and_composition_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:303:sub perl_examples_sequencing_and_composition_completor
+    /home/neurospaces/new-project/abcd-commands-perl_examples:336:sub perl_examples_sequencing_and_composition_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:336:sub perl_examples_sequencing_and_composition_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:336:sub perl_examples_sequencing_and_composition_help
+    /home/neurospaces/new-project/abcd-commands-perl_examples:340:    return "$command: an example that composes other examples into one sequence of commands.
     /home/neurospaces/new-project/abcd-commands-python_examples.py:14:def python_examples_python_command(argv):
     /home/neurospaces/new-project/abcd-commands-python_examples.py:14:def python_examples_python_command(argv):
     /home/neurospaces/new-project/abcd-commands-python_examples.py:14:def python_examples_python_command(argv):
