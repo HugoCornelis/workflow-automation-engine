@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "policy_id": "WV-ASSURANCE-LOCAL-001",
+  "execution": {
+    "require_unfiltered": true,
+    "require_successful_run": true,
+    "require_clean_source": false
+  },
+  "requirements": [
+    {"id": "WV-ASSURE-KEY-001", "mandatory": true, "min_tests": 1},
+    {"id": "WV-ASSURE-REPORT-001", "mandatory": true, "min_tests": 1},
+    {"id": "WV-ASSURE-ARCHIVE-001", "mandatory": true, "min_tests": 1},
+    {"id": "WV-TEST-EXIT-001", "mandatory": true, "min_tests": 1}
+  ]
+}

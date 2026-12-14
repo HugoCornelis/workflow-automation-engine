@@ -135,6 +135,7 @@ if (( ! focused )); then
     run_step ci-artifact-evidence-regression python3 ci/tests/test-ci-artifact-evidence.py
     run_step evidence-keys-regression python3 ci/tests/test-evidence-keys.py
     run_step requirements-trace-regression python3 ci/tests/test-requirements-trace.py
+    run_step assurance-policy-regression python3 ci/tests/test-assurance-policy.py
     run_step docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
 fi
 
@@ -178,6 +179,23 @@ if (( metadata_rc == 0 )); then
             "$VIGILIA_REPORT_DIR" --catalog ci/requirements/catalog.json || requirements_rc=$?
     fi
 fi
+# Policy evaluation is descriptive by default: a filtered smoke job is not an
+# approved assurance claim. Explicit assurance jobs may enforce completeness.
+assurance_rc=0
+if (( requirements_rc == 0 )); then
+    run_step assurance-generate python3 ci/assurance-policy.py generate \
+        "$VIGILIA_REPORT_DIR" --policy ci/requirements/assurance-policy.json \
+        --catalog ci/requirements/catalog.json || assurance_rc=$?
+    if (( assurance_rc == 0 )); then
+        assurance_args=()
+        if [[ ${VIGILIA_ASSURANCE_REQUIRE_SATISFIED:-0} == 1 ]]; then
+            assurance_args+=(--require-satisfied)
+        fi
+        run_step assurance-verify python3 ci/assurance-policy.py verify \
+            "$VIGILIA_REPORT_DIR" --policy ci/requirements/assurance-policy.json \
+            --catalog ci/requirements/catalog.json "${assurance_args[@]}" || assurance_rc=$?
+    fi
+fi
 evidence_rc=0
 run_step evidence-seal python3 ci/evidence.py seal "$VIGILIA_REPORT_DIR" || evidence_rc=$?
 if (( evidence_rc == 0 )); then
@@ -199,5 +217,8 @@ if (( metadata_rc != 0 )); then
 fi
 if (( requirements_rc != 0 )); then
     exit "$requirements_rc"
+fi
+if (( assurance_rc != 0 )); then
+    exit "$assurance_rc"
 fi
 exit "$evidence_rc"
