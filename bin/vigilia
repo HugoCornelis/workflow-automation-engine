@@ -2154,6 +2154,18 @@ sub harness_command_run_tests
 	$global_test_report->{random_seed} = 'not randomized';
     }
 
+    # Record the actual selection scope independently of the assertion
+    # journal. Strict coverage claims are forbidden for filtered runs.
+    if ($global_result_recorder) {
+        my @filters;
+        push @filters, 'module' if @$option_module_paths;
+        push @filters, 'regex_selector' if $option_regex_selector ne '.*';
+        push @filters, 'tags' if @$option_tags;
+        push @filters, 'tag_query' if defined $option_tag_query;
+        push @filters, 'context_path' if $option_select_context_path ne '.*';
+        $global_result_recorder->set_selection_scope(\@filters);
+    }
+
     # Register identities from definition order before any selection or
     # execution.  The identity must not depend on execution counters.
     $global_result_recorder->register_definitions($module_definitions)

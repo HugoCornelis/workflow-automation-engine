@@ -137,6 +137,7 @@ class JUnitReportTest(unittest.TestCase):
         })
         self.assertEqual(run["artifacts"], {
             "results_jsonl": "results.jsonl", "junit_xml": "junit.xml",
+            "requirements_index": "requirements-index.json",
         })
 
     def test_success_directories_contain_hashed_evidence(self):

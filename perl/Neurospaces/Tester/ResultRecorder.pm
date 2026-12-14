@@ -63,6 +63,7 @@ sub new
         exit_code => undef,
         result_counts => undef,
         artifacts => { results_jsonl => 'results.jsonl' },
+        selection => { mode => 'unknown', filters => [] },
         source => Neurospaces::Tester::Provenance::source(
             $options{source_directory}),
         executor => Neurospaces::Tester::Provenance::executor(
@@ -158,6 +159,28 @@ sub record_docker_resource
     $self->_write_run_metadata();
 }
 
+# Coverage policy must never silently assume a filtered run loaded the
+# complete test library. This field is set by the vigilia command dispatcher.
+sub set_selection_scope
+{
+    my ($self, $filters) = @_;
+    die "selection filters must be an array\n"
+        unless ref($filters) eq 'ARRAY';
+    die "cannot modify selection of a finalized run\n"
+        unless $self->{run_metadata}->{status} eq 'Running';
+    die "selection scope already set\n"
+        unless $self->{run_metadata}->{selection}->{mode} eq 'unknown';
+    for my $filter (@$filters) {
+        die "invalid selection filter\n" unless defined($filter) &&
+            !ref($filter) && $filter =~ /\A[a-z_]+\z/;
+    }
+    $self->{run_metadata}->{selection} = {
+        mode => @$filters ? 'filtered' : 'unfiltered',
+        filters => [@$filters],
+    };
+    $self->_write_run_metadata();
+}
+
 sub filename { return $_[0]->{filename}; }
 sub run_id { return $_[0]->{run_id}; }
 
@@ -168,6 +191,8 @@ sub register_definitions
 {
     my ($self, $modules) = @_;
 
+    my @requirement_links;
+    my %registered_ids;
     for my $module (@$modules)
     {
         my $module_name = $module->{name} // '<unnamed module>';
@@ -185,6 +210,26 @@ sub register_definitions
                 my $test = $tests->[$test_index];
                 my $identity = join('::', $module_name, $command_path,
                                     sprintf('test-%04d', $test_index + 1));
+                # Requirements are explicit test assertions, never inferred
+                # from module/command ancestry or from a passing setup step.
+                die "duplicate test identifier '$identity' in definitions\n"
+                    if $registered_ids{$identity}++;
+                my $requirements = $test->{requirements} // [];
+                die "requirements must be an array for $identity\n"
+                    unless ref($requirements) eq 'ARRAY';
+                my %seen;
+                for my $requirement (@$requirements)
+                {
+                    die "invalid requirement ID in $identity\n"
+                        unless defined $requirement && !ref($requirement)
+                            && $requirement =~ /\A[A-Z][A-Z0-9]*(?:[-._][A-Z0-9]+)+\z/;
+                    die "duplicate requirement '$requirement' in $identity\n"
+                        if $seen{$requirement}++;
+                }
+                push @requirement_links, {
+                    id => $identity,
+                    requirements => [@$requirements],
+                } if @$requirements;
                 $self->{identities}->{refaddr($test)} = {
                     id => $identity,
                     module => $module_name,
@@ -192,11 +237,41 @@ sub register_definitions
                     command_index => $command_index + 1,
                     test_index => $test_index + 1,
                     classname => $module_name,
+                    (@$requirements ? (requirements => [@$requirements]) : ()),
                     name => $command_path . '::test-' . sprintf('%04d', $test_index + 1),
                 };
             }
         }
     }
+
+    # This is the complete mapping of requirements to all LOADED test
+    # definitions, including assertions excluded by --tags or --tag-query.
+    # The journal alone cannot distinguish an unmapped requirement from a
+    # mapped test that was not executed in this selected run.
+    my $index_path = "$self->{directory}/requirements-index.json";
+    my ($output, $temporary) = tempfile('.requirements-index.XXXXXXXX',
+        DIR => $self->{directory}, UNLINK => 0);
+    binmode $output, ':raw';
+    my $ok = eval {
+        print {$output} $self->{json}->encode({
+            schema_version => 1,
+            run_id => $self->{run_id},
+            tests => \@requirement_links,
+        }), "\n" or die "cannot write $temporary: $!\n";
+        close $output or die "cannot close $temporary: $!\n";
+        rename($temporary, $index_path)
+            or die "cannot rename $temporary to $index_path: $!\n";
+        1;
+    };
+    if (!$ok) {
+        my $error = $@ || "unknown requirements index write error\n";
+        close $output;
+        unlink $temporary;
+        die $error;
+    }
+    $self->{run_metadata}->{artifacts}->{requirements_index}
+        = 'requirements-index.json';
+    $self->_write_run_metadata();
 }
 
 sub identity_for
@@ -234,6 +309,13 @@ sub record_test
         %$identity,
         %$properties,
     };
+    # Metadata from the execution caller must not override specification
+    # claims; the index is authoritative for the requirement associations.
+    if (exists $identity->{requirements}) {
+        $record->{requirements} = [@{$identity->{requirements}}];
+    } else {
+        delete $record->{requirements};
+    }
 
     # Detailed output from successful tests is optional because it can be
     # large or sensitive; failed output is retained in the legacy error

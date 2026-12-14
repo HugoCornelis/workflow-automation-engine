@@ -174,6 +174,20 @@ def validate(filename, require_docker=False, require_source_executor=False):
             require(isinstance(metadata.get(name), dict) and
                     metadata[name].get("status") == "recorded",
                     f"{name} provenance is unavailable")
+    if "selection" in metadata:
+        selection = metadata["selection"]
+        require(isinstance(selection, dict) and set(selection) == {"mode", "filters"},
+                "invalid selection scope")
+        require(selection.get("mode") in ("unknown", "filtered", "unfiltered"),
+                "invalid selection mode")
+        filters = selection.get("filters")
+        require(isinstance(filters, list) and all(isinstance(item, str)
+                and re.fullmatch(r"[a-z_]+", item) for item in filters),
+                "invalid selection filters")
+        require(selection["mode"] != "unfiltered" or not filters,
+                "unfiltered selection has active filters")
+        require(selection["mode"] != "filtered" or bool(filters),
+                "filtered selection has no filters")
     run_id = metadata.get("run_id")
     require(isinstance(run_id, str) and bool(run_id), "missing run_id")
     status = metadata.get("status")
@@ -193,7 +207,7 @@ def validate(filename, require_docker=False, require_source_executor=False):
     require(artifacts.get("results_jsonl") == "results.jsonl",
             "unexpected journal artifact path")
     directory = filename.parent
-    for name in ("results_jsonl", "report_yml", "junit_xml"):
+    for name in ("results_jsonl", "report_yml", "junit_xml", "requirements_index"):
         if name in artifacts:
             artifact_path(directory, artifacts[name])
     journal = artifact_path(directory, artifacts["results_jsonl"])
