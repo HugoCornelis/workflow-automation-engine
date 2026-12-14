@@ -24,6 +24,7 @@ my $test
 									 allow_fail_silent => "allow execution of this command to fail but remain silent about it.",
 									 dry_run => 'do not execute this command.',
 									 role => 'a role that is defined in units-configuration.',
+									 propagate_exit_code => 'preserve the failure status of a child process without throwing a Perl stack trace.',
 									 quiet => 'do not provide feedback to the terminal about this command.',
 									 sudo => 'invoke the command prefixed with sudo.',
 									 timeout => 'this command will fail after the given timeout.',

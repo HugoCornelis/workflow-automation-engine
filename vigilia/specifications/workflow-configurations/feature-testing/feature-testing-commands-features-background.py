@@ -17,6 +17,7 @@ def features_background_testing(argv):
     #   background: run the command in the background with 'setsid  >/dev/null 2>&1 ... &'
     #   dry_run: do not execute this command.
     #   role: a role that is defined in feature-testing-configuration.
+    #   propagate_exit_code: preserve the failure status of a child process without throwing a Perl stack trace.
     #   quiet: do not provide feedback to the terminal about this command.
     #   sudo: invoke the command prefixed with sudo.
     #   timeout: this command will fail after the given timeout.
