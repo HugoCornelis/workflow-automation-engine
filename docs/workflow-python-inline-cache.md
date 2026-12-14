@@ -45,7 +45,10 @@ The offline cases validate the *production* Perl fingerprint helper and the
 Python loader's verification. Where application Perl dependencies are
 installed, an integration case constructs a disposable workflow project, first
 loads one operation, then replaces it with another, and verifies the new binding
-and dispatch **without deleting the existing `_Inline` cache**.
+and dispatch **without deleting the existing `_Inline` cache**. The fixture
+uses `print_to_stdout()` for its observable output: this is the workflow
+engine's Python-to-Perl stdout API, whereas Python's built-in `print()` in an
+embedded Inline interpreter need not appear on the workflow process's stdout.
 
 The shared CI runner includes this as `workflow-python-cache-regression`.
 
