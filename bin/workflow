@@ -14436,6 +14436,27 @@ sub _python_global_execution_context_is_mapping
 
 package FieldProject;
 
+# Embed a digest of the *source file*, not just its pathname, in the
+# Inline::Python block.  Inline keys its persistent cache on its own Python
+# source text.  Since _workflow_load_plugin() reads a separate file at runtime,
+# a path-only call otherwise leaves Inline's MD5 fingerprint unchanged when
+# a plugin gains, loses or renames functions.  Stale Perl bindings then survive.
+sub _python_plugin_loader_call
+{
+    my $input_pathname = shift;
+
+    use Cwd qw(abs_path);
+
+    my $python_plugin_absolute_path = abs_path($input_pathname) || $input_pathname;
+    $python_plugin_absolute_path =~ s(\\)(\\\\)g;
+    $python_plugin_absolute_path =~ s(')(\\')g;
+
+    my $python_plugin_sha256 = Utilities::file_sha256sum($input_pathname);
+
+    return "_workflow_load_plugin('$python_plugin_absolute_path', '$python_plugin_sha256')\n";
+}
+
+
 sub _init_do_eval_python_file
 {
     my $input_pathname = shift;
@@ -14603,6 +14624,7 @@ def assign_api_functions(exe_command, exe_command_array, exe_command_schedule, e
 
 	$api_bind_code .= <<'PYTHON_WORKFLOW_PLUGIN_LOADER';
 
+import hashlib as _workflow_hashlib
 import sys as _workflow_sys
 import traceback as _workflow_traceback
 
@@ -14620,16 +14642,21 @@ def _workflow_report_plugin_error(path):
     _workflow_sys.stderr.write(''.join(_workflow_traceback.format_exception_only(exc_type, exc_value)))
 
 
-def _workflow_load_plugin(path):
-    # Load a workflow plugin by its real path, compiling it with that path so
-    # syntax and run-time errors report the correct file and line instead of
-    # the '<string>' location of the embedded Inline::Python block.  The plugin
-    # runs in the shared module namespace (so it sees
-    # global_technical_project_configuration and the bound API functions) and
-    # its functions are discovered and bound by Inline::Python as before.
+def _workflow_load_plugin(path, expected_sha256):
+    # The SHA-256 argument is part of the Inline::Python source fingerprint.
+    # A plugin edit must change Inline's cache identity, even though its Python
+    # body is loaded from disk to retain real file/line traceback locations.
+    # Check the bytes actually executed as well, to detect edits between
+    # fingerprint computation and plugin evaluation.
     try:
-        with open(path, 'r', encoding='utf-8') as plugin_file:
-            source = plugin_file.read()
+        with open(path, 'rb') as plugin_file:
+            source_bytes = plugin_file.read()
+        actual_sha256 = _workflow_hashlib.sha256(source_bytes).hexdigest()
+        if actual_sha256 != expected_sha256:
+            raise RuntimeError('Python workflow plugin changed while loading: %s '
+                               '(expected SHA-256 %s; got %s)' %
+                               (path, expected_sha256, actual_sha256))
+        source = source_bytes.decode('utf-8')
         exec(compile(source, path, 'exec'), globals())
     except BaseException:
         _workflow_report_plugin_error(path)
@@ -14703,17 +14730,9 @@ ___API_BIND_CALL_CODE___
 	    $commands_template_code =~ s(___API_BIND_CALL_CODE___)();
 	}
 
-	# Embed a call to the shared loader instead of the plugin source itself, so
-	# errors report the plugin's real path and line rather than a '<string>'
-	# location with a line number shifted by the api-bind preamble.  Use the
-	# absolute path because the Inline build runs with the cache directory as cwd.
-	use Cwd qw(abs_path);
-
-	my $python_plugin_absolute_path = abs_path($input_pathname) || $input_pathname;
-	$python_plugin_absolute_path =~ s(\\)(\\\\)g;
-	$python_plugin_absolute_path =~ s(')(\\')g;
-
-	my $python_loader_call = "_workflow_load_plugin('$python_plugin_absolute_path')\n";
+	# Keep traceback locations in the original Python file while changing
+	# Inline's cache fingerprint whenever that file's contents change.
+	my $python_loader_call = _python_plugin_loader_call($input_pathname);
 
 	$commands_template_code =~ s(___YOUR_PYTHON_CODE_HERE___)($python_loader_call);
 

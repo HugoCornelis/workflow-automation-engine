@@ -125,6 +125,7 @@ if (( ! focused )); then
     run_step cpan-regression bash ci/tests/test-cpan-install-strict.sh
     run_step artifact-regression python3 ci/tests/test-download-artifacts.py
     run_step artifact-workflow python3 ci/tests/test-workflow-artifacts.py
+    run_step workflow-python-cache-regression python3 ci/tests/test-workflow-python-cache.py
     run_step docker-network-regression python3 ci/tests/test-docker-network.py
     run_step docker-suite-regression python3 ci/tests/test-docker-suite.py
     run_step report-analysis-regression python3 ci/tests/test-report-analysis.py
