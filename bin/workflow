@@ -78,6 +78,7 @@ our $global_execution_context
        options
            => {
                option_bash_completion => undef,
+               option_colour => 'auto',
                option_details => undef,
                option_dry_run => '',
                option_dump_all_selected_operations => undef,
@@ -125,6 +126,8 @@ our $global_execution_context
 
 our $global_options
     = {
+       "color=s" => \$global_execution_context->{options}->{option_colour},
+       "no-color" => sub { $global_execution_context->{options}->{option_colour} = 'never' },
        "bash-completion=s" => \$global_execution_context->{options}->{option_bash_completion},
        "dry-run!" => \$global_execution_context->{options}->{option_dry_run},
        "dump-all-selected-operations!" => \$global_execution_context->{options}->{option_dump_all_selected_operations},
@@ -446,6 +449,37 @@ sub configuration_filename
     my $name = $field->{field_project_name};
     return undef unless defined $name && length $name && $name !~ m{[/\x00]};
     return "$field->{sources_configuration_directory}/conf.$name-$kind";
+}
+
+sub enabled
+{
+    my ($mode, $handle) = @_;
+    return 0 if $mode eq 'never';
+    return 1 if $mode eq 'always';
+    return 0 if grep { defined $ENV{$_} && length $ENV{$_} } qw(WORKFLOW_NO_COLOR NO_COLOR);
+    return 0 if ($ENV{TERM} // '') eq 'dumb';
+    return -t $handle ? 1 : 0;
+}
+
+# Only initialized after real CLI parsing. Internal schedule probes use a
+# localized execution context and therefore cannot inherit the renderer.
+sub initialize_presentation
+{
+    my ($context, $field) = @_;
+    my $options = $context->{options};
+    my $mode = $options->{option_colour} // 'auto';
+    die "Invalid --color value '$mode' (expected auto, always or never)\n"
+        unless $mode =~ /\A(?:auto|always|never)\z/;
+    return if grep { $options->{$_} } qw(option_bash_completion
+        option_dump_all_selected_operations option_dump_interaction_roles
+        option_dump_module_interaction_roles option_dump_operation_selector_type
+        option_dump_schedule option_help_options);
+    return if defined $options->{option_export_sh};
+    return unless enabled($mode, \*STDOUT) || enabled($mode, \*STDERR);
+    my $filename = configuration_filename($field, 'workflow');
+    my $configuration = configuration_load($filename);
+    warn "$_\n" for @{$configuration->{errors}};
+    $context->{colour_presentation} = $configuration if @{$configuration->{rules}};
 }
 
 # END NATIVE COLOUR PACKAGE
@@ -16407,6 +16441,8 @@ sub bash_completion_generate_options
     my $result = [
 		  qw(
 			--bash-completion
+			--color
+			--no-color
 			--details
 			--dry-run
 			--dump-all-selected-operations
@@ -16910,6 +16946,7 @@ sub _global_execution_context_for_interactions_generate
     return
 	{
 	 %$global_execution_context,
+         colour_presentation => undef,
 	 options => $options,
 	 variables
 	     => {
@@ -17227,6 +17264,8 @@ sub parse_command_line
         die "$global_program_name: *** error in option processing, try --help";
     }
 
+    Engine::Colour::initialize_presentation($global_execution_context, $global_field_project_configuration);
+
     # try to make sure there is a target and command early on
 
     $global_target = shift @ARGV;
@@ -17256,6 +17295,8 @@ options:
 
     --bash-completion               compute bash completion for the given command line.
                                     hint: the bash completion script implements completion for options, targets and operations.
+    --color=auto|always|never        control native console highlighting (default: auto).
+    --no-color                      disable native console highlighting.
     --details                       add more detailed output to --dry-run and --interactions* options (use this multiple times to increase the level of detail).
     --dry-run                       if set, do not execute system commands but print them to STDOUT if possible.
     --dump-all-selected-operations  dump all the operations that are selected for expansion.
