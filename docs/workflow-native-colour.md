@@ -7,7 +7,7 @@ project discovery is authoritative. Missing files are normal; invalid rules
 are diagnosed and skipped. A validation operation reports configuration errors.
 
 The supported presentation-only grammar is `regexp`, `colours` and `count`
-(`once` or `more`), with ordered rules, capture groups, overlapping matches,
+(`once` or `more`, default `more` as in grcat), with ordered rules, capture groups, overlapping matches,
 comments and separators. Arbitrary code, output modification and shell
 execution directives are not supported. Use native Perl regexes, with executable
 regex constructs forbidden. Compile once per invocation.

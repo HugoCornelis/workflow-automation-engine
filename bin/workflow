@@ -215,6 +215,7 @@ our $docker_build_container = `cat /home/$USER_NAME/.inside-docker* 2>/dev/null`
 my $global_builtin_operations
     = {
        ai_query => 1,
+       colour_configuration_validate => 1,
        configuration_archive => 1,
        configuration_directory_print => 1,
        configuration_fetch => 1,
@@ -293,7 +294,7 @@ use strict;
 use warnings;
 
 my %attributes = (
-    reset => 0, default => 39, normal => 0, bold => 1, dark => 2,
+    reset => 0, default => 0, normal => 0, bold => 1, dark => 2,
     underline => 4, blink => 5, reverse => 7, concealed => 8,
     map { (($_->[0] => $_->[1]), ('on_' . $_->[0] => $_->[1] + 10)) }
         [black => 30], [red => 31], [green => 32], [yellow => 33],
@@ -305,7 +306,7 @@ sub configuration_load
     my ($filename) = @_;
     my $result = { filename => $filename, rules => [], errors => [] };
     return $result unless defined $filename && (-e $filename || -l $filename);
-    if (!-f $filename || !open(my $unused, '<', $filename))
+    if (!-f $filename)
     {
         push @{$result->{errors}}, "$filename: cannot read colour configuration";
         return $result;
@@ -326,7 +327,7 @@ sub configuration_load
         {
             $error->($first, 'rule requires regexp and colours');
         }
-        my $count = $rule{count} // 'once';
+        my $count = $rule{count} // 'more';
         $error->($first, 'count must be once or more') unless $count =~ /\A(?:once|more)\z/;
         my @styles;
         for my $style (split /,/, ($rule{colours} // ''), -1)
@@ -384,6 +385,14 @@ sub colourise_line
     return $line unless $configuration && @{$configuration->{rules}} && length $line;
     # Do not interpret existing ANSI/control sequences or binary data.
     return $line if $line =~ /[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f]/;
+    my $original = $line;
+    my $encode_back = !utf8::is_utf8($line) && $line =~ /[^\x00-\x7f]/;
+    if ($encode_back)
+    {
+        require Encode;
+        $line = eval { Encode::decode('UTF-8', $line, Encode::FB_CROAK() | Encode::LEAVE_SRC()) };
+        return $original if $@;
+    }
     my $ending = $line =~ s/(\n)\z// ? $1 : '';
     my @styles;
     for my $rule (@{$configuration->{rules}})
@@ -396,9 +405,9 @@ sub colourise_line
             my @end = @+;
             # Index 0 is the entire match; subsequent entries are captures.
             # Later rules (and later captures) override earlier styles.
-            for my $group (0 .. $#{$rule->{styles}})
+            for my $group (0 .. $#end)
             {
-                my $style = $rule->{styles}[$group];
+                my $style = $rule->{styles}[$group < @{$rule->{styles}} ? $group : 0];
                 next unless defined $style && defined $start[$group] && defined $end[$group]
                     && $start[$group] >= 0 && $end[$group] > $start[$group];
                 @styles[$start[$group] .. $end[$group]-1] = ($style) x ($end[$group]-$start[$group]);
@@ -406,7 +415,7 @@ sub colourise_line
             last if $rule->{count} eq 'once';
         }
     }
-    return $line . $ending unless @styles;
+    return $original unless @styles;
     my ($output, $active) = ('', '');
     for my $i (0 .. length($line)-1)
     {
@@ -420,7 +429,7 @@ sub colourise_line
         $output .= substr($line, $i, 1);
     }
     $output .= "\e[0m" if length $active;
-    return $output . $ending;
+    return $encode_back ? Encode::encode_utf8($output . $ending) : $output . $ending;
 }
 
 sub colourise_text
@@ -428,6 +437,15 @@ sub colourise_text
     my ($configuration, $text) = @_;
     return $text unless $configuration && @{$configuration->{rules}};
     return join '', map { colourise_line($configuration, $_) } split /(?<=\n)/, $text;
+}
+
+sub configuration_filename
+{
+    my ($field, $kind) = @_;
+    return undef unless $field && defined $field->{sources_configuration_directory};
+    my $name = $field->{field_project_name};
+    return undef unless defined $name && length $name && $name !~ m{[/\x00]};
+    return "$field->{sources_configuration_directory}/conf.$name-$kind";
 }
 
 # END NATIVE COLOUR PACKAGE
@@ -5858,6 +5876,28 @@ arguments:
 ";
 }
 
+
+sub builtin_colour_configuration_validate
+{
+    my $arguments = shift || [];
+    return unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    die "usage: colour_configuration_validate [workflow|configuration]\n"
+        if @$arguments > 1 || (@$arguments && $arguments->[0] !~ /\A(?:workflow|configuration)\z/);
+    my $kind = $arguments->[0] // 'workflow';
+    my $filename = Engine::Colour::configuration_filename($global_field_project_configuration, $kind);
+    my $configuration = Engine::Colour::configuration_load($filename);
+    print 'Colour configuration: ', ($filename // '(no project)'), "\n";
+    print scalar(@{$configuration->{rules}}), " valid rules\n";
+    warn "$_\n" for @{$configuration->{errors}};
+    die "Invalid colour configuration\n" if @{$configuration->{errors}};
+    return '';
+}
+
+sub builtin_colour_configuration_validate_help
+{
+    my $command = shift;
+    return "$command: validate the project-local colour rules (optional argument: workflow or configuration).\n";
+}
 
 sub builtin_configuration_directory_print
 {
