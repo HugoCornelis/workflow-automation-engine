@@ -56,6 +56,8 @@ EXTRA_DIST = \
 	cpu_trace_2_timeline.md \
 	docs/vigilia-junit.md \
 	docs/vigilia-docker-preparation.md
+	docs/workflow-native-colour.md \
+	ci/tests/test-workflow-native-colour.py
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 

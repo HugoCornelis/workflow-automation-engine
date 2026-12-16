@@ -18,7 +18,9 @@ command_tests:
     - feature-testing-workflow builtin ai_document_query
     - feature-testing-workflow builtin ai_query
     - feature-testing-workflow builtin ai_set_api_token
+    - feature-testing-workflow builtin colour_configuration_validate
     - feature-testing-workflow builtin configuration_archive
+    - feature-testing-workflow builtin configuration_browse
     - feature-testing-workflow builtin configuration_directory_print
     - feature-testing-workflow builtin configuration_fetch
     - feature-testing-workflow builtin configuration_install

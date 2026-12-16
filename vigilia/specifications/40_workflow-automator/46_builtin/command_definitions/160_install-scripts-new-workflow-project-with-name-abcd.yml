@@ -13,29 +13,8 @@ command_tests:
       #
       # ln -sf /home/neurospaces/new-project/abcd-commands-python_examples.py /home/neurospaces/bin/abcd-commands-python_examples.py
       #
-      # bash -c "echo '# abcd-workflow
-      
-      alias abcd-workflow=\"grc abcd-workflow\"
-      alias abcd-configuration=\"grc abcd-configuration\"
-      ' | cat >>/home/neurospaces/.bashrc"
-      #
       # bash -c "echo '. /home/neurospaces/new-project/abcd-bash-completion.sh
       ' | cat >>/home/neurospaces/.bashrc"
-      #
-      # sudo     bash -c "echo '
-      # abcd-workflow
-      (^|[/\w\.]+/)abcd-workflow\s?
-      conf.abcd-workflow
-      
-      # abcd-configuration
-      (^|[/\w\.]+/)abcd-configuration\s?
-      conf.abcd-configuration
-      
-      ' | cat >>/etc/grc.conf"
-      #
-      # sudo     ln -sf /home/neurospaces/new-project/conf.abcd-configuration /usr/share/grc/conf.abcd-configuration
-      #
-      # sudo     ln -sf /home/neurospaces/new-project/conf.abcd-workflow /usr/share/grc/conf.abcd-workflow
       #
       
       Bash completion can be enabled using:

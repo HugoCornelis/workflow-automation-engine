@@ -347,6 +347,7 @@ sub configuration_load
             }
             push @styles, join(';', map { $attributes{$_} } @names);
         }
+        $error->($first, 'empty colour specification') unless @styles || $bad;
         my $regex;
         if (!$bad)
         {
@@ -359,7 +360,15 @@ sub configuration_load
             else
             {
                 my $pattern = $rule{regexp};
-                $regex = eval { no re 'eval'; qr/$pattern/ };
+                $regex = eval {
+                    no re 'eval';
+                    if ($pattern =~ /[^\x00-\x7f]/)
+                    {
+                        require Encode;
+                        $pattern = Encode::decode('UTF-8', $pattern, Encode::FB_CROAK() | Encode::LEAVE_SRC());
+                    }
+                    qr/$pattern/;
+                };
                 if ($@) { my $message = $@; $message =~ s/\s+\z//; $error->($first, "invalid regexp: $message"); }
             }
         }
@@ -583,6 +592,7 @@ sub run_streams
     require POSIX;
     require Errno;
     require Fcntl;
+    require Time::HiRes;
     STDOUT->flush;
     STDERR->flush;
     pipe(my $exec_read, my $exec_write) or die "Cannot create exec status pipe: $!\n";
@@ -622,15 +632,11 @@ sub run_streams
         $streams{fileno($channel->{read})} = stream_new($context, $channel->{handle});
     }
     my $error;
+    local $SIG{PIPE} = 'IGNORE';
     eval {
         while ($select->count)
         {
             my @ready = $select->can_read(0.15);
-            if (!@ready)
-            {
-                stream_partial_flush($_) for values %streams;
-                next;
-            }
             for my $read (@ready)
             {
                 my $fd = fileno($read);
@@ -647,7 +653,17 @@ sub run_streams
                     $select->remove($read);
                     close $read;
                 }
-                else { stream_feed($streams{$fd}, $chunk); }
+                else
+                {
+                    stream_feed($streams{$fd}, $chunk);
+                    $streams{$fd}->{last_input} = Time::HiRes::time();
+                }
+            }
+            my $now = Time::HiRes::time();
+            for my $stream (values %streams)
+            {
+                stream_partial_flush($stream)
+                    if defined($stream->{last_input}) && $now - $stream->{last_input} >= 0.15;
             }
         }
         1;
@@ -13273,18 +13289,28 @@ sub execute_interactively_ipc_open3
     my $pid = open3(undef, my $out, $stderr, $shell_command);
 
     my $console_output = '';
+    my $out_colour = Engine::Colour::presentation_enabled($global_execution_context, \*STDOUT)
+        ? Engine::Colour::stream_new($global_execution_context, \*STDOUT) : undef;
+    my $err_colour = Engine::Colour::presentation_enabled($global_execution_context, \*STDERR)
+        ? Engine::Colour::stream_new($global_execution_context, \*STDERR) : undef;
 
     while (my $line = <$out>)
     {
-	Engine::Colour::display($global_execution_context, \*STDOUT, $line); # interactive output
+	if ($out_colour) { Engine::Colour::stream_feed($out_colour, $line); }
+        else { print $line; }
 	$console_output .= $line; # capture
     }
 
+    Engine::Colour::stream_finish($out_colour) if $out_colour;
+
     while (my $line = <$stderr>)
     {
-	Engine::Colour::display($global_execution_context, \*STDERR, $line);
+	if ($err_colour) { Engine::Colour::stream_feed($err_colour, $line); }
+        else { print STDERR $line; }
 	$console_output .= $line;
     }
+
+    Engine::Colour::stream_finish($err_colour) if $err_colour;
 
     waitpid($pid, 0);
 
@@ -13303,6 +13329,10 @@ sub execute_interactively_ipc_run
     require IPC::Run;
 
     my $console_output = '';
+    my $out_colour = Engine::Colour::presentation_enabled($global_execution_context, \*STDOUT)
+        ? Engine::Colour::stream_new($global_execution_context, \*STDOUT) : undef;
+    my $err_colour = Engine::Colour::presentation_enabled($global_execution_context, \*STDERR)
+        ? Engine::Colour::stream_new($global_execution_context, \*STDERR) : undef;
 
     IPC::Run::run(
 		  # ['stdbuf', '-oL', '-eL', $shell_command],
@@ -13310,12 +13340,14 @@ sub execute_interactively_ipc_run
 		  ['stdbuf', '-oL', '-eL', 'sh', '-c', $shell_command],
 		  '>', sub
 		       {
-			   Engine::Colour::display($global_execution_context, \*STDOUT, join('', @_));
+			   if ($out_colour) { Engine::Colour::stream_feed($out_colour, join('', @_)); Engine::Colour::stream_partial_flush($out_colour); }
+                           else { print @_; }
 			   $console_output .= $_ for @_;
 		       },
 		  '2>', sub
 		        {
-			    Engine::Colour::display($global_execution_context, \*STDERR, join('', @_));
+			    if ($err_colour) { Engine::Colour::stream_feed($err_colour, join('', @_)); Engine::Colour::stream_partial_flush($err_colour); }
+                            else { print STDERR @_; }
 			    $console_output .= $_ for @_;
 			},
 		 );
@@ -16538,7 +16570,6 @@ sub bash_completion_generate_options
 			--bash-completion
 			--color
 			--color-subprocess
-			--no-color
 			--details
 			--dry-run
 			--dump-all-selected-operations
@@ -16566,6 +16597,7 @@ sub bash_completion_generate_options
 			--interactions-all
 			--interactions-target
 			--interactions-target-all-roles
+			--no-color
 			--verbose
 		   )
 		 ];
