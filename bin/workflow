@@ -4361,40 +4361,28 @@ sub _init_filenames_2_symlink_commands
 }
 
 
-sub _install_script_bashrc_aliasses
+# Detect only the legacy aliases generated for this project. Do not edit
+# user startup files or system-wide grc configuration automatically.
+sub _warn_legacy_colour_aliases
 {
     my $project_name = shift;
-
-    # 3. Install to .bashrc: text addition for aliases (add to ~/.bash_aliases?) and for bash completion
-
-    my $alias_marker = "alias $project_name-workflow=\"grc $project_name-workflow\"";
-
-    my $alias_additions
-	= "# $project_name-workflow
-
-alias $project_name-workflow=\"grc $project_name-workflow\"
-alias $project_name-configuration=\"grc $project_name-configuration\"
-";
-
-    my $bashrc_matches = _file_contains_regex("$ENV{HOME}/.bashrc", $alias_marker);
-
-    if ($global_execution_context->{options}->{option_verbose})
+    return unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    return unless defined $ENV{HOME};
+    for my $filename ("$ENV{HOME}/.bashrc", "$ENV{HOME}/.bash_aliases")
     {
-	if (not $bashrc_matches)
-	{
-	    print "$global_program_name: all_scripts_install: .bashrc has the correct alias definitions\n";
-	}
-	else
-	{
-	    print "$global_program_name: all_scripts_install: .bashrc does not have the correct alias definitions, installing them\n";
-	}
-    }
-
-    if (not $bashrc_matches)
-    {
-	{
-	    _file_append_string("$ENV{HOME}/.bashrc", $alias_additions);
-	}
+        next unless open(my $input, '<', $filename);
+        while (my $line = <$input>)
+        {
+            for my $kind (qw(workflow configuration))
+            {
+                my $name = "$project_name-$kind";
+                if ($line =~ /^\s*alias\s+\Q$name\E\s*=\s*(["'])grc\s+\Q$name\E\1\s*(?:#.*)?$/)
+                {
+                    warn "$filename: obsolete colour alias for $name; remove it and run 'unalias $name' in existing shells\n";
+                }
+            }
+        }
+        close $input;
     }
 }
 
@@ -4464,149 +4452,6 @@ sub _install_script_git_repository
 	      ];
 
 	execute_shell_command_array($commands_commit, { allow_fail => "this command can fail if git was not properly configured yet." } );
-    }
-}
-
-
-#
-# Add configuration to /etc/grc.conf
-#
-
-sub _install_script_grc_conf_additions
-{
-    my $project_name = shift;
-
-    # 4. Install to /etc/grc.conf: text addition
-
-    my $etc_grc_conf_filename = "/etc/grc.conf";
-
-    my $etc_grc_conf_marker = "$project_name-workflow";
-
-    my $grc_conf_matches = _file_contains_regex($etc_grc_conf_filename, $etc_grc_conf_marker);
-
-    if ($global_execution_context->{options}->{option_verbose})
-    {
-	if (not $grc_conf_matches)
-	{
-	    print "$global_program_name: all_scripts_install: grc_conf does not match\n";
-	}
-	else
-	{
-	    print "$global_program_name: all_scripts_install: grc_conf matches\n";
-	}
-    }
-
-    if (not $grc_conf_matches)
-    {
-	my $etc_grc_conf_additions
-	    = "
-# $project_name-workflow
-(^|[/\\w\\.]+/)$project_name-workflow\\s?
-conf.$project_name-workflow
-
-# $project_name-configuration
-(^|[/\\w\\.]+/)$project_name-configuration\\s?
-conf.$project_name-configuration
-
-";
-
-	_file_append_string($etc_grc_conf_filename, $etc_grc_conf_additions, { sudo => 1, }, );
-    }
-
-}
-
-
-sub _install_script_grc_symbolic_links
-{
-    my $project_name = shift;
-
-    my $field_configuration = shift;
-
-    # 5. Install to /usr/share/grc/: symbolic links
-
-    {
-	my $grc_configuration = "conf.$project_name-configuration";
-
-	my $grc_workflow = "conf.$project_name-workflow";
-
-	my $source_directory = $field_configuration->{sources_configuration_directory};
-
-	use Cwd;
-
-	my $abs_source_directory = Cwd::abs_path($source_directory);
-
-	my $target_directory = "/usr/share/grc";
-
-	my $source_file_configuration = "$abs_source_directory/$grc_configuration";
-
-	my $target_file_configuration = "$target_directory/$grc_configuration";
-
-	if (not -e $target_directory)
-	{
-		my $command = "mkdir -p $target_directory";
-
-		execute_shell_command($command, { sudo => 1, }, );
-	}
-
-	if ($global_execution_context->{options}->{option_verbose})
-	{
-	    use Data::Dumper;
-
-	    print STDERR Dumper(
-				{
-				 _install_script_grc_symbolic_links => {
-									source_directory => $source_directory,
-									abs_source_directory => $abs_source_directory,
-									target_directory => $target_directory,
-								       },
-				},
-			       );
-	}
-
-	if (-e $source_file_configuration
-	    and not -e $target_file_configuration)
-	{
-	    if ($global_execution_context->{options}->{option_verbose})
-	    {
-		print STDERR "Installing _install_script_grc_symbolic_links, configuration\n";
-	    }
-
-	    my $command = "ln -sf $source_file_configuration $target_file_configuration";
-
-	    execute_shell_command($command, { sudo => 1, }, );
-	}
-	else
-	{
-	    if ($global_execution_context->{options}->{option_verbose})
-	    {
-		print STDERR "NOT Installing _install_script_grc_symbolic_links, configuration, either the source file ($source_file_configuration) does not exist or the target file ($target_file_configuration) already exists.\n";
-	    }
-	}
-
-	my $source_file_workflow = "$abs_source_directory/$grc_workflow";
-
-	my $target_file_workflow = "$target_directory/$grc_workflow";
-
-	if (-e $source_file_workflow
-	    and not -e $target_file_workflow)
-	{
-	    if ($global_execution_context->{options}->{option_verbose})
-	    {
-		print STDERR "Installing _install_script_grc_symbolic_links, workflow\n";
-	    }
-
-	    my $command = "ln -sf $source_file_workflow $target_file_workflow";
-
-	    execute_shell_command($command, { sudo => 1, }, );
-	}
-	else
-	{
-	    if ($global_execution_context->{options}->{option_verbose})
-	    {
-		print STDERR "NOT Installing _install_script_grc_symbolic_links, workflow, either the source file ($source_file_workflow) does not exist or the target file ($target_file_workflow) already exists.\n";
-	    }
-	}
-
     }
 }
 
@@ -6277,13 +6122,13 @@ sub builtin_configuration_install
 {
     my $arguments = shift || [];
 
-    my $option_install_aliasses = 'by default';
+    my $option_install_aliasses; # accepted for legacy callers only
     my $option_install_bash_completion = 'by default';
     my $option_install_commands;
     my $option_install_engine = 'by default';
     my $option_install_force;
     my $option_install_git;
-    my $option_install_grc_configuration = 'by default';
+    my $option_install_grc_configuration; # accepted for legacy callers only
     my $option_install_path_in_bashrc;
     my $option_install_report;
 
@@ -6334,10 +6179,8 @@ sub builtin_configuration_install
     #
     # 1. Install to ~/bin or ~/.local/bin: symbolic link for the workflow engine with correct name and the configuration of the project
     # 2. Install to ~/bin or ~/.local/bin: symbolic links for commands
-    # 3. Install to .bashrc: text addition for aliases (add to ~/.bash_aliases?) and for bash completion
-    # 4. Install to /etc/grc.conf: text addition
-    # 5. Install to /usr/share/grc/: symbolic links
-    # 6. Create and populate the git repository
+    # 3. Install to .bashrc: text addition for bash completion
+    # 4. Create and populate the git repository
 
     # 1. Install to ~/bin or ~/.local/bin: symbolic link for the workflow engine with correct name and the configuration of the project
 
@@ -6388,21 +6231,11 @@ sub builtin_configuration_install
 
     _install_script_symbolic_link_to_commands_configured($project_name, $option_install_commands, $option_install_report);
 
-    if ($option_install_aliasses)
-    {
-	_install_script_bashrc_aliasses($project_name);
-    }
+    _warn_legacy_colour_aliases($project_name);
 
     if ($option_install_bash_completion)
     {
 	_install_script_bash_completion($project_name);
-    }
-
-    if ($option_install_grc_configuration)
-    {
-	_install_script_grc_conf_additions($project_name);
-
-	_install_script_grc_symbolic_links($project_name, $field_configuration);
     }
 
     if ($option_install_git)
@@ -6458,13 +6291,11 @@ sub builtin_configuration_install_completor
 	 complete_arguments_array => $complete_arguments_array,
 	 operation_path => [ qw(builtin configuration_install) ],
 	 option_descriptions => {
-				 '--aliasses' => 'configure the grc aliases in .bashrc if they are not there yet',
 				 '--bash-completion' => 'configure bash completion in .bashrc if they are not there yet',
 				 '--commands' => 'install or upgrade the command configuration to ~/bin or ~/.local/bin',
 				 '--engine' => 'create a symbolic link to the workflow engine in ~/bin or ~/.local/bin',
 				 '--force' => "don't use this",
 				 '--git' => 'create a git repository for the workflow configuration',
-				 '--grc-configuration' => 'install grc configuration links for color-coded workflow output',
 				 '--path-in-bashrc' => 'update .bashrc to include ~/bin or ~/.local/bin in PATH',
 				 '--report' => 'report on what is being done',
 				},
@@ -6482,8 +6313,6 @@ sub builtin_configuration_install_help
 options:
 ~~~~~~~~
 
-    ``--aliasses``: configure the grc aliases in .bashrc if they are not there yet.
-
     ``--bash-completion``: configure bash completion in .bashrc if they are not there yet.
 
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
@@ -6494,14 +6323,13 @@ options:
 
     ``--git``: create a git repository for the workflow configuration.
 
-    ``--grc-configuration``: install symbolic links for grc configuration to color code the workflow output (requires sudo access).
-
     ``--path-in-bashrc``: update .bashrc to include ~/bin or ~/.local/bin in PATH.
 
     ``--report``: report on what is being done.
 
 
-Note that grc configuration files will also be installed and configured.
+Colour configuration files remain in the project directory. The old
+--aliasses and --grc-configuration installation flags are accepted as no-ops.
 
 ";
 }
@@ -8181,6 +8009,8 @@ sub builtin_project_rename
 	die "$global_program_name: *** Error: builtin_rename_project requires the new project name as an argument (the old_project_name is $old_project_name).";
     }
 
+    _warn_legacy_colour_aliases($old_project_name);
+
     my $also_bashrc = $arguments->[1];
 
     my $sources_configuration_directory	= $global_field_project_configuration->{sources_configuration_directory};
@@ -8202,29 +8032,13 @@ sub builtin_project_rename
 
     my $conf_private_project_filenames
 	= [
+	   grep { -e "$_->{directory}/$_->{filename}" }
 	   map
 	   {
 	       my $result
 		   = {
 		      directory => $sources_configuration_directory,
 		      filename => $_,
-		     };
-
-	       $result;
-	   }
-	   "conf.$field_project_name-configuration",
-	   "conf.$field_project_name-workflow",
-	  ];
-
-    my $conf_public_project_filenames
-	= [
-	   map
-	   {
-	       my $result
-		   = {
-		      directory => "/usr/share/grc",
-		      filename => $_,
-		      sudo => "moving these files requires root privileges",
 		     };
 
 	       $result;
@@ -8358,7 +8172,6 @@ sub builtin_project_rename
 	   }
 	   @$bash_completion_filenames,
 	   @$workflow_filenames,
-	   @$conf_public_project_filenames,
 	   @$conf_private_project_filenames,
 	   @$configuration_directories,
 	  ];
