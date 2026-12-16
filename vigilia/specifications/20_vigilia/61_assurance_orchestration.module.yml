@@ -1,0 +1,40 @@
+---
+name: 20_vigilia/61_assurance_orchestration.module.yml
+description: Independent assurance preparation, signing and approval orchestration
+tags:
+  - ci:regression
+documentation:
+  purpose: >
+    Verify actual automation-workflow operations for independent requirements
+    traceability, assurance assessment, cryptographic evidence integrity,
+    signing, and separately authorized claim approval.
+  explanation: >
+    All cases use real ResultRecorder fixtures and disposable Ed25519 keys in
+    /tmp. Approval requires explicit confirmation, policy satisfaction and
+    an independent reviewer key; incomplete and tampered evidence must never
+    be approved. No production trust anchors are used.
+command_definitions:
+  - description: Complete, explicitly authorized assurance lifecycle
+    command: bash vigilia/specifications/20_vigilia/61_assurance_orchestration.bash success
+    command_tests:
+      - description: Does prepare-sign-approve preserve independent trust boundaries?
+        exit_code: 0
+        timeout: 300
+  - description: Incomplete mandatory requirement coverage
+    command: bash vigilia/specifications/20_vigilia/61_assurance_orchestration.bash incomplete
+    command_tests:
+      - description: Is a strict prepare rejected and an incomplete claim never approved?
+        exit_code: 0
+        timeout: 300
+  - description: Tampering with signed evidence
+    command: bash vigilia/specifications/20_vigilia/61_assurance_orchestration.bash tamper
+    command_tests:
+      - description: Does post-signing tampering block verification and approval?
+        exit_code: 0
+        timeout: 300
+  - description: Independent signing and approval authority
+    command: bash vigilia/specifications/20_vigilia/61_assurance_orchestration.bash separation
+    command_tests:
+      - description: Are shared keys and untrusted evidence signers rejected?
+        exit_code: 0
+        timeout: 300
