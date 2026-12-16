@@ -159,6 +159,12 @@ zero errors. A failed `make check` retains its original status; a missing or
 invalid report also prevents success. Hard kills or runner loss may prevent
 final evidence collection. CI platform artifact upload is configured separately.
 
+The hosted jobs also seal the **entire** `ci-results/` tree after final
+Docker/dependency diagnostics and before artifact upload. The outer seal covers
+job-level logs outside each `run.*/report/` directory. For independent ZIP
+verification and optional Ed25519 signatures, see
+[complete CI evidence](CI-EVIDENCE.md). The single-report seal remains intact.
+
 ## Full-suite safety and execution
 
 The unfiltered `full` profile is the **authoritative automatic CI job on

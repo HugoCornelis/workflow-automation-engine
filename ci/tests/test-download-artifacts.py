@@ -229,6 +229,31 @@ class ArtifactDownloadTests(unittest.TestCase):
     def invoke(self, cmd, *args):
         return mod.main([cmd, '--config', str(self.cfg), '--output', str(self.output), *args])
 
+    def test_outer_ci_seal_is_verified_and_revision_bound(self):
+        """The existing ZIP downloader verifies the outer seal when present."""
+        tool_path = SCRIPT.with_name('ci-artifact-evidence.py')
+        spec = importlib.util.spec_from_file_location('ci_outer_seal_test', tool_path)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        tree = self.folder / 'ci-results'
+        tree.mkdir()
+        (tree / 'deps.log').write_text('dependency output\n')
+        tool.seal(tree)
+        artifact = self.folder / 'outer.zip'
+        with zipfile.ZipFile(artifact, 'w', zipfile.ZIP_DEFLATED) as z:
+            for path in tree.rglob('*'):
+                if path.is_file():
+                    z.write(path, 'ci-results/' + path.relative_to(tree).as_posix())
+        revision = json.loads((tree / 'ci-artifact-context.json').read_text())['source_revision']
+        self.assertTrue(mod.verify_ci_zip_if_present(
+            artifact, required=True, expected_revision=revision))
+        with self.assertRaisesRegex(mod.ArtifactError, 'revision mismatch'):
+            mod.verify_ci_zip_if_present(artifact, expected_revision='f' * 40)
+        with zipfile.ZipFile(artifact, 'a') as z:
+            z.writestr('ci-results/unsanctioned.log', 'added after sealing')
+        with self.assertRaisesRegex(mod.ArtifactError, 'Invalid CI evidence seal'):
+            mod.verify_ci_zip_if_present(artifact, required=True)
+
     def test_download_verify_report_idempotence(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.invoke('list'), 0)

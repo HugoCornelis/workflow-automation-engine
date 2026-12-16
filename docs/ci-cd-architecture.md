@@ -190,7 +190,8 @@ Each `ci/test.sh` invocation creates a fresh `ci-results/run.XXXXXX/`
 - `<stage>.log` and `<stage>.exit-code.txt` for the offline CPAN, artifact,
   Docker-network, Docker-suite and report-counter checks, optional
   Autotools/build/install, `make-check`, and `validate-report`;
-- `report/report.yml`, assertion evidence, Automake's `run_harness.sh.log`,
+- `report/report.yml`, `report/run.json` (versioned run lifecycle and result
+  totals), `report/results.jsonl`, assertion evidence, Automake's `run_harness.sh.log`,
   `.trs`, and `test-suite.log` when produced;
 - `exit-code.txt` on normally terminated runs.
 
@@ -198,7 +199,9 @@ The quality gate requires successful `make check` **and**
 `ci/validate-report.pl` acceptance of `global.status: Finished`, a positive
 executed command-test count and `global.error_count: 0`. When present, the
 validator also checks that `executed_totals.command_test` agrees with the
-processed/current report counter. A failed `make check` is not overwritten by
+processed/current report counter. The `validate-run-metadata` stage independently verifies the versioned
+`run.json` record against its `results.jsonl` journal; see
+[vigilia-run-metadata.md](vigilia-run-metadata.md). A failed `make check` is not overwritten by
 a later report-validation error. Unsuccessful preparation can prevent a native
 report from being written; its stage logs and exit codes remain evidence.
 

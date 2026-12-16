@@ -266,6 +266,13 @@ automation-workflow ci artifacts_report
 ```
 
 The standalone `python3 ci/download-artifacts.py` supports identical options.
+New CI archives include a full `ci-results/` SHA-256 inventory, covering logs,
+execution environments and all nested reports. The downloader validates this
+seal automatically when present. To refuse legacy archives without an outer
+seal, use `automation-workflow ci artifacts_verify -- --require-ci-seal`.
+To authenticate a signed archive, additionally supply `--ci-public-key` with
+an independently trusted Ed25519 public key. See
+[complete CI evidence](CI-EVIDENCE.md) for signing and verification examples.
 Use only one of `--profile` (repeatable), `--name` (repeatable), `--id`
 (repeatable), or `--all`. `--id` requires one `--provider` and `--run-id`;
 `--run-id` refers to a **GitHub Actions workflow run** or a **GitLab

@@ -4,6 +4,18 @@
 
 use strict;
 
+# When executing this script from a source checkout, use the matching Perl
+# modules from that checkout rather than a potentially older system install.
+# Installed executables continue to use their installed modules.
+use FindBin ();
+BEGIN {
+    my $source_perl = "$FindBin::Bin/../perl";
+    if (-f "$source_perl/Neurospaces/Tester/ResultRecorder.pm") {
+        require lib;
+        lib->import($source_perl);
+    }
+}
+
 my $loaded_mail_sender = eval "require Mail::Sender";
 
 use Data::Transformator;
@@ -13,6 +25,7 @@ use IO::Select;
 use Neurospaces::Tester;
 use Neurospaces::Tester::ResultRecorder;
 use Neurospaces::Tester::JUnit;
+use Neurospaces::Tester::DockerProvenance ();
 use Time::HiRes ();
 
 use POSIX qw( strftime );
@@ -2074,9 +2087,22 @@ sub harness_command_run_tests
     # Initialize before loading modules to retain loader infrastructure errors.
     if ($global_test_report->{output_format} eq 'executor')
     {
+        # Fail before running any test when this executable and its recorder
+        # come from incompatible installations. Otherwise all tests could pass
+        # yet the process would fail only during run.json finalization.
+        unless (Neurospaces::Tester::ResultRecorder->can('finish'))
+        {
+            my $loaded = $INC{'Neurospaces/Tester/ResultRecorder.pm'}
+                // '<unknown location>';
+            die "$0: incompatible ResultRecorder at '$loaded': missing "
+                . "finish() required by run.json; use matching source modules "
+                . "or reinstall workflow-vigilia\n";
+        }
         $global_result_recorder = Neurospaces::Tester::ResultRecorder->new(
             directory => $global_config->{reporting_directory},
             success_directories => $option_report_success_directories,
+            source_directory => $global_config->{core_directory} // '.',
+            executor_path => $0,
         );
         $reporter->{result_recorder} = $global_result_recorder;
     }
@@ -2126,6 +2152,18 @@ sub harness_command_run_tests
     else
     {
 	$global_test_report->{random_seed} = 'not randomized';
+    }
+
+    # Record the actual selection scope independently of the assertion
+    # journal. Strict coverage claims are forbidden for filtered runs.
+    if ($global_result_recorder) {
+        my @filters;
+        push @filters, 'module' if @$option_module_paths;
+        push @filters, 'regex_selector' if $option_regex_selector ne '.*';
+        push @filters, 'tags' if @$option_tags;
+        push @filters, 'tag_query' if defined $option_tag_query;
+        push @filters, 'context_path' if $option_select_context_path ne '.*';
+        $global_result_recorder->set_selection_scope(\@filters);
     }
 
     # Register identities from definition order before any selection or
@@ -2850,6 +2888,25 @@ sub initialize_globals
 }
 
 
+# All Docker subclasses report identities through the same recorder. A failed
+# inspect is explicitly represented as unavailable and never silently replaced
+# with an image tag or container name.
+sub record_docker_harness_provenance
+{
+    my (%options) = @_;
+    return unless $global_result_recorder;
+    $global_result_recorder->record_docker_resource(
+        Neurospaces::Tester::DockerProvenance::inspect_container(%options));
+}
+
+sub record_docker_snapshot_provenance
+{
+    my (%options) = @_;
+    return unless $global_result_recorder;
+    $global_result_recorder->record_docker_resource(
+        Neurospaces::Tester::DockerProvenance::inspect_snapshot(%options));
+}
+
 sub initialize_docker_harness
 {
     return Heterarch::Test::ExecutionContext::Harness::Docker::select_docker_command($option_console_type);
@@ -2935,10 +2992,10 @@ sub report_exit
 	print STDERR "*** die: $description\n";
     }
 
-    if ($global_result_recorder)
+    my $recorder = $global_result_recorder;
+    $global_result_recorder = undef;
+    if ($recorder)
     {
-        my $recorder = $global_result_recorder;
-        $global_result_recorder = undef;
         my $journal = $recorder->filename();
         my $report_directory = $global_config->{reporting_directory};
         my $junit_filename = "$report_directory/junit.xml";
@@ -2968,7 +3025,37 @@ sub report_exit
         }
     }
 
-    report_file_dump();
+    # Report writing is part of the evidence transaction. A successful test
+    # run must not exit successfully if its native report could not be saved.
+    my $dump_error = report_file_dump();
+    if ($dump_error)
+    {
+        $global_test_report->{global}->{status} = 'ReportingError'
+            if $global_test_report->{global}->{status} eq 'Finished';
+        $exit_code ||= 3;
+    }
+
+    $exit_code ||= 1 if $global_error_count;
+
+    if ($recorder)
+    {
+        my $metadata_error;
+        {
+            local $SIG{'__DIE__'} = undef;
+            eval {
+                $recorder->finish(
+                    status => $global_test_report->{global}->{status},
+                    exit_code => $exit_code,
+                );
+                1;
+            } or $metadata_error = $@ || 'unknown run metadata error';
+        }
+        if ($metadata_error)
+        {
+            print STDERR "*** Error: run metadata finalization failed: $metadata_error\n";
+            $exit_code ||= 3;
+        }
+    }
 
     # if email enabled by the options
 
@@ -3012,19 +3099,24 @@ sub report_file_dump
 
     my $report_filename = "$report_directory/report.yml";
 
-    eval
+    my $error;
     {
-	Utilities::yaml_dump_file($report_filename, $global_test_report);
-    };
+        local $SIG{'__DIE__'} = undef;
+        eval {
+            Utilities::yaml_dump_file($report_filename, $global_test_report);
+            1;
+        } or $error = $@ || 'unknown report write error';
+    }
 
-    if ($@)
+    if ($error)
     {
-	print STDERR "*** Error: Failed to write output report to $report_filename ($@).\n";
+        print STDERR "*** Error: Failed to write output report to $report_filename ($error).\n";
     }
     else
     {
-	print $global_fd_output "*** Info: See '$report_filename' for the detailed report.\n";
+        print $global_fd_output "*** Info: See '$report_filename' for the detailed report.\n";
     }
+    return $error;
 }
 
 
@@ -8268,6 +8360,13 @@ sub _docker_snapshot
         die "$0: *** Error: docker-snapshot failed (image-name $name_image, container-name $name_container).";
     }
 
+    main::record_docker_snapshot_provenance(
+        harness_id => $self->{class}->{identifier},
+        container_name => $name_container,
+        image_name => $name_image,
+        docker_executable => $docker_command_no_redirect,
+    );
+
     return $snapshot_id;
 }
 
@@ -8344,6 +8443,15 @@ sub hs_preparer
     # $DB::single = 1;
 
     my $preparation_result = $self->_docker_preparer();
+
+    main::record_docker_harness_provenance(
+        harness_id => $self->{class}->{identifier},
+        container_name => $self->{class}->{docker}->{name_container},
+        image_name => $self->{class}->{docker}->{name_image},
+        docker_executable => $docker_command_no_redirect,
+        (ref($preparation_result) eq 'SCALAR'
+            ? (preparation_error => $$preparation_result) : ()),
+    );
 
     if (ref $preparation_result eq 'SCALAR')
     {

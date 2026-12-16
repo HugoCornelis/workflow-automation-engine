@@ -15,5 +15,7 @@ command_definitions:
     command: bash vigilia/specifications/20_vigilia/13_inspection_exit_code.bash
     command_tests:
       - description: Do inspection and execution retain distinct exit code semantics?
+        requirements:
+          - WV-TEST-EXIT-001
         exit_code: 0
         timeout: 180

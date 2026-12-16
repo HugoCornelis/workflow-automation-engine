@@ -7,6 +7,7 @@ GITHUB_TOKEN/GH_TOKEN and GITLAB_TOKEN; never pass secrets on the command line.
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -241,6 +242,38 @@ def validate_zip(path, expected_sha=None, allow_missing_environment=False):
     except (zipfile.BadZipFile, OSError) as exc:
         raise ArtifactError(f'Invalid ZIP archive: {path}') from exc
     return bool(expected_sha)
+
+
+def verify_ci_zip_if_present(path, *, required=False, public_key=None, expected_revision=None):
+    """Independently verify the outer CI inventory when an archive contains it.
+
+    Old archives without a seal remain usable unless explicitly required.
+    Authentication is asserted only when an independently trusted public key
+    is provided. The ZIP is hashed in place; no untrusted extraction occurs.
+    """
+    with zipfile.ZipFile(path) as archive:
+        names = {item.filename for item in archive.infolist() if not item.is_dir()}
+    markers = {'ci-evidence-manifest.json', 'ci-results/ci-evidence-manifest.json'}
+    if not markers.intersection(names):
+        if required or public_key:
+            raise ArtifactError(f'CI archive lacks outer evidence seal: {path}')
+        return False
+    module_file = ROOT / 'ci/ci-artifact-evidence.py'
+    spec = importlib.util.spec_from_file_location('vigilia_ci_artifact_evidence', module_file)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    try:
+        tool.verify_zip(path, public_key=public_key, require_signature=bool(public_key))
+        if expected_revision:
+            with zipfile.ZipFile(path) as archive:
+                prefix = 'ci-results/' if 'ci-results/ci-evidence-manifest.json' in names else ''
+                context = json.loads(archive.read(prefix + 'ci-artifact-context.json'))
+            recorded = context.get('source_revision')
+            if recorded is not None and recorded != expected_revision:
+                raise ArtifactError(f'Outer CI evidence revision mismatch in {path}')
+    except tool.ev.EvidenceError as error:
+        raise ArtifactError(f'Invalid CI evidence seal in {path}: {error}') from error
+    return True
 
 
 def sha256(path):
@@ -534,7 +567,7 @@ def config_load(path):
     return result['ci_artifacts']
 
 
-def artifact_verify(manifest_path):
+def artifact_verify(manifest_path, require_ci_seal=False, ci_public_key=None):
     with manifest_path.open(encoding='utf-8') as stream:
         manifest = json.load(stream)
     sha = manifest['revision']
@@ -545,6 +578,8 @@ def artifact_verify(manifest_path):
         if not path.is_file() or sha256(path) != entry['sha256']:
             raise ArtifactError(f'Missing or modified artifact: {path}')
         verified = validate_zip(path, sha, allow_missing_environment=not entry.get('embedded_revision_verified', True))
+        verify_ci_zip_if_present(path, required=require_ci_seal,
+                                 public_key=ci_public_key, expected_revision=sha)
         if verified != entry.get('embedded_revision_verified', True):
             raise ArtifactError(f'Embedded revision verification changed: {path}')
     return manifest
@@ -581,6 +616,10 @@ def main(argv=None):
     p.add_argument('--name', action='append', help='Glob matching GitHub artifact or GitLab job name')
     p.add_argument('--all', action='store_true', help='All available artifact archives in selected run')
     p.add_argument('--output', type=Path)
+    p.add_argument('--require-ci-seal', action='store_true',
+                   help='Reject legacy archives without an outer CI evidence manifest')
+    p.add_argument('--ci-public-key', type=Path,
+                   help='External trusted Ed25519 public key for outer CI evidence signatures')
     args = p.parse_args(argv)
     cfg = config_load(args.config)
     directory = (args.output or ROOT / cfg.get('download', {}).get('directory', 'ci-artifacts')).resolve()
@@ -596,7 +635,7 @@ def main(argv=None):
         manifest_file = directory / manifest_rel
         if not manifest_file.resolve().is_relative_to((directory / rev).resolve()):
             raise ArtifactError('Unsafe latest manifest pointer')
-        manifest = artifact_verify(manifest_file)
+        manifest = artifact_verify(manifest_file, args.require_ci_seal, args.ci_public_key)
         if args.command == 'report':
             for item in manifest['artifacts']:
                 print(f"{item['provider']:6} {item['profile']:10} run={item['run_id']} artifact={item['artifact_id']} name={item['artifact_name']}")
@@ -722,10 +761,14 @@ def main(argv=None):
             allow_missing = run['status'] != 'success' or artifact['status'] == 'failed'
             if destination.exists():
                 verified = validate_zip(destination, sha, allow_missing)
+                verify_ci_zip_if_present(destination, required=args.require_ci_seal,
+                                         public_key=args.ci_public_key, expected_revision=sha)
                 print(f'Reusing {destination}')
             else:
                 objects[provider].download(artifact, destination)
                 verified = validate_zip(destination, sha, allow_missing)
+                verify_ci_zip_if_present(destination, required=args.require_ci_seal,
+                                         public_key=args.ci_public_key, expected_revision=sha)
                 print(f'Downloaded {destination}')
             if not verified:
                 print(f'Warning: job without environment.txt; revision verified only by provider API: {destination}', file=sys.stderr)

@@ -106,7 +106,7 @@ class RealInlineCacheTests(unittest.TestCase):
             )
             plugin = root / "cachetest-commands.py"
             plugin.write_text(
-                "def probe_old(argv):\n    print('OLD_OPERATION')\n"
+                "def probe_old(argv):\n    print_to_stdout('OLD_OPERATION\\n')\n"
                 "def probe_old_help(command, argv):\n    return 'old help'\n", encoding="utf-8",
             )
 
@@ -118,25 +118,31 @@ class RealInlineCacheTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return result.stdout
 
+            def run_operation(name):
+                result = subprocess.run(
+                    [str(executable), "probe", name],
+                    cwd=root, capture_output=True, text=True, timeout=40,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
+
             first = operations()
             self.assertIn("probe old", first)
             self.assertNotIn("probe new", first)
+            # Inline::Python's print() does not reliably reach the enclosing
+            # workflow process's stdout. Use the documented Perl callback.
+            self.assertIn("OLD_OPERATION", run_operation("old"))
             cache = root / "cachetest-commands-data/cache/_Inline"
             self.assertTrue(cache.exists(), "Expected persistent Inline cache")
 
             plugin.write_text(
-                "def probe_new(argv):\n    print('NEW_OPERATION')\n"
+                "def probe_new(argv):\n    print_to_stdout('NEW_OPERATION\\n')\n"
                 "def probe_new_help(command, argv):\n    return 'new help'\n", encoding="utf-8",
             )
             second = operations()  # deliberately DO NOT remove cache
             self.assertIn("probe new", second)
             self.assertNotIn("probe old", second)
-            execution = subprocess.run(
-                [str(executable), "probe", "new"],
-                cwd=root, capture_output=True, text=True, timeout=40,
-            )
-            self.assertEqual(execution.returncode, 0, execution.stdout + execution.stderr)
-            self.assertIn("NEW_OPERATION", execution.stdout)
+            self.assertIn("NEW_OPERATION", run_operation("new"))
 
 
 if __name__ == "__main__":

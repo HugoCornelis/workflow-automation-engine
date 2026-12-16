@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "requirements": [
+    {
+      "id": "WV-ASSURE-KEY-001",
+      "statement": "The evidence tooling shall provision a local Ed25519 keypair without overwriting existing keys and restrict private-key access to the owner."
+    },
+    {
+      "id": "WV-ASSURE-REPORT-001",
+      "statement": "A signed vigilia report shall verify against an independently supplied trusted public key and reject an untrusted key."
+    },
+    {
+      "id": "WV-ASSURE-ARCHIVE-001",
+      "statement": "A signed complete CI evidence archive shall pass trusted-key verification and detect changes after signing."
+    },
+    {
+      "id": "WV-TEST-EXIT-001",
+      "statement": "Non-executing inspection shall not evaluate runtime exit-code assertions, while execution shall evaluate them."
+    }
+  ]
+}

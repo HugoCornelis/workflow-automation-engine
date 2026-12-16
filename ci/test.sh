@@ -130,6 +130,13 @@ if (( ! focused )); then
     run_step docker-suite-regression python3 ci/tests/test-docker-suite.py
     run_step report-analysis-regression python3 ci/tests/test-report-analysis.py
     run_step junit-regression python3 ci/tests/test-junit-report.py
+    run_step run-metadata-regression python3 ci/tests/test-run-metadata.py
+    run_step evidence-integrity-regression python3 ci/tests/test-evidence-integrity.py
+    run_step ci-artifact-evidence-regression python3 ci/tests/test-ci-artifact-evidence.py
+    run_step evidence-keys-regression python3 ci/tests/test-evidence-keys.py
+    run_step requirements-trace-regression python3 ci/tests/test-requirements-trace.py
+    run_step assurance-policy-regression python3 ci/tests/test-assurance-policy.py
+    run_step assurance-orchestration-regression python3 ci/tests/test-assurance-orchestration.py
     run_step docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
 fi
 
@@ -159,6 +166,42 @@ run_step make-check make check || check_rc=$?
 run_step validate-report perl ci/validate-report.pl "$VIGILIA_REPORT_DIR/report.yml" || report_rc=$?
 junit_rc=0
 run_step validate-junit python3 ci/validate-junit.py "$VIGILIA_REPORT_DIR/junit.xml" || junit_rc=$?
+metadata_rc=0
+run_step validate-run-metadata python3 ci/validate-run-metadata.py "$VIGILIA_REPORT_DIR/run.json" || metadata_rc=$?
+# Build a self-contained catalog snapshot and a conservative traceability
+# report before sealing. Partial-profile jobs may contain unexecuted links;
+# policy gating on full verification is an explicit separate decision.
+requirements_rc=0
+if (( metadata_rc == 0 )); then
+    run_step requirements-generate python3 ci/requirements-trace.py generate \
+        "$VIGILIA_REPORT_DIR" --catalog ci/requirements/catalog.json || requirements_rc=$?
+    if (( requirements_rc == 0 )); then
+        run_step requirements-verify python3 ci/requirements-trace.py verify \
+            "$VIGILIA_REPORT_DIR" --catalog ci/requirements/catalog.json || requirements_rc=$?
+    fi
+fi
+# Policy evaluation is descriptive by default: a filtered smoke job is not an
+# approved assurance claim. Explicit assurance jobs may enforce completeness.
+assurance_rc=0
+if (( requirements_rc == 0 )); then
+    run_step assurance-generate python3 ci/assurance-policy.py generate \
+        "$VIGILIA_REPORT_DIR" --policy ci/requirements/assurance-policy.json \
+        --catalog ci/requirements/catalog.json || assurance_rc=$?
+    if (( assurance_rc == 0 )); then
+        assurance_args=()
+        if [[ ${VIGILIA_ASSURANCE_REQUIRE_SATISFIED:-0} == 1 ]]; then
+            assurance_args+=(--require-satisfied)
+        fi
+        run_step assurance-verify python3 ci/assurance-policy.py verify \
+            "$VIGILIA_REPORT_DIR" --policy ci/requirements/assurance-policy.json \
+            --catalog ci/requirements/catalog.json "${assurance_args[@]}" || assurance_rc=$?
+    fi
+fi
+evidence_rc=0
+run_step evidence-seal python3 ci/evidence.py seal "$VIGILIA_REPORT_DIR" || evidence_rc=$?
+if (( evidence_rc == 0 )); then
+    run_step evidence-verify python3 ci/evidence.py verify "$VIGILIA_REPORT_DIR" || evidence_rc=$?
+fi
 
 # Keep make's original nonzero status even if report validation also fails.
 if (( check_rc != 0 )); then
@@ -167,4 +210,16 @@ fi
 if (( report_rc != 0 )); then
     exit "$report_rc"
 fi
-exit "$junit_rc"
+if (( junit_rc != 0 )); then
+    exit "$junit_rc"
+fi
+if (( metadata_rc != 0 )); then
+    exit "$metadata_rc"
+fi
+if (( requirements_rc != 0 )); then
+    exit "$requirements_rc"
+fi
+if (( assurance_rc != 0 )); then
+    exit "$assurance_rc"
+fi
+exit "$evidence_rc"
