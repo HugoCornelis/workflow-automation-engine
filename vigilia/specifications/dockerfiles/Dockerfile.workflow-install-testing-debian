@@ -27,7 +27,6 @@ RUN sh /usr/local/bin/vigilia-apt-install upgrade-install --no-install-recommend
         libtoml-perl \
         libyaml-pp-perl \
         libwww-perl \
-        grc \
         openssh-server \
         sshpass \
         tmux \
@@ -81,3 +80,5 @@ RUN sudo make install
 
 WORKDIR /home/${USER_NAME}
 
+# Deterministic workflow output under Vigilia pseudo-terminals.
+ENV WORKFLOW_NO_COLOR=1

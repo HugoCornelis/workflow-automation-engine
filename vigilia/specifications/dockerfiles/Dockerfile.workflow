@@ -64,8 +64,7 @@ RUN sh /usr/local/bin/vigilia-apt-install install \
     libjson-perl \
     libnet-ip-perl \
     libtoml-perl \
-    libyaml-perl \
-    grc
+    libyaml-perl
 
 RUN sh /usr/local/bin/vigilia-apt-install install \
     efitools \
@@ -143,3 +142,5 @@ RUN mkdir --parents /home/${USER_NAME}/projects/workflow-automation-engine/sourc
 
 COPY --chown=${USER_NAME} . /home/${USER_NAME}/projects/workflow-automation-engine/source/snapshots/master
 
+# Deterministic workflow output under Vigilia pseudo-terminals.
+ENV WORKFLOW_NO_COLOR=1

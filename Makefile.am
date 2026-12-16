@@ -42,6 +42,8 @@ endif
 #
 # The variable EXTRA_DIST could also be used here.
 
+# Project-local colour files are distributed as templates, not installed into
+# system colour directories. The native workflow engine reads project copies.
 EXTRA_DIST = \
 	vigilia.config \
 	bin/workflow-files/conf.neurospaces-configuration \

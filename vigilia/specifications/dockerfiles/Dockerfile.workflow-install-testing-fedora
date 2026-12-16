@@ -29,7 +29,6 @@ RUN dnf -y update && \
         perl-YAML-PP \
         perl-libwww-perl \
         perl-LWP-Protocol-https \
-        grc \
         openssh-server \
         sshpass \
         tmux \
@@ -75,3 +74,6 @@ RUN make
 RUN sudo make install
 
 WORKDIR /home/${USER_NAME}
+
+# Deterministic workflow output under Vigilia pseudo-terminals.
+ENV WORKFLOW_NO_COLOR=1

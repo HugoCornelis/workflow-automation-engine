@@ -104,7 +104,7 @@ set -euo pipefail
 sudo -n apt-get update
 sudo -n apt-get install -y --no-install-recommends \
   autoconf automake make gcc git perl python3-dev \
-  python3-setuptools python3-wheel python3-yaml jq grc \
+  python3-setuptools python3-wheel python3-yaml jq \
   libclone-perl libexpect-perl libfile-chdir-perl \
   libfile-find-rule-perl libinline-perl libipc-system-simple-perl \
   libjson-perl libnet-ip-perl libtoml-perl libyaml-pp-perl \
