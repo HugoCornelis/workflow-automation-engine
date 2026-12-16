@@ -222,6 +222,7 @@ my $global_builtin_operations
        ai_query => 1,
        colour_configuration_validate => 1,
        configuration_archive => 1,
+       configuration_browse => 1,
        configuration_directory_print => 1,
        configuration_fetch => 1,
        configuration_install => 1,
@@ -664,6 +665,50 @@ sub run_streams
     die $error if $error;
     if (defined $exec_error) { $! = int($exec_error); return -1; }
     return $wait == -1 ? -1 : $status;
+}
+
+# Run the existing configuration browser as a program, without evaluating it
+# as a workflow operation or duplicating the project's traversal logic.
+sub browser_run
+{
+    my ($mode, $filename, @arguments) = @_;
+    require Cwd;
+    require File::Basename;
+    $filename = Cwd::abs_path($filename // '');
+    die "Expected a readable project configuration browser\n"
+        unless defined $filename && -f $filename && -r $filename
+            && File::Basename::basename($filename) =~ /\A(.+)-configuration\z/;
+    my $name = $1;
+    my $directory = File::Basename::dirname($filename);
+    # Browser options are consumed only at the beginning; '--' is the
+    # historical browser key-list command and is not an option separator.
+    while (@arguments)
+    {
+        if ($arguments[0] eq '--no-color') { shift @arguments; $mode = 'never'; }
+        elsif ($arguments[0] =~ /\A--color=(.*)\z/) { $mode = $1; shift @arguments; }
+        elsif ($arguments[0] eq '--color') { shift @arguments; $mode = shift(@arguments) // ''; }
+        else { last; }
+    }
+    die "Invalid --color value '$mode' (expected auto, always or never)\n"
+        unless $mode =~ /\A(?:auto|always|never)\z/;
+    my $context = { options => { option_colour => $mode } };
+    if (enabled($mode, \*STDOUT) || enabled($mode, \*STDERR))
+    {
+        my $configuration = configuration_load(configuration_filename({
+            field_project_name => $name, sources_configuration_directory => $directory,
+        }, 'configuration'));
+        warn "$_\n" for @{$configuration->{errors}};
+        $context->{colour_presentation} = $configuration if @{$configuration->{rules}};
+    }
+    my $cwd = Cwd::getcwd();
+    chdir $directory or die "Cannot enter configuration directory '$directory': $!\n";
+    local $ENV{WORKFLOW_CONFIGURATION_BROWSER_RAW} = 1;
+    my ($status, $error);
+    eval { $status = run_streams($context, $^X, $filename, @arguments); 1; }
+        or $error = $@ || 'configuration browser failed';
+    chdir $cwd or die "Cannot restore working directory '$cwd': $!\n";
+    die $error if $error;
+    return $status == -1 ? 127 : ($status & 127) ? 128 + ($status & 127) : $status >> 8;
 }
 
 # END NATIVE COLOUR PACKAGE
@@ -1599,6 +1644,32 @@ sub _builtin_ai_query_execute_scheduled_manual_generation_commands
     return '';
 }
 
+
+sub _configuration_browser_dispatch_code
+{
+    return <<'BROWSER_DISPATCH';
+# Direct browser invocations delegate presentation to the workflow engine.
+# Loading this configuration via do() must continue returning its data.
+if (!caller && !$ENV{WORKFLOW_CONFIGURATION_BROWSER_RAW} && $0 =~ /-configuration\z/)
+{
+    require Cwd;
+    require File::Spec;
+    my $script = Cwd::abs_path($0);
+    my $engine = $0;
+    $engine =~ s/-configuration\z/-workflow/;
+    my @candidates = ($engine, map { File::Spec->catfile($_, 'workflow') } File::Spec->path());
+    for my $candidate (@candidates)
+    {
+        next unless -f $candidate && -x $candidate;
+        my $absolute_engine = Cwd::abs_path($candidate);
+        exec {$absolute_engine} $candidate, '--configuration-browser', $script, @ARGV;
+        die "Cannot invoke workflow configuration browser: $!\n";
+    }
+    # Old or uninstalled projects remain usable without native colouring.
+}
+
+BROWSER_DISPATCH
+}
 
 sub _builtin_configuration_browser_code
 {
@@ -2815,7 +2886,9 @@ my \$configuration = {
 
     if (defined $file)
     {
-	print $file $configuration_file_part;
+        my $dispatch = _configuration_browser_dispatch_code();
+        $configuration_file_part =~ s/(^use warnings;\n\n)/$1$dispatch/m;
+        print $file $configuration_file_part;
 
 	my $configuration_browser = _builtin_configuration_browser_code();
 
@@ -6094,6 +6167,24 @@ arguments:
 ";
 }
 
+
+sub builtin_configuration_browse
+{
+    my $arguments = shift || [];
+    return unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    my $field = $global_field_project_configuration;
+    die "No workflow project selected\n" unless $field && $field->{field_project_name};
+    my $filename = "$field->{sources_configuration_directory}/$field->{field_project_name}-configuration";
+    my $status = Engine::Colour::browser_run($global_execution_context->{options}->{option_colour} // 'auto', $filename, @$arguments);
+    exit $status if $status;
+    return '';
+}
+
+sub builtin_configuration_browse_help
+{
+    my $command = shift;
+    return "$command: browse the selected project's configuration (pass browser arguments after --).\n";
+}
 
 sub builtin_colour_configuration_validate
 {
@@ -18410,6 +18501,13 @@ sub workflow_project_list_generate
     return $result;
 }
 
+
+# Internal direct-browser entry point, before project/plugin initialization.
+if (@ARGV && $ARGV[0] eq '--configuration-browser')
+{
+    shift @ARGV;
+    exit Engine::Colour::browser_run('auto', @ARGV);
+}
 
 main();
 
