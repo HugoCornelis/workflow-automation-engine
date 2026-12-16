@@ -79,6 +79,7 @@ our $global_execution_context
            => {
                option_bash_completion => undef,
                option_colour => 'auto',
+               option_colour_subprocess => undef,
                option_details => undef,
                option_dry_run => '',
                option_dump_all_selected_operations => undef,
@@ -126,6 +127,7 @@ our $global_execution_context
 
 our $global_options
     = {
+       "color-subprocess!" => \$global_execution_context->{options}->{option_colour_subprocess},
        "color=s" => \$global_execution_context->{options}->{option_colour},
        "no-color" => sub { $global_execution_context->{options}->{option_colour} = 'never' },
        "bash-completion=s" => \$global_execution_context->{options}->{option_bash_completion},
@@ -439,6 +441,7 @@ sub colourise_text
 {
     my ($configuration, $text) = @_;
     return $text unless $configuration && @{$configuration->{rules}};
+    return $text if $text =~ /\e/;
     return join '', map { colourise_line($configuration, $_) } split /(?<=\n)/, $text;
 }
 
@@ -497,6 +500,170 @@ sub display
     my ($context, $handle, $text) = @_;
     print {$handle} (presentation_enabled($context, $handle)
         ? colourise_text($context->{colour_presentation}, $text) : $text);
+}
+
+# Pipe-safe streaming is opt-in. Buffer complete lines, but never withhold a
+# partial prompt indefinitely or allow a line to grow without bound. After a
+# raw partial flush, pass through to the next newline without highlighting.
+sub stream_new
+{
+    my ($context, $handle) = @_;
+    return { context => $context, handle => $handle, pending => '', raw_line => 0, raw_stream => 0 };
+}
+
+sub stream_write
+{
+    my ($stream, $text) = @_;
+    my $handle = $stream->{handle};
+    require IO::Handle;
+    print {$handle} $text or die "Cannot write workflow console: $!\n";
+    $handle->flush or die "Cannot flush workflow console: $!\n";
+}
+
+sub stream_feed
+{
+    my ($stream, $chunk) = @_;
+    # If an application emits terminal controls, it owns styling for the
+    # remainder of that stream. This also handles multi-line ANSI states.
+    $stream->{raw_stream} = 1 if $chunk =~ /\e/;
+    if ($stream->{raw_stream})
+    {
+        stream_write($stream, $stream->{pending} . $chunk);
+        $stream->{pending} = '';
+        return;
+    }
+    $stream->{pending} .= $chunk;
+    while ($stream->{pending} =~ s/\A([^\n]*\n)//)
+    {
+        my $line = $1;
+        stream_write($stream, $stream->{raw_line} ? $line : colourise_line($stream->{context}->{colour_presentation}, $line));
+        $stream->{raw_line} = 0;
+    }
+    if ($stream->{raw_line} || length($stream->{pending}) >= 65536 || $stream->{pending} =~ /\r/)
+    {
+        stream_partial_flush($stream);
+    }
+}
+
+sub stream_partial_flush
+{
+    my ($stream) = @_;
+    return unless length $stream->{pending};
+    stream_write($stream, $stream->{pending});
+    $stream->{pending} = '';
+    $stream->{raw_line} = 1;
+}
+
+sub stream_finish
+{
+    my ($stream) = @_;
+    return unless length $stream->{pending};
+    my $text = $stream->{pending};
+    $stream->{pending} = '';
+    stream_write($stream, $stream->{raw_line} || $stream->{raw_stream} ? $text : colourise_line($stream->{context}->{colour_presentation}, $text));
+}
+
+# Return the same raw wait status as system(). Only enabled console streams
+# are piped; stdin and disabled/redirected streams remain inherited. The
+# caller is responsible for selecting only pipe-safe foreground commands.
+sub run_streams
+{
+    my ($context, @command) = @_;
+    my @channels;
+    for my $handle (\*STDOUT, \*STDERR)
+    {
+        next unless presentation_enabled($context, $handle);
+        pipe(my $read, my $write) or die "Cannot create colour pipe: $!\n";
+        push @channels, { read => $read, write => $write, handle => $handle };
+    }
+    return system(@command) unless @channels;
+    require IO::Select;
+    require IO::Handle;
+    require POSIX;
+    require Errno;
+    require Fcntl;
+    STDOUT->flush;
+    STDERR->flush;
+    pipe(my $exec_read, my $exec_write) or die "Cannot create exec status pipe: $!\n";
+    fcntl($exec_write, Fcntl::F_SETFD(), Fcntl::FD_CLOEXEC()) or die "Cannot set exec status close-on-exec: $!\n";
+    # Match system's handling of terminal-generated SIGINT/SIGQUIT while
+    # the foreground child runs. Child exec inherits default dispositions.
+    local $SIG{INT} = 'IGNORE';
+    local $SIG{QUIT} = 'IGNORE';
+    my $pid = fork();
+    return -1 unless defined $pid;
+    if ($pid == 0)
+    {
+        close $exec_read;
+        $SIG{INT} = $SIG{QUIT} = 'DEFAULT';
+        for my $channel (@channels)
+        {
+            close $channel->{read};
+            open($channel->{handle}, '>&', $channel->{write}) or POSIX::_exit(126);
+            close $channel->{write};
+        }
+        {
+            no warnings 'exec';
+            exec @command;
+        }
+        my $errno = 0 + $!;
+        print {$exec_write} "$errno\n";
+        close $exec_write;
+        POSIX::_exit(127);
+    }
+    close $exec_write;
+    my $select = IO::Select->new();
+    my %streams;
+    for my $channel (@channels)
+    {
+        close $channel->{write};
+        $select->add($channel->{read});
+        $streams{fileno($channel->{read})} = stream_new($context, $channel->{handle});
+    }
+    my $error;
+    eval {
+        while ($select->count)
+        {
+            my @ready = $select->can_read(0.15);
+            if (!@ready)
+            {
+                stream_partial_flush($_) for values %streams;
+                next;
+            }
+            for my $read (@ready)
+            {
+                my $fd = fileno($read);
+                my $length = sysread($read, my $chunk, 8192);
+                if (!defined $length)
+                {
+                    next if $! == Errno::EINTR();
+                    die "Cannot read workflow colour pipe: $!\n";
+                }
+                if ($length == 0)
+                {
+                    stream_finish($streams{$fd});
+                    delete $streams{$fd};
+                    $select->remove($read);
+                    close $read;
+                }
+                else { stream_feed($streams{$fd}, $chunk); }
+            }
+        }
+        1;
+    } or $error = $@ || 'streaming failed';
+    if ($error)
+    {
+        close $_ for $select->handles;
+        kill 'TERM', $pid;
+    }
+    my $exec_error = <$exec_read>;
+    close $exec_read;
+    my $wait;
+    do { $wait = waitpid($pid, 0); } while $wait == -1 && $! == Errno::EINTR();
+    my $status = $?;
+    die $error if $error;
+    if (defined $exec_error) { $! = int($exec_error); return -1; }
+    return $wait == -1 ? -1 : $status;
 }
 
 # END NATIVE COLOUR PACKAGE
@@ -13205,13 +13372,13 @@ sub execute_interactively_ipc_open3
 
     while (my $line = <$out>)
     {
-	print $line;              # interactive output
+	Engine::Colour::display($global_execution_context, \*STDOUT, $line); # interactive output
 	$console_output .= $line; # capture
     }
 
     while (my $line = <$stderr>)
     {
-	print STDERR $line;
+	Engine::Colour::display($global_execution_context, \*STDERR, $line);
 	$console_output .= $line;
     }
 
@@ -13239,12 +13406,12 @@ sub execute_interactively_ipc_run
 		  ['stdbuf', '-oL', '-eL', 'sh', '-c', $shell_command],
 		  '>', sub
 		       {
-			   print @_;
+			   Engine::Colour::display($global_execution_context, \*STDOUT, join('', @_));
 			   $console_output .= $_ for @_;
 		       },
 		  '2>', sub
 		        {
-			    print STDERR @_;
+			    Engine::Colour::display($global_execution_context, \*STDERR, join('', @_));
 			    $console_output .= $_ for @_;
 			},
 		 );
@@ -13293,14 +13460,21 @@ sub execute_interactively_system
 {
     my $shell_command = shift;
 
-    my $exit_status = system "$shell_command";
+    my $exit_status;
+    if ($global_execution_context->{options}->{option_colour_subprocess}
+        && $global_execution_context->{colour_presentation})
+    {
+        $exit_status = Engine::Colour::run_streams($global_execution_context, $shell_command);
+    }
+    else
+    {
+        $exit_status = system "$shell_command";
+    }
 
     my $console_output;
 
     #t maybe better to use ${^CHILD_ERROR_NATIVE}
     #t see https://perldoc.perl.org/perlvar
-
-    $exit_status = $?;
 
     return ($exit_status, $console_output);
 }
@@ -16459,6 +16633,7 @@ sub bash_completion_generate_options
 		  qw(
 			--bash-completion
 			--color
+			--color-subprocess
 			--no-color
 			--details
 			--dry-run
@@ -17314,6 +17489,7 @@ options:
                                     hint: the bash completion script implements completion for options, targets and operations.
     --color=auto|always|never        control native console highlighting (default: auto).
     --no-color                      disable native console highlighting.
+    --color-subprocess              also highlight pipe-safe foreground system commands.
     --details                       add more detailed output to --dry-run and --interactions* options (use this multiple times to increase the level of detail).
     --dry-run                       if set, do not execute system commands but print them to STDOUT if possible.
     --dump-all-selected-operations  dump all the operations that are selected for expansion.
