@@ -482,6 +482,23 @@ sub initialize_presentation
     $context->{colour_presentation} = $configuration if @{$configuration->{rules}};
 }
 
+# Only explicit human-facing boundaries call display. A localized capture
+# handle (e.g. a documentation probe) is never treated as a console.
+sub presentation_enabled
+{
+    my ($context, $handle) = @_;
+    my $fd = fileno($handle);
+    return $context->{colour_presentation} && defined($fd) && ($fd == 1 || $fd == 2)
+        && enabled($context->{options}->{option_colour} // 'auto', $handle);
+}
+
+sub display
+{
+    my ($context, $handle, $text) = @_;
+    print {$handle} (presentation_enabled($context, $handle)
+        ? colourise_text($context->{colour_presentation}, $text) : $text);
+}
+
 # END NATIVE COLOUR PACKAGE
 
 package AI::OpenAI;
@@ -13318,7 +13335,7 @@ sub execute_scheduled_command
 
 	my $commented_command = _format_commented_command($shell_command, $options);
 
-	print $commented_command;
+	Engine::Colour::display($global_execution_context, \*STDOUT, $commented_command);
 
 	$console_output = "$commented_command$console_output";
 
@@ -13372,7 +13389,7 @@ sub execute_scheduled_command
 	    {
 		my $commented_command = _format_commented_command($shell_command, $options);
 
-		print $commented_command;
+		Engine::Colour::display($global_execution_context, \*STDOUT, $commented_command);
 
 		$console_output = "$commented_command$console_output";
 
@@ -14012,7 +14029,7 @@ sub process_operation_results
     {
 	if ($console_output)
 	{
-	    print $console_output;
+	    Engine::Colour::display($global_execution_context, \*STDOUT, $console_output);
 	}
     }
 
@@ -17273,7 +17290,7 @@ sub parse_command_line
 
     if ($global_execution_context->{options}->{option_help} and (not $global_target) and (not $global_operation))
     {
-        print
+        Engine::Colour::display($global_execution_context, \*STDOUT,
             "
 $global_program_name: queryable workflow knowledge base creation for complex command line based software projects.
 
@@ -17327,7 +17344,7 @@ options:
     --interactions-target-all-roles show the interaction diagram of the commands using all the found interaction roles in the configuration.
     --verbose                       set verbosity level.
 
-";
+");
 
 	# Surface a deferred configuration error on the top-level --help path too:
 	# this exit is reached before the fp_status check further down.
@@ -17563,7 +17580,7 @@ sub report_error_exit
 
     my $error_message = "$global_program_name: *** Error: $error";
 
-    print STDERR "$error_message\n\n\n";
+    Engine::Colour::display($global_execution_context, \*STDERR, "$error_message\n\n\n");
 
     die $error_message;
 }
