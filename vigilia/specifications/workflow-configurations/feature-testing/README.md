@@ -17,7 +17,7 @@ The workflow automation engine offers the following functions:
 - Integration with `bash` completion allows exploring and browsing
   project specific _targets_, project specific _commands_ and project
   specific _configuration_.
-- Integration with `grc` for project specific _keyword highlighting_.
+- Native project-specific _keyword highlighting_ with project-local colour configuration files.
 - The use of different _roles_ allows remote execution of commands
   over an ssh session, in a Docker container or a `tmux` session.
 - Modular construction of complex worfklow that combine several
@@ -30,14 +30,14 @@ and its prerequisites by following the instructions available at:
 
 https://github.com/HugoCornelis/workflow-automation-engine/blob/master/README.md
 
-Typical prerequisites are `grc`, `yaml` related libraries and
+Typical prerequisites are `yaml` related libraries and
 developer tools such as `automake`.
 
 After installation of the workflow engine, use the following command
 from this directory to make this project configuration available to
 the workflow engine:
 
-`$ workflow builtin configuration_install -- --commands --aliasses --bash-completion`
+`$ workflow builtin configuration_install -- --commands --bash-completion`
 
 The output of the command explains what has been done and it is
 recommended to carefully inspect it.  The help page of the command
@@ -49,16 +49,14 @@ workflow builtin configuration_install : install or upgrade the workflow scripts
 
 options:
 
-    --aliasses         configure the grc aliases in .bashrc if they are not there yet.
     --bash-completion  configure bash completion in .bashrc if they are not there yet.
     --commands         install or upgrade the command configuration to ~/bin.
     --path-in-bashrc   update .bashrc to include ~/bin in PATH.
 
-Note that grc configuration files will also be installed and configured.
+Colour configuration files remain in the project directory.
 ```
 
-The installation of the `grc` configuration files requires `sudo`
-access to be configured.
+Colour coding is automatic on a terminal; use `--no-color` to disable it.
 
 
 ## Use

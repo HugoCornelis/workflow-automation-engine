@@ -159,7 +159,7 @@ The `workflow` engine provides the following capabilities:
 - Simple creation of new projects, new _targets_, and new _commands_.
 - Integration with Bash completion enables browsing of
   project-specific _targets_, _commands_, and _configurations_.
-- Integration with `grc` for project-specific _keyword highlighting_.
+- Native project-specific _keyword highlighting_ using project-local colour rules. See the [native colour coding guide](docs/workflow-native-colour.md).
 - Support for multiple _roles_ for remote execution in Docker
   containers or `tmux` sessions.
 
@@ -214,8 +214,7 @@ Ubuntu.
 
 `workflow` and `vigilia` require several Perl and Python modules and
 they use [YAML](https://yaml.org/), [JSON](https://toml.io/en/) and
-[TOML](https://toml.io/en/) for configuration files[^1].  `workflow`
-also relies `grc` for colorized output.  Installation itself is
+[TOML](https://toml.io/en/) for configuration files[^1]. Installation itself is
 handled via `autotools` and `make` and requires `gcc` to compile C
 code.
 
@@ -227,7 +226,6 @@ sudo apt install automake
 sudo apt install docker.io
 sudo apt install jq
 sudo apt install gcc
-sudo apt install grc
 sudo apt install libclone-perl
 sudo apt install libexpect-perl
 sudo apt install libfile-chdir-perl

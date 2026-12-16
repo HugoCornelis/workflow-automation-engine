@@ -1,4 +1,4 @@
-# this file should be copied to /usr/share/grc/
+# Native workflow colour rules; keep this file in the project directory.
 #
 # Colors available for configuration are:
 #
@@ -10,14 +10,6 @@
 #    Magenta
 #    Cyan
 #    White
-#
-# add this at the top of /etc/grc.conf
-#
-#
-# # neurospaces workflow
-# (^|[/\w\.]+/)workflow
-# conf.workflow
-#
 #
 # targets
 # regexp=ccr(?!-workflow)

@@ -3130,7 +3130,7 @@ sub _builtin_project_gc_configuration_create
     my $project_name = shift;
 
     my $conf_gc_project_configuration
-	= "# this file should be copied to /usr/share/grc/
+	= "# Native workflow colour rules; keep this file in the project directory.
 #
 # Colors available for configuration are:
 #
@@ -3142,14 +3142,6 @@ sub _builtin_project_gc_configuration_create
 #    Magenta
 #    Cyan
 #    White
-#
-# add this at the top of /etc/grc.conf
-#
-#
-# # $project_name configuration
-# (^|[/\\w\\.]+/)$project_name-configuration
-# conf.$project_name-configuration
-#
 #
 # maintainance laptop according to the documentation
 regexp=laptop_slave
@@ -3227,7 +3219,7 @@ sub _builtin_project_gc_workflow_create
     my $project_name = shift;
 
     my $conf_gc_project_workflow
-	= "# this file should be copied to /usr/share/grc/
+	= "# Native workflow colour rules; keep this file in the project directory.
 #
 #    Black: \\u001b[30m.
 #    Red: \\u001b[31m.
@@ -3356,7 +3348,7 @@ The workflow automation engine offers the following functions:
 - Integration with `bash` completion allows exploring and browsing
   project specific _targets_, project specific _operations_ and project
   specific _configuration_.
-- Integration with `grc` for project specific _keyword highlighting_.
+- Native project-specific _keyword highlighting_ with project-local colour configuration files.
 - The use of different _roles_ allows operations to be executed remotely
   over an ssh session, in a Docker container or a `tmux` session.
 - Modular construction of complex worfklow that combine several
@@ -3369,14 +3361,14 @@ and its prerequisites by following the instructions available at:
 
 https://github.com/HugoCornelis/workflow-automation-engine/blob/master/README.md
 
-Typical prerequisites are `grc`, `yaml` related libraries and
+Typical prerequisites are `yaml` related libraries and
 developer tools such as `automake`.
 
 After installation of the workflow engine, use the following command
 from this directory to make this project configuration available to
 the workflow engine:
 
-`\$ workflow builtin configuration_install -- --commands --aliasses`
+`\$ workflow builtin configuration_install -- --commands`
 
 The output of the command explains what has been done and it is
 recommended to carefully inspect it.  The help page of the command
@@ -3388,17 +3380,15 @@ workflow builtin scripts_install : install or upgrade the workflow scripts for t
 
 options:
 
-    --aliasses         configure the grc aliases in .bashrc if they are not there yet.
     --bash-completion  configure bash completion in .bashrc if they are not there yet.
     --commands         install or upgrade the command configuration to ~/bin or ~/.local/bin.
     --engine           create a symbolic link to the workflow engine in ~/bin or ~/.local/bin.
     --path-in-bashrc   update .bashrc to include ~/bin or ~/.local/bin in PATH.
 
-Note that grc configuration files will also be installed and configured.
+Colour configuration files remain in the project directory.
 ```
 
-The installation of the `grc` configuration files requires `sudo`
-access to be configured.
+Colour coding is automatic on a terminal; use `--no-color` to disable it.
 
 
 ## Use

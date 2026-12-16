@@ -49,6 +49,8 @@ EXTRA_DIST = \
 	bin/workflow-files/conf.neurospaces-configuration \
 	bin/workflow-files/conf.neurospaces-workflow \
 	bin/workflow-files/conf.workflow \
+	configured-workflows/conf.automation-configuration \
+	configured-workflows/conf.automation-workflow \
 	bin/workflow-files/neurospaces-configuration \
 	cpan \
 	vigilia \

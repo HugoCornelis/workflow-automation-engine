@@ -119,8 +119,6 @@ workflow builtin configuration_install : install or upgrade the workflow scripts
 options:
 ~~~~~~~~
 
-    ``--aliasses``: configure the grc aliases in .bashrc if they are not there yet.
-
     ``--bash-completion``: configure bash completion in .bashrc if they are not there yet.
 
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
@@ -131,14 +129,13 @@ options:
 
     ``--git``: create a git repository for the workflow configuration.
 
-    ``--grc-configuration``: install symbolic links for grc configuration to color code the workflow output (requires sudo access).
-
     ``--path-in-bashrc``: update .bashrc to include ~/bin or ~/.local/bin in PATH.
 
     ``--report``: report on what is being done.
 
 
-Note that grc configuration files will also be installed and configured.
+Colour configuration files remain in the project directory. The old
+``--aliasses`` and ``--grc-configuration`` flags are accepted as no-ops.
 
 
 
