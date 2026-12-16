@@ -184,6 +184,28 @@ class WorkflowAdapterTests(unittest.TestCase):
         self.assertIn('ci evidence_keys_generate',
                       self.ns['ci_evidence_keys_generate_help']('ci evidence_keys_generate', []))
 
+    def test_three_assurance_workflows_are_scheduled_and_discoverable(self):
+        operations = ('prepare', 'sign', 'approve')
+        self.ns['_completor_generic_expander'] = lambda result: result
+        for name in operations:
+            self.ns['ci_assurance_' + name](['/tmp/report; echo INJECTION',
+                                             '--scope', 'approve; rm -rf /tmp/nope'])
+            self.assertIn('assurance-workflow.py', self.commands[-1][0])
+            self.assertIn(' ' + name + ' ', self.commands[-1][0])
+            self.assertIn("'/tmp/report; echo INJECTION'", self.commands[-1][0])
+            self.assertIn("'approve; rm -rf /tmp/nope'", self.commands[-1][0])
+            self.assertEqual(self.options[-1], {'propagate_exit_code': 1})
+            completion = self.ns['ci_assurance_' + name + '_completor'](
+                'ci assurance_' + name, [], {})
+            self.assertEqual(completion['operation_path'], ['ci', 'assurance_' + name])
+            self.assertIn('ci assurance_' + name,
+                          self.ns['ci_assurance_' + name + '_help'](
+                              'ci assurance_' + name, []))
+        self.assertIn('--confirm-approval', self.ns['ci_assurance_approve_completor'](
+            'ci assurance_approve', [], {})['option_descriptions'])
+        with self.assertRaises(ValueError):
+            self.ns['ci_assurance_prepare']([])
+
     def test_inventory_path_completion(self):
         self.ns['_completor_generic_expander'] = lambda obj: obj
         result = self.ns['ci_artifacts_inventory_completor']('ci artifacts_inventory', [], {})

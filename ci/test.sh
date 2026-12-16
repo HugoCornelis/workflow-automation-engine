@@ -136,6 +136,7 @@ if (( ! focused )); then
     run_step evidence-keys-regression python3 ci/tests/test-evidence-keys.py
     run_step requirements-trace-regression python3 ci/tests/test-requirements-trace.py
     run_step assurance-policy-regression python3 ci/tests/test-assurance-policy.py
+    run_step assurance-orchestration-regression python3 ci/tests/test-assurance-orchestration.py
     run_step docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
 fi
 
