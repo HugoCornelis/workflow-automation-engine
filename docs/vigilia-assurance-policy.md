@@ -106,3 +106,58 @@ accidental overwrites. The verifier authenticates the approval against the
 **externally supplied** approver key and repeats the complete evidence and
 policy checks. This is a technical approval attestation, not a substitute for
 organizational authority or independent review of test adequacy.
+
+## Explicit automation-workflow orchestration
+
+The three operations below are **separate trust boundaries**, not a single
+automatic promotion from passing tests to an approved claim. They require a
+previously completed `vigilia` run, and all input baselines and keys are passed
+explicitly. They can be used without GitHub/GitLab. The workflow adapter only
+schedules the Python orchestrator, allowing inspection and completion without
+loading or using private keys.
+
+```sh
+# 1. Prepare once, *before* sealing: independent trace verification, policy
+# assessment, optional strict policy gate, and SHA-256 integrity verification.
+automation-workflow ci assurance_prepare -- \
+  report_workflow-automation-engine \
+  --catalog ci/requirements/catalog.json \
+  --policy ci/requirements/assurance-policy.json --require-satisfied
+
+# 2. Sign with a separately controlled evidence-signing key. This repeats the
+# independent checks. It does NOT approve an assurance claim.
+automation-workflow ci assurance_sign -- \
+  report_workflow-automation-engine \
+  --catalog ci/requirements/catalog.json \
+  --policy ci/requirements/assurance-policy.json \
+  --private-key /secure/evidence-private.pem \
+  --public-key /trusted/evidence-public.pem --require-satisfied
+
+# 3. A separate, authorized reviewer explicitly issues an approval OUTSIDE the
+# sealed evidence report, using a distinct approver key.
+mkdir -m 700 /tmp/example-approvals
+automation-workflow ci assurance_approve -- \
+  report_workflow-automation-engine /tmp/example-approvals \
+  --trusted-catalog ci/requirements/catalog.json \
+  --trusted-policy ci/requirements/assurance-policy.json \
+  --evidence-public-key /trusted/evidence-public.pem \
+  --approver-private-key /secure/reviewer-private.pem \
+  --approver-public-key /trusted/reviewer-public.pem \
+  --approver-id reviewer.example \
+  --scope 'Approved for precisely the referenced run and requirements' \
+  --confirm-approval
+```
+
+The tool fails closed on existing or partial output: it **does not retry or
+silently overwrite** a trace, assessment, manifest, signature, or approval.
+If a stage fails after producing preliminary files, preserve that directory
+for diagnostics and start a fresh test/report run. By default a prepared report
+may have an unsatisfied policy verdict, because failed executions still require
+integrity evidence. Use `--require-satisfied` for a strict assurance gate; no
+unsatisfied report can be *approved* regardless of that flag.
+
+The reviewer must establish trust in the signer and reviewer public keys
+*outside* the evidence archive and decide whether the evidence is adequate.
+`--confirm-approval` is a deliberate issuance guard, not an authorization
+mechanism. The signed record must be independently verified and governed under
+an organizational approval policy. It never indicates regulatory certification.

@@ -627,3 +627,80 @@ def ci_evidence_artifact_verify_zip_help(command, argv):
             '  Pass tool options after --; source and signing keys are explicit.\n'
             '  Key generation must use --directory outside source and CI artifacts.\n'
             '  No key material or evidence is changed by --dry-run.\n')
+
+
+# Three explicitly separated assurance operations. The Python orchestrator
+# performs independent validation at each boundary; workflow only schedules
+# one process and preserves its exit status. No key is opened at load time.
+def _ci_assurance_schedule(operation, argv):
+    arguments = list(argv or [])
+    if not arguments or arguments[0].startswith('--'):
+        raise ValueError(f'assurance_{operation} requires an explicit report directory')
+    _ci_evidence_schedule('assurance-workflow.py', operation, arguments)
+
+
+def ci_assurance_prepare(argv):
+    _ci_assurance_schedule('prepare', argv)
+
+
+def ci_assurance_sign(argv):
+    _ci_assurance_schedule('sign', argv)
+
+
+def ci_assurance_approve(argv):
+    _ci_assurance_schedule('approve', argv)
+
+
+def _ci_assurance_completor(name, argv, analysis):
+    common = {
+        '--catalog': 'Independent requirements catalog baseline',
+        '--policy': 'Independent assurance policy baseline',
+        '--require-satisfied': 'Require satisfied mandatory assurance policy',
+    }
+    if name == 'assurance_sign':
+        common.update({'--private-key': 'Evidence-signing private key outside report',
+                       '--public-key': 'Independently trusted evidence public key'})
+    elif name == 'assurance_approve':
+        common = {
+            '--trusted-catalog': 'Independently trusted requirements catalog',
+            '--trusted-policy': 'Independently trusted assurance policy',
+            '--evidence-public-key': 'Trusted evidence-signing public key',
+            '--approver-private-key': 'Separate reviewer private key',
+            '--approver-public-key': 'Independently trusted reviewer public key',
+            '--approver-id': 'Explicit reviewer identifier',
+            '--scope': 'Exact statement of approval scope',
+            '--confirm-approval': 'Explicit approval authorization (required)',
+        }
+    return _ci_complete(['ci', name], argv, analysis, common)
+
+
+def ci_assurance_prepare_completor(command, argv, analysis):
+    return _ci_assurance_completor('assurance_prepare', argv, analysis)
+
+
+def ci_assurance_sign_completor(command, argv, analysis):
+    return _ci_assurance_completor('assurance_sign', argv, analysis)
+
+
+def ci_assurance_approve_completor(command, argv, analysis):
+    return _ci_assurance_completor('assurance_approve', argv, analysis)
+
+
+def ci_assurance_prepare_help(command, argv):
+    return (f'{command}: Generate and verify trace and policy, seal and verify report.\n'
+            '  Requires REPORT, --catalog PATH and --policy PATH after --.\n'
+            '  Optional --require-satisfied; does not sign or approve evidence.\n'
+            '  Existing or partially prepared report output is never overwritten.\n')
+
+
+def ci_assurance_sign_help(command, argv):
+    return (f'{command}: Validate and Ed25519-sign an already sealed report.\n'
+            '  Requires REPORT, --catalog, --policy, --private-key and --public-key.\n'
+            '  Does not approve a claim; requires external trusted baselines.\n')
+
+
+def ci_assurance_approve_help(command, argv):
+    return (f'{command}: Issue detached independent assurance approval.\n'
+            '  Requires REPORT APPROVAL_DIR, trusted policy/catalog, separate keys,\n'
+            '  --approver-id, --scope and explicit --confirm-approval after --.\n'
+            '  Never invoked automatically by CI or by evidence signing.\n')
