@@ -286,6 +286,152 @@ our $global_target;
 our $global_operation;
 
 
+# BEGIN NATIVE COLOUR PACKAGE (also loaded in isolation by focused tests)
+package Engine::Colour;
+
+use strict;
+use warnings;
+
+my %attributes = (
+    reset => 0, default => 39, normal => 0, bold => 1, dark => 2,
+    underline => 4, blink => 5, reverse => 7, concealed => 8,
+    map { (($_->[0] => $_->[1]), ('on_' . $_->[0] => $_->[1] + 10)) }
+        [black => 30], [red => 31], [green => 32], [yellow => 33],
+        [blue => 34], [magenta => 35], [cyan => 36], [white => 37],
+);
+
+sub configuration_load
+{
+    my ($filename) = @_;
+    my $result = { filename => $filename, rules => [], errors => [] };
+    return $result unless defined $filename && (-e $filename || -l $filename);
+    if (!-f $filename || !open(my $unused, '<', $filename))
+    {
+        push @{$result->{errors}}, "$filename: cannot read colour configuration";
+        return $result;
+    }
+    open(my $input, '<', $filename) or do {
+        push @{$result->{errors}}, "$filename: $!";
+        return $result;
+    };
+    my (%rule, $first, $bad);
+    my $error = sub {
+        my ($line, $message) = @_;
+        push @{$result->{errors}}, "$filename:$line: $message";
+        $bad = 1;
+    };
+    my $finish = sub {
+        return unless defined $first;
+        if (!exists $rule{regexp} || !length $rule{regexp} || !exists $rule{colours})
+        {
+            $error->($first, 'rule requires regexp and colours');
+        }
+        my $count = $rule{count} // 'once';
+        $error->($first, 'count must be once or more') unless $count =~ /\A(?:once|more)\z/;
+        my @styles;
+        for my $style (split /,/, ($rule{colours} // ''), -1)
+        {
+            my @names = grep { length } split /\s+/, $style;
+            if (@names == 1 && $names[0] eq 'unchanged') { push @styles, undef; next; }
+            if (!@names || grep { !exists $attributes{$_} } @names)
+            {
+                $error->($first, "unknown colour specification '$style'");
+                next;
+            }
+            push @styles, join(';', map { $attributes{$_} } @names);
+        }
+        my $regex;
+        if (!$bad)
+        {
+            # Never enable re 'eval'. Reject executable/recursive constructs,
+            # including those that Perl might otherwise accept as literals.
+            if ($rule{regexp} =~ /\(\?\??\{/)
+            {
+                $error->($first, 'executable regular expressions are not supported');
+            }
+            else
+            {
+                my $pattern = $rule{regexp};
+                $regex = eval { no re 'eval'; qr/$pattern/ };
+                if ($@) { my $message = $@; $message =~ s/\s+\z//; $error->($first, "invalid regexp: $message"); }
+            }
+        }
+        push @{$result->{rules}}, { regexp => $regex, styles => \@styles, count => $count } unless $bad;
+        %rule = (); undef $first; $bad = 0;
+    };
+    while (my $line = <$input>)
+    {
+        $line =~ s/\r?\n\z//;
+        next if $line =~ /^\s*(?:#.*)?$/;
+        if ($line =~ /^\s*-\s*$/) { $finish->(); next; }
+        $first //= $.;
+        if ($line =~ /^\s*(regexp|colours|count)=(.*)$/)
+        {
+            my ($key, $value) = ($1, $2);
+            $error->($., "duplicate directive $key") if exists $rule{$key};
+            $rule{$key} = $value;
+        }
+        else { $error->($., 'unsupported colour configuration directive'); }
+    }
+    $finish->();
+    close $input;
+    return $result;
+}
+
+sub colourise_line
+{
+    my ($configuration, $line) = @_;
+    return $line unless $configuration && @{$configuration->{rules}} && length $line;
+    # Do not interpret existing ANSI/control sequences or binary data.
+    return $line if $line =~ /[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f]/;
+    my $ending = $line =~ s/(\n)\z// ? $1 : '';
+    my @styles;
+    for my $rule (@{$configuration->{rules}})
+    {
+        my $regex = $rule->{regexp};
+        pos($line) = 0;
+        while ($line =~ /$regex/g)
+        {
+            my @start = @-;
+            my @end = @+;
+            # Index 0 is the entire match; subsequent entries are captures.
+            # Later rules (and later captures) override earlier styles.
+            for my $group (0 .. $#{$rule->{styles}})
+            {
+                my $style = $rule->{styles}[$group];
+                next unless defined $style && defined $start[$group] && defined $end[$group]
+                    && $start[$group] >= 0 && $end[$group] > $start[$group];
+                @styles[$start[$group] .. $end[$group]-1] = ($style) x ($end[$group]-$start[$group]);
+            }
+            last if $rule->{count} eq 'once';
+        }
+    }
+    return $line . $ending unless @styles;
+    my ($output, $active) = ('', '');
+    for my $i (0 .. length($line)-1)
+    {
+        my $style = $styles[$i] // '';
+        if ($style ne $active)
+        {
+            $output .= "\e[0m" if length $active;
+            $output .= "\e[${style}m" if length $style;
+            $active = $style;
+        }
+        $output .= substr($line, $i, 1);
+    }
+    $output .= "\e[0m" if length $active;
+    return $output . $ending;
+}
+
+sub colourise_text
+{
+    my ($configuration, $text) = @_;
+    return $text unless $configuration && @{$configuration->{rules}};
+    return join '', map { colourise_line($configuration, $_) } split /(?<=\n)/, $text;
+}
+
+# END NATIVE COLOUR PACKAGE
+
 package AI::OpenAI;
 
 use strict;
