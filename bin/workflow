@@ -6031,6 +6031,57 @@ sub builtin_configuration_browse
     return '';
 }
 
+# Build a completion tree for the arguments already before the cursor.
+# The first -- separates workflow options from the builtin's arguments;
+# a second -- is a configuration browser argument in its own right.
+sub _builtin_colour_completion_arguments
+{
+    my ($arguments, $analysis) = @_;
+    my @completed = @$arguments;
+    splice @completed, 0, 2;
+    pop @completed if @completed && ($analysis->{string_before_point} // '') !~ /\s\z/;
+    my @builtin_arguments = @completed;
+    shift @builtin_arguments if @builtin_arguments && $builtin_arguments[0] eq '--';
+    return (\@completed, \@builtin_arguments);
+}
+
+sub _builtin_colour_completion_tree
+{
+    my ($completed, $candidates) = @_;
+    for my $argument (reverse @$completed)
+    {
+        $candidates = { $argument => $candidates };
+    }
+    return $candidates;
+}
+
+sub builtin_configuration_browse_completor
+{
+    my ($operation_name, $arguments, $analysis) = @_;
+    my ($completed, $browser_arguments) = _builtin_colour_completion_arguments($arguments, $analysis);
+
+    # Use the already loaded configuration, not a subprocess or an eval of
+    # arbitrary browser arguments. Complete literal hash paths only.
+    my $configuration = $main::global_technical_project_configuration;
+    for my $argument (@$browser_arguments)
+    {
+        if (ref $configuration ne 'HASH' || !exists $configuration->{$argument}
+            || $argument =~ /\A(?:--|-1|-2|-3)\z/)
+        {
+            $configuration = undef;
+            last;
+        }
+        $configuration = $configuration->{$argument};
+    }
+
+    my $candidates = {};
+    if (ref $configuration eq 'HASH')
+    {
+        $candidates = { map { $_ => '' } (keys %$configuration, qw(-- -1 -2 -3)) };
+    }
+    return _builtin_colour_completion_tree($completed, $candidates);
+}
+
 sub builtin_configuration_browse_help
 {
     my $command = shift;
@@ -6051,6 +6102,14 @@ sub builtin_colour_configuration_validate
     warn "$_\n" for @{$configuration->{errors}};
     die "Invalid colour configuration\n" if @{$configuration->{errors}};
     return '';
+}
+
+sub builtin_colour_configuration_validate_completor
+{
+    my ($operation_name, $arguments, $analysis) = @_;
+    my ($completed, $validation_arguments) = _builtin_colour_completion_arguments($arguments, $analysis);
+    my $candidates = @$validation_arguments ? {} : { workflow => '', configuration => '' };
+    return _builtin_colour_completion_tree($completed, $candidates);
 }
 
 sub builtin_colour_configuration_validate_help
@@ -17373,6 +17432,41 @@ sub main
 }
 
 
+# Getopt::Long registrations are internal references/callbacks, not YAML
+# data. Report their current values without invoking callbacks or exporting
+# Perl-specific reference types.
+sub global_options_values
+{
+    my ($registrations, $options) = @_;
+    my %values;
+    for my $specification (keys %$registrations)
+    {
+        my $binding = $registrations->{$specification};
+        if (ref $binding eq 'SCALAR')
+        {
+            $values{$specification} = $$binding;
+        }
+        elsif ($specification eq 'no-color')
+        {
+            $values{$specification} = ($options->{option_colour} eq 'never') ? 1 : 0;
+        }
+        elsif ($specification =~ /\Ad{2,9}\z/)
+        {
+            $values{$specification} = $options->{option_details};
+        }
+        elsif ($specification =~ /\Av{2,9}\z/)
+        {
+            $values{$specification} = $options->{option_verbose};
+        }
+        else
+        {
+            # A future callback may not have a corresponding stored value.
+            $values{$specification} = '(callback)';
+        }
+    }
+    return \%values;
+}
+
 sub parse_command_line
 {
     my $result = GetOptionsFromArray(\@ARGV, %$global_options);
@@ -17568,7 +17662,7 @@ options:
     {
 	use YAML::PP;
 
-	print YAML::PP::Dump( { "global_options" => $global_options, }, );
+	print YAML::PP::Dump( { "global_options" => global_options_values($global_options, $global_execution_context->{options}), }, );
 
 	exit 0;
     }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Native workflow colour regression: production package and real CLI."""
+import json
 import os
 from pathlib import Path
 import pty
@@ -52,14 +53,22 @@ class ColourTests(unittest.TestCase):
         return self.perl(code, filename, data=text).stdout
 
     def test_existing_rules(self):
-        files = sorted((ROOT / 'bin/workflow-files').glob('conf.*'))
-        files += sorted((ROOT / 'configured-workflows').glob('conf.*'))
-        files += sorted((ROOT / 'vigilia/specifications/workflow-configurations/feature-testing').glob('conf.*'))
-        self.assertEqual(len(files), 7)
+        # Check the shipped fixtures, not arbitrary local conf.* files (for
+        # example, editor backups or project-generated configurations).
+        expected = {
+            'bin/workflow-files/conf.neurospaces-configuration': 13,
+            'bin/workflow-files/conf.neurospaces-workflow': 16,
+            'bin/workflow-files/conf.workflow': 11,
+            'configured-workflows/conf.automation-configuration': 13,
+            'configured-workflows/conf.automation-workflow': 16,
+            'vigilia/specifications/workflow-configurations/feature-testing/conf.feature-testing-configuration': 13,
+            'vigilia/specifications/workflow-configurations/feature-testing/conf.feature-testing-workflow': 17,
+        }
         result = self.perl('for (@ARGV) { my $c=Engine::Colour::configuration_load($_); '
                            'die join("\\n", @{$c->{errors}}) if @{$c->{errors}}; '
-                           'print scalar(@{$c->{rules}}), "\\n"; }', *files)
-        self.assertEqual(sum(map(int, result.stdout.split())), 99)
+                           'print scalar(@{$c->{rules}}), "\\n"; }',
+                           *(ROOT / filename for filename in expected))
+        self.assertEqual(list(map(int, result.stdout.split())), list(expected.values()))
 
     def test_order_count_and_capture_groups(self):
         rules = 'regexp=(foo)(bar)\ncolours=green bold,red,blue\n-\nregexp=bar\ncolours=yellow\ncount=once\n'
@@ -208,6 +217,44 @@ class RealWorkflowTests(unittest.TestCase):
         result = self.cli('--color=always', '--export-sh=' + str(output), 'builtin', 'configuration_fetch')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(b'\x1b', output.read_bytes())
+
+    def test_help_options_values(self):
+        for args, mode, disabled in [(('--color=always',), 'always', 0),
+                                     (('--no-color',), 'never', 1)]:
+            result = self.cli(*args, '-dd', '-vv', '--help-options')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b'\x1b', result.stdout)
+            # Use the engine's own YAML dependency to verify portable data,
+            # including scalar bindings and the values behind callbacks.
+            decoded = subprocess.run(['perl', '-MYAML::PP', '-MJSON::PP', '-e',
+                                      'local $/; print JSON::PP::encode_json(YAML::PP::Load(<STDIN>));'],
+                                     input=result.stdout, capture_output=True, check=True, timeout=10)
+            options = json.loads(decoded.stdout)['global_options']
+            self.assertEqual(options['color=s'], mode)
+            self.assertEqual(options['no-color'], disabled)
+            self.assertEqual(options['d|details+'], 2)
+            self.assertEqual(options['dd'], 2)
+            self.assertEqual(options['v|verbose+'], 2)
+            self.assertEqual(options['vv'], 2)
+
+    def test_new_builtin_completions(self):
+        def complete(suffix):
+            line = 'colourtest-workflow builtin ' + suffix
+            result = self.cli('--color=always', '--bash-completion', line,
+                              str(len(line.split()) if line.endswith(' ') else len(line.split()) - 1),
+                              str(len(line)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b'please_implement', result.stdout)
+            self.assertNotIn(b'\x1b', result.stdout)
+            return set(result.stdout.decode().split())
+
+        self.assertIn('targets', complete('configuration_browse '))
+        self.assertTrue({'--', '-1', '-2', '-3', 'targets'} <= complete('configuration_browse -- '))
+        self.assertIn('builtin', complete('configuration_browse -- targets '))
+        self.assertEqual(complete('configuration_browse -- -- '), set())
+        self.assertEqual(complete('colour_configuration_validate '), {'workflow', 'configuration'})
+        self.assertEqual(complete('colour_configuration_validate -- '), {'workflow', 'configuration'})
+        self.assertEqual(complete('colour_configuration_validate configuration '), set())
 
     def test_dry_run_and_browser(self):
         plain = self.cli('--no-color', '--dry-run', 'builtin', 'configuration_fetch')

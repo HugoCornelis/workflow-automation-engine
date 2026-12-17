@@ -138,6 +138,11 @@ myproject-configuration --color=always --
 myproject-workflow --color=always builtin configuration_browse -- --
 ```
 
+Bash completion for `builtin configuration_browse` uses the already loaded
+configuration for literal hash paths and offers the standard browser depth
+options after the workflow argument separator. `builtin colour_configuration_validate`
+completes its two valid arguments, `workflow` and `configuration`.
+
 An existing third-party configuration script need not be modified to keep
 working. To highlight its browser output without regenerating the configuration,
 use the engine's `configuration_browse` builtin as above, or invoke the
@@ -187,6 +192,10 @@ WORKFLOW_COLOUR_REQUIRE_INTEGRATION=1 python3 ci/tests/test-workflow-native-colo
 bin/vigilia --module 40_workflow-automator/51_native-colour.module.yml
 make check
 ```
+
+The fixture test checks the seven shipped configuration paths and ignores local
+`conf.*` backups or generated files. `--help-options` reports plain YAML values,
+not Perl references or executable option callbacks.
 
 The first command exercises the actual internal colour package using core Perl,
 and exercises the full CLI if its normal dependencies are available. The
