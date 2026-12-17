@@ -1,18 +1,13 @@
 FROM debian:bookworm
 
-RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 upgrade -y && \
-    rm -rf /var/lib/apt/lists/*
-RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y apt-utils && \
-    rm -rf /var/lib/apt/lists/*
-RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
-    locales && \
-    rm -rf /var/lib/apt/lists/*
+COPY vigilia/specifications/dockerfiles/apt-install.sh /usr/local/bin/vigilia-apt-install
 
-RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
+RUN sh /usr/local/bin/vigilia-apt-install upgrade
+RUN sh /usr/local/bin/vigilia-apt-install install apt-utils
+RUN sh /usr/local/bin/vigilia-apt-install install \
+    locales
+
+RUN sh /usr/local/bin/vigilia-apt-install install \
     automake \
     binutils-dev \
     build-essential \
@@ -27,15 +22,13 @@ RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
     net-tools \
     screen \
     socat \
-    sudo && \
-    rm -rf /var/lib/apt/lists/*
+    sudo
 
 # removed from debian bookworm
 # see https://www.reddit.com/r/debian/comments/14fjgus/need_help_installing_openjdk11_on_debian_12/
 #    openjdk-11-jre-headless \
 
-RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     chrpath \
     cryptsetup-bin \
     debianutils \
@@ -60,11 +53,9 @@ RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
     wget \
     xterm \
     xz-utils \
-    zstd && \
-    rm -rf /var/lib/apt/lists/*
+    zstd
 
-RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     libexpect-perl \
     libfile-chdir-perl \
     libfile-find-rule-perl-perl \
@@ -74,19 +65,16 @@ RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
     libnet-ip-perl \
     libtoml-perl \
     libyaml-perl \
-    grc && \
-    rm -rf /var/lib/apt/lists/*
+    grc
 
-RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     efitools \
     gnu-efi \
     gnupg-pkcs11-scd \
     gnutls-bin \
     gpg \
     libengine-pkcs11-openssl \
-    sbsigntool && \
-    rm -rf /var/lib/apt/lists/*
+    sbsigntool
 
 RUN sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen
 ENV LANG en_US.UTF-8
