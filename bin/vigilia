@@ -473,7 +473,7 @@ sub command_line_dispatch
     if ($harness_command eq 'images-build')
     {
         # Keep terminal control sequences out of redirected console output.
-        $reporter_options->{configuration} = images_build_console_configuration();
+        $reporter_options->{configuration} = main::images_build_console_configuration();
         $reporter_options->{configuration}->{plain_output} = ! -t $global_fd_output;
         $reporter_options->{image_preparation} = 1;
         $default_reporter = Heterarch::Test::Reporting->new_with_transcript(

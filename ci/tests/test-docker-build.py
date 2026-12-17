@@ -429,7 +429,9 @@ print JSON::PP->new->encode($global_test_report);
 
 # Exercise actual reporter classes and the Docker integration without
 # loading the unrelated YAML, Expect and workflow application dependencies.
-# Full CLI tests below additionally cover discovery and dispatch when installed.
+# Keep the real dispatcher in its original package, too, so package
+# integration regressions are caught even without the full application.
+# Full CLI tests below additionally cover discovery when installed.
 def reporter_driver():
     source = (ROOT / "bin/vigilia").read_text()
     def section(start, end):
@@ -437,6 +439,8 @@ def reporter_driver():
         return source[a:source.index(end, a)]
     base = section("package Heterarch::Test::Reporting;\n", "sub _differences_report\n")
     classes = section("package Heterarch::Test::Reporting::ConsoleWindow;\n", "package Utilities;\n")
+    directory_create = section("sub _reporting_directory_create\n", "sub _report_error_summary\n")
+    dispatch = section("package CommandLineDispatcher;\n", "sub command_line_application_initialize\n")
     library_configuration = section("my $global_console_window_library_configuration\n",
                                     "my $global_configuration_initialized")
     image_configuration = section("sub images_build_console_configuration\n",
@@ -449,6 +453,8 @@ use IO::File;
 use JSON::PP;
 use Neurospaces::Tester::DockerBuild;
 my ($dir, $mode, $tty, $twice) = @ARGV;
+my $option_console_type = $mode;
+my $global_fd_output;
 my $global_console_width = 120;
 my $global_test_report = { description => { package => { name => 'fixture' } } };
 my $global_error_count = 0;
@@ -469,17 +475,12 @@ sub record_docker_build_result {
     my ($result, %scope) = @_;
     push @records, Neurospaces::Tester::DockerBuild::evidence_record($result, $dir, %scope);
 }
-''' + library_configuration + image_configuration + base + classes + r'''
+''' + library_configuration + image_configuration + dispatch + base + directory_create + classes + r'''
 package Heterarch::Test::ExecutionContext::Harness::Docker;
 ''' + build + r'''
 package main;
-open my $console, '>&', \*STDOUT or die $!;
-my $config = images_build_console_configuration();
-$config->{plain_output} = !$tty;
-my $reporter = Heterarch::Test::Reporting->new_with_transcript($mode, {
-    configuration => $config, fd_output => $console, image_preparation => 1,
-});
-$reporter->run_with_stdout_captured(sub {
+sub run_fixture {
+    my ($definition, $command, $arguments, $reporter) = @_;
     $reporter->report_terminal_output("Live log: $dir/linear_log.txt\n");
     $reporter->set_progress_total($twice ? 2 : 1);
     images_build_report_progress($reporter, 0, $twice ? 2 : 1);
@@ -493,7 +494,25 @@ $reporter->run_with_stdout_captured(sub {
     }
     $reporter->end();
     $reporter->report_terminal_output("Completed fixture\n");
-});
+}
+if ($tty) {
+    # Exercise the cursor-control renderer using a forced terminal
+    # configuration; the other cases use the production dispatcher.
+    open my $console, '>&', \*STDOUT or die $!;
+    my $config = images_build_console_configuration();
+    $config->{plain_output} = 0;
+    my $reporter = Heterarch::Test::Reporting->new_with_transcript($mode, {
+        configuration => $config, fd_output => $console, image_preparation => 1,
+    });
+    $reporter->run_with_stdout_captured(sub { run_fixture({}, 'images-build', [], $reporter) });
+}
+else {
+    my $help = 0;
+    my $dispatcher = bless {command_configuration => {known_commands => {
+        'images-build' => {executor => 'main::run_fixture', options => {'help!' => \$help}},
+    }}}, 'CommandLineDispatcher';
+    $dispatcher->command_line_dispatch('images-build', []);
+}
 open my $json, '>', "$dir/builds.json" or die $!;
 print {$json} JSON::PP->new->canonical->encode(\@records);
 close $json or die $!;
