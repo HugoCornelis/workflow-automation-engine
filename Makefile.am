@@ -52,7 +52,8 @@ EXTRA_DIST = \
 	vigilia \
 	license.txt \
 	cpu_trace_2_timeline.md \
-	docs/vigilia-junit.md
+	docs/vigilia-junit.md \
+	docs/vigilia-docker-preparation.md
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 

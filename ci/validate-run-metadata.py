@@ -10,6 +10,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import hashlib
 import re
 from pathlib import Path
 import sys
@@ -100,9 +101,9 @@ def validate_source_and_executor(metadata):
             require(isinstance(modules, dict), "missing executor module identities")
             for name in ("result_recorder", "junit", "provenance"):
                 _digest_identity(modules.get(name), f"executor module {name}")
-            if "docker_provenance" in modules:
-                _digest_identity(modules["docker_provenance"],
-                                 "executor module docker_provenance")
+            for name in ("docker_provenance", "docker_build"):
+                if name in modules:
+                    _digest_identity(modules[name], f"executor module {name}")
 
 
 
@@ -159,6 +160,86 @@ def validate_docker_provenance(metadata, require_complete=False):
                     f"invalid {label} repository digest")
 
 
+def validate_docker_builds(metadata, directory):
+    docker = (metadata.get("environment") or {}).get("docker") or {}
+    builds = docker.get("builds", [])
+    require(isinstance(builds, list), "Docker builds must be an array")
+    if builds and metadata.get("executor", {}).get("status") == "recorded":
+        require("docker_build" in metadata["executor"]["modules"],
+                "Docker builds require the loaded Docker build module identity")
+    originals = {}
+    for number, build in enumerate(builds, 1):
+        label = f"Docker build record {number}"
+        require(isinstance(build, dict), f"{label} must be an object")
+        build_id = build.get("build_id")
+        require(type(build_id) is int and build_id > 0, f"invalid {label} ID")
+        for field in ("reused", "ok", "pull"):
+            require(type(build.get(field)) is int and build[field] in (0, 1),
+                    f"invalid {label} {field}")
+        for field in ("image", "dockerfile", "context", "harness_id", "module", "scope"):
+            require(isinstance(build.get(field), str), f"invalid {label} {field}")
+        require(build.get("cache") in ("normal", "no-cache")
+                and build.get("recovery") in ("apt", "none"), f"invalid {label} policy")
+        utc_timestamp(build.get("observed_at"), f"{label} observed_at")
+        if "dockerfile_sha256" in build:
+            require(isinstance(build["dockerfile_sha256"], str)
+                    and re.fullmatch(r"[a-f0-9]{64}", build["dockerfile_sha256"]),
+                    f"invalid {label} Dockerfile digest")
+        if build["ok"]:
+            require(isinstance(build.get("image_id"), str)
+                    and re.fullmatch(r"sha256:[a-f0-9]{64}", build["image_id"]),
+                    f"invalid {label} immutable image ID")
+        else:
+            require(isinstance(build.get("error"), str) and build["error"],
+                    f"missing {label} error")
+        attempts = build.get("attempts")
+        require(isinstance(attempts, list) and len(attempts) <= 2,
+                f"invalid {label} attempts")
+        if build["reused"]:
+            require(not attempts and build_id in originals,
+                    f"{label} reuse must refer to an earlier build without new attempts")
+            previous = originals[build_id]
+            for field in ("ok", "image", "dockerfile", "context", "cache", "recovery",
+                          "pull", "image_id", "dockerfile_sha256"):
+                require(build.get(field) == previous.get(field),
+                        f"inconsistent {label} reused {field}")
+            continue
+        require(build_id not in originals, f"duplicate {label} ID")
+        originals[build_id] = build
+        require(not build["ok"] or attempts, f"successful {label} without an attempt")
+        for index, attempt in enumerate(attempts, 1):
+            require(isinstance(attempt, dict) and attempt.get("number") == index,
+                    f"invalid {label} attempt ordering")
+            require(type(attempt.get("raw_status")) is int,
+                    f"invalid {label} wait status")
+            require(type(attempt.get("no_cache")) is int and attempt["no_cache"] in (0, 1)
+                    and attempt.get("pull") == build["pull"], f"invalid {label} attempt policy")
+            utc_timestamp(attempt.get("started_at"), f"{label} attempt started_at")
+            log = attempt.get("log")
+            require(isinstance(log, dict), f"missing {label} attempt log")
+            expected = f"docker-builds/build-{build_id:06d}-attempt-{index:02d}.log"
+            require(log.get("path") == expected, f"invalid {label} attempt log path")
+            path = artifact_path(directory, expected)
+            try:
+                content = path.read_bytes()
+            except OSError as error:
+                raise MetadataError(f"cannot read {label} attempt log: {error}") from error
+            require(log.get("size") == len(content)
+                    and log.get("sha256") == hashlib.sha256(content).hexdigest(),
+                    f"{label} attempt log digest/size mismatch")
+        if len(attempts) == 2:
+            require(build["cache"] == "normal" and build["recovery"] == "apt"
+                    and attempts[0]["raw_status"] != 0 and not attempts[0]["no_cache"]
+                    and attempts[0].get("recovery_reason") and attempts[1]["no_cache"],
+                    f"invalid {label} retry transition")
+        if attempts:
+            require(attempts[0]["no_cache"] == int(build["cache"] == "no-cache"),
+                    f"inconsistent {label} initial cache policy")
+        if build["ok"]:
+            require(attempts[-1]["raw_status"] == 0, f"successful {label} with failed attempt")
+
+
+
 def validate(filename, require_docker=False, require_source_executor=False):
     metadata = read_json(filename)
     require(isinstance(metadata, dict), "run.json must contain a JSON object")
@@ -207,6 +288,7 @@ def validate(filename, require_docker=False, require_source_executor=False):
     require(artifacts.get("results_jsonl") == "results.jsonl",
             "unexpected journal artifact path")
     directory = filename.parent
+    validate_docker_builds(metadata, directory)
     for name in ("results_jsonl", "report_yml", "junit_xml", "requirements_index"):
         if name in artifacts:
             artifact_path(directory, artifacts[name])
@@ -249,6 +331,9 @@ def validate(filename, require_docker=False, require_source_executor=False):
             f"run.json counts disagree with journal: {result_counts} != {dict(counts)}")
     require(exit_code != 0 or (counts["failed"] == 0 and counts["error"] == 0),
             "exit_code 0 cannot describe failed or erroneous results")
+    docker = (metadata.get("environment") or {}).get("docker") or {}
+    require(exit_code != 0 or all(build["ok"] for build in docker.get("builds", [])),
+            "exit_code 0 cannot describe a failed Docker build")
     return {"status": status, "exit_code": exit_code,
             "run_id": run_id, "journal_records": counts["journal_records"]}
 

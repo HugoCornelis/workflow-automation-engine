@@ -1,12 +1,13 @@
 FROM debian:bookworm
 
-RUN apt-get update
-RUN apt-get upgrade -y
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y apt-utils
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+COPY vigilia/specifications/dockerfiles/apt-install.sh /usr/local/bin/vigilia-apt-install
+
+RUN sh /usr/local/bin/vigilia-apt-install upgrade
+RUN sh /usr/local/bin/vigilia-apt-install install apt-utils
+RUN sh /usr/local/bin/vigilia-apt-install install \
     locales
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     automake \
     binutils-dev \
     build-essential \
@@ -27,7 +28,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
 # see https://www.reddit.com/r/debian/comments/14fjgus/need_help_installing_openjdk11_on_debian_12/
 #    openjdk-11-jre-headless \
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     chrpath \
     cryptsetup-bin \
     debianutils \
@@ -54,7 +55,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
     xz-utils \
     zstd
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     libexpect-perl \
     libfile-chdir-perl \
     libfile-find-rule-perl-perl \
@@ -66,7 +67,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
     libyaml-perl \
     grc
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     efitools \
     gnu-efi \
     gnupg-pkcs11-scd \
@@ -76,17 +77,17 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
     sbsigntool
 
 # packages required for testing of tmux
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     openssh-server \
     sshpass \
     tmux
 
 # packages required for testing of option_export_times
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     libfaketime
 
 # packages required for docker role testing
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN sh /usr/local/bin/vigilia-apt-install install \
     docker.io
 
 # The Docker-role assertions currently verify Docker's historical build output

@@ -3,9 +3,9 @@ FROM debian:bookworm
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Update system and install the required tools
-RUN apt-get update && \
-    apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends \
+COPY vigilia/specifications/dockerfiles/apt-install.sh /usr/local/bin/vigilia-apt-install
+
+RUN sh /usr/local/bin/vigilia-apt-install upgrade-install --no-install-recommends \
         apt-utils \
         automake \
         make \
@@ -31,8 +31,7 @@ RUN apt-get update && \
         openssh-server \
         sshpass \
         tmux \
-        libfaketime \
-    && rm -rf /var/lib/apt/lists/*
+        libfaketime
 
 # Set up locale
 #         locales \

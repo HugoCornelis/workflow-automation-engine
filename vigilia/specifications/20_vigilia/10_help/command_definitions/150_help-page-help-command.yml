@@ -20,6 +20,7 @@ command_tests:
           configuration-create Create an initial test configuration with instructions how to expand it to a full test suite.
           derive               Run a specification's conversion chain to derive timelines / benchmarks from a result.
           help                 Show the help page. 
+          images-build         Build selected Docker harness images without running tests or starting containers.
           module-create        Create a new module with the given name.
           module-renumber      Renumber the command_definitions of the given module.
           module-update        Update the given module with the given arguments and directives.
@@ -32,6 +33,10 @@ command_tests:
           --config-filename            The name of the file with the configuration (default is: ./vigilia.config).
           --console-type               The type of the console output (one of linear, multiplexer, status).
           --debugging                  Enable specific debugging options.
+          --docker-build-cache        Docker build cache policy: normal or no-cache (default normal).
+          --docker-build-recovery     Docker build recovery: apt or none (default apt).
+          --docker-build-pull         Always check for a newer base image (default disabled).
+          --docker-build-reuse        Reuse equivalent image build results within this invocation (default enabled).
           --dump-json                  Dump test specifications to json files (by default in '/tmp').
           --dump-perl                  Dump test specifications to perl files (by default in '/tmp').
           --dump-yaml                  Dump test specifications to yaml files (by default in '/tmp').

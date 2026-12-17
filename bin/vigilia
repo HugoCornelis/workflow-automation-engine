@@ -26,6 +26,7 @@ use Neurospaces::Tester;
 use Neurospaces::Tester::ResultRecorder;
 use Neurospaces::Tester::JUnit;
 use Neurospaces::Tester::DockerProvenance ();
+use Neurospaces::Tester::DockerBuild ();
 use Time::HiRes ();
 
 use POSIX qw( strftime );
@@ -45,6 +46,10 @@ my $option_dump_file_structured_yaml;
 my $option_email = defined $ENV{NEUROSPACES_HARNESS_OPTION_EMAIL} ? $ENV{NEUROSPACES_HARNESS_OPTION_EMAIL} : 0 ;
 my $option_help;
 my $option_images_clean;
+my $option_docker_build_cache = $ENV{VIGILIA_DOCKER_BUILD_CACHE} // 'normal';
+my $option_docker_build_recovery = $ENV{VIGILIA_DOCKER_BUILD_RECOVERY} // 'apt';
+my $option_docker_build_pull = $ENV{VIGILIA_DOCKER_BUILD_PULL} // 0;
+my $option_docker_build_reuse = $ENV{VIGILIA_DOCKER_BUILD_REUSE} // 1;
 my $option_input_command_tests = [];
 my $option_input_commands= [];
 my $option_input_modules = [];
@@ -130,6 +135,10 @@ options:
     --config-filename            The name of the file with the configuration (default is: $config_filename_default).
     --console-type               The type of the console output (one of " . (join ", ", sort keys %$global_reporter_classes) . ").
     --debugging                  Enable specific debugging options.
+    --docker-build-cache        Docker build cache policy: normal or no-cache (default normal).
+    --docker-build-recovery     Docker build recovery: apt or none (default apt).
+    --docker-build-pull         Always check for a newer base image (default disabled).
+    --docker-build-reuse        Reuse equivalent image build results within this invocation (default enabled).
     --dump-json                  Dump test specifications to json files (by default in '$default_specification_dump_directory').
     --dump-perl                  Dump test specifications to perl files (by default in '$default_specification_dump_directory').
     --dump-yaml                  Dump test specifications to yaml files (by default in '$default_specification_dump_directory').
@@ -181,8 +190,12 @@ options:
        option_configuration => {
 				options => {
 					    "config-filename=s" => \$option_config_filename,
-					    "console-type=s" => \$option_console_type,
+					    "console-type|console=s" => \$option_console_type,
 					    "debugging=s" => \$option_debugging,
+                                            "docker-build-cache=s" => \$option_docker_build_cache,
+                                            "docker-build-recovery=s" => \$option_docker_build_recovery,
+                                            "docker-build-pull!" => \$option_docker_build_pull,
+                                            "docker-build-reuse!" => \$option_docker_build_reuse,
 					    "dump-json!" => \$option_dump_json,
 					    "dump-perl!" => \$option_dump_perl,
 					    "dump-yaml!" => \$option_dump_yaml,
@@ -451,14 +464,25 @@ sub command_line_dispatch
 
     my $reporter_class = $global_reporter_classes->{$option_console_type}->{class};
 
-    my $default_reporter
-	= $reporter_class->new(
-			       {
-				configuration => $global_console_window_library_configuration,
-				fd_output => $global_fd_output,
-				capture_stdout => $capture_stdout,
-			       },
-			      );
+    my $reporter_options = {
+        configuration => $global_console_window_library_configuration,
+        fd_output => $global_fd_output,
+        capture_stdout => $capture_stdout,
+    };
+    my $default_reporter;
+    if ($harness_command eq 'images-build')
+    {
+        # Keep terminal control sequences out of redirected console output.
+        $reporter_options->{configuration} = main::images_build_console_configuration();
+        $reporter_options->{configuration}->{plain_output} = ! -t $global_fd_output;
+        $reporter_options->{image_preparation} = 1;
+        $default_reporter = Heterarch::Test::Reporting->new_with_transcript(
+            $option_console_type, $reporter_options);
+    }
+    else
+    {
+        $default_reporter = $reporter_class->new($reporter_options);
+    }
 
     # Some commands produce their primary result on STDOUT rather than
     # through the reporter.  The multiplexer reporter normally captures
@@ -543,8 +567,13 @@ sub parse_command_line
 
     my $arguments = shift;
 
+    my $image_command_first = @$arguments && $arguments->[0] eq 'images-build'
+        && !(@$arguments == 2 && $arguments->[1] eq '--help');
+    shift @$arguments if $image_command_first;
+
     my $option_result = parse_options($command_line_configuration, $arguments);
 
+    unshift @$arguments, 'images-build' if $image_command_first;
     my $command_result = parse_command($command_line_configuration, $arguments);
 
     if ($option_result eq 'help'
@@ -600,6 +629,16 @@ sub parse_options
     {
 	die "$0: Error in option processing";
     }
+
+    die "$0: --docker-build-cache must be normal or no-cache\n"
+        unless $option_docker_build_cache =~ /\A(?:normal|no-cache)\z/;
+    die "$0: --docker-build-recovery must be apt or none\n"
+        unless $option_docker_build_recovery =~ /\A(?:apt|none)\z/;
+    die "$0: VIGILIA_DOCKER_BUILD_PULL must be 0 or 1\n"
+        unless $option_docker_build_pull =~ /\A[01]\z/;
+
+    die "$0: VIGILIA_DOCKER_BUILD_REUSE must be 0 or 1\n"
+        unless $option_docker_build_reuse =~ /\A[01]\z/;
 
     # Exact module paths are alternatives to regex selection. Keep the
     # specification's native order and never interpolate user input in regex.
@@ -708,6 +747,10 @@ sub parse_options
 	   config_filename => $option_config_filename,
 	   console_type => $option_console_type,
 	   debugging => $option_debugging,
+           docker_build_cache => $option_docker_build_cache,
+           docker_build_recovery => $option_docker_build_recovery,
+           docker_build_pull => $option_docker_build_pull,
+           docker_build_reuse => $option_docker_build_reuse,
 	   dump_json => $option_dump_json,
 	   dump_perl => $option_dump_perl,
 	   dump_yaml => $option_dump_yaml,
@@ -2061,6 +2104,226 @@ sub harness_command_module_update
 }
 
 
+# Common discovery, exact/regex selection, and specification merging.
+sub load_test_library
+{
+    my ($arguments, $reporter) = @_;
+
+    # find all the test module files
+
+    my $test_library = Heterarch::Test::Library->new($global_config->{tests_directory}, $reporter, );
+
+    $test_library->tl_construct($arguments);
+
+    $test_library->tl_expand($reporter);
+
+    $test_library->tl_read_html
+	(
+	 {
+	  introduction_filename => $global_config->{introduction_filename},
+	 },
+	);
+
+    $test_library->tl_merge_modules($option_input_modules);
+
+    $test_library->tl_merge_commands($option_input_commands);
+
+    $test_library->tl_merge_command_tests($option_input_command_tests);
+
+    my $library_error = $test_library->tl_validate();
+
+    if ($library_error)
+    {
+	die "$0: *** Test Library Error: $library_error";
+    }
+
+    return $test_library;
+}
+
+
+$global_command_line_configuration->{command_configuration}->{known_commands}->{"images-build"}
+    = {
+       description => "Build selected Docker harness images without running tests or starting containers.",
+       executor => "main::harness_command_images_build",
+       help => {
+           synopsis => "$0 images-build [global options]",
+           usage => "Build Dockerfile-based module and command harness images. Select modules using --module or --regex-selector and --tags or --tag-query. Global Docker build/cache/recovery/pull/reuse options also apply. No test assertions, container starts, network changes, snapshots or cleanup are performed. Prebuilt-image harnesses are not built. Opaque custom build commands are rejected. Build reports use a fresh subdirectory of --reporting-directory. All console modes (--console-type or --console) write a live linear_log.txt.\n",
+       },
+       options => { "help!" => do { my $help; \$help; } },
+    };
+
+
+# Return only harnesses selected by the same module and command tag
+# predicates used during test execution. Do not enter the execution context
+# or invoke any preparation/reparation callback to discover the images.
+sub selected_docker_harnesses
+{
+    my ($modules) = @_;
+    my @selected;
+    Heterarch::Test::Element::index_tag_query_selection($modules)
+        if defined $global_tag_query_ast;
+
+    for my $module (@$modules)
+    {
+        next if $module->{disabled} || $module->{error};
+        next unless Heterarch::Test::Element::matches_tags($module, 0);
+        my @elements = ([$module, 'module']);
+        for my $command (@{$module->{command_definitions} // []})
+        {
+            next if $command->{disabled} || $command->{error};
+            next unless Heterarch::Test::Element::matches_tags($command, 1);
+            if (@$option_tags || defined $option_tag_query)
+            {
+                next unless grep { Heterarch::Test::Element::matches_tags($_, 1) }
+                    @{$command->{command_tests} // []};
+            }
+            push @elements, [$command, $command->{command_definition_path}
+                // $command->{description} // 'command'];
+        }
+        for my $entry (@elements)
+        {
+            my ($element, $scope) = @$entry;
+            my $class = ($element->{harnessing} // {})->{class};
+            next unless ref($class) eq 'HASH';
+            next unless ($class->{type} // '') =~
+                /\AHeterarch::Test::ExecutionContext::Harness::Docker(?:::(?:Remote|Image))?\z/;
+            push @selected, {
+                module => $module->{name}, scope => $scope, class => $class,
+            };
+        }
+    }
+    return \@selected;
+}
+
+
+# Use the common console-window formatter with image-specific fields
+# rather than showing test assertion counters for a preparation-only run.
+sub images_build_console_configuration
+{
+    use Storable ();
+    my $config = Storable::dclone($global_console_window_library_configuration);
+    my $width = $global_console_width > 48 ? $global_console_width : 48;
+    $config->{progress_bar}->{length} = $width;
+    $config->{progress_bar}->{formatter_options}->{suffix} = 'Image requests';
+    my @lines = (
+        ['message_progress',       '     Images: '],
+        ['message_module',         '     Module: '],
+        ['message_image',          '      Image: '],
+        ['message_info',           '      Phase: '],
+        ['message_process_output', '     Status: '],
+        ['message_warning',        '    Warning: '],
+        ['message_error',          '      Error: '],
+        ['end',                    '   Finished: '],
+    );
+    for my $i (0 .. $#lines)
+    {
+        my ($key, $prompt) = @{$lines[$i]};
+        $config->{$key} = {
+            formatter => 'cw_note', length => $width,
+            line_number => $i + 1, prompt => $prompt,
+        };
+    }
+    return $config;
+}
+
+
+sub images_build_report_progress
+{
+    my ($reporter, $completed, $total) = @_;
+    $reporter->report_message('message_progress',
+        "$completed/$total image preparation requests completed");
+    $reporter->report_progress('progress_bar', $completed) if $total;
+}
+
+
+sub harness_command_images_build
+{
+    my ($definition, $command, $arguments, $reporter) = @_;
+    $global_test_report->{global}->{status} = 'Running';
+    $global_test_report->{global}->{test_counters}->{current} =
+        { module_definition => 0, command_definition => 0, command_test => 0 };
+    $global_test_report->{global}->{test_counters}->{executed_totals} =
+        { %{$global_test_report->{global}->{test_counters}->{current}} };
+
+    $reporter->report_terminal_output(
+        "*** Info: Live build log: $global_config->{reporting_directory}/linear_log.txt\n");
+    $reporter->report_message('message_info', 'Discovering Docker harnesses');
+    my $library = load_test_library($arguments, $reporter);
+    my $selected = selected_docker_harnesses($library->{test_modules});
+    # Do not do any builds if specification discovery already failed.
+    report_exit({exit_code => 1, reporter => $reporter}) if $global_error_count;
+
+    my $buildable = grep { $_->{class}->{type} !~ /::Image\z/ } @$selected;
+    my $completed = 0;
+    $reporter->set_progress_total($buildable);
+    images_build_report_progress($reporter, $completed, $buildable);
+    my $previous_file = {};
+    for my $entry (@$selected)
+    {
+        my $class = $entry->{class};
+        my $docker = $class->{docker} // {};
+        if ($class->{type} =~ /::Image\z/)
+        {
+            $reporter->report_message('message_info',
+                "Skipping prebuilt image " . ($docker->{name_image} // '<unnamed>'));
+            next;
+        }
+        my $label = "$entry->{module} ($entry->{scope})";
+        $reporter->report_message('message_module', $label);
+        $reporter->report_message('message_image', $docker->{name_image} // '<unnamed>');
+        if (exists $class->{build} || !$docker->{dockerfile} || !$docker->{name_image})
+        {
+            $reporter->report_error_add({
+                context_path => $entry->{scope}, module_name => $entry->{module},
+                description => 'Docker image preparation',
+                error => 'images-build requires a declarative Dockerfile and image name; custom build commands are not executed',
+            });
+            images_build_report_progress($reporter, ++$completed, $buildable);
+            next;
+        }
+
+        my $image = $docker->{name_image};
+        my $file = $docker->{dockerfile};
+        if (exists $previous_file->{$image} && $previous_file->{$image} ne $file)
+        {
+            $reporter->report_message('message_warning',
+                "Image tag $image is also used by $previous_file->{$image}; this build replaces the tag.");
+        }
+        $previous_file->{$image} = $file;
+        $reporter->report_message('message_info', "Preparing Docker image $image for $label");
+        my $harness = Heterarch::Test::ExecutionContext::Harness::Docker->new(
+            $class, $class->{identifier});
+        my $result = $harness->_docker_build_image(
+            reporter => $reporter, module => $entry->{module}, scope => $entry->{scope});
+        unless ($result->{ok})
+        {
+            $reporter->report_error_add({
+                context_path => $entry->{scope}, module_name => $entry->{module},
+                description => 'Docker image preparation', error => $result->{error},
+            });
+        }
+        else
+        {
+            $reporter->report_message('message_info',
+                "Prepared Docker image $image ($result->{image_id})");
+        }
+        images_build_report_progress($reporter, ++$completed, $buildable);
+    }
+    if (!$buildable)
+    {
+        $reporter->report_error_add({
+            context_path => 'images-build', module_name => '<images-build>',
+            description => 'Docker image preparation',
+            error => 'No selected Dockerfile-based harness images to build',
+        });
+    }
+
+    $global_test_report->{global}->{status} = 'Finished';
+    $global_test_report->{global}->{time_end} = strftime("%Y-%m-%d %H:%M:%S", localtime(time()));
+    report_exit({exit_code => 0, reporter => $reporter});
+}
+
+
 $global_command_line_configuration->{command_configuration}->{known_commands}->{"run-tests"}
     = {
        description => "Run the tests, possibly with an executor that converts the tests rather than running them.",
@@ -2090,12 +2353,13 @@ sub harness_command_run_tests
         # Fail before running any test when this executable and its recorder
         # come from incompatible installations. Otherwise all tests could pass
         # yet the process would fail only during run.json finalization.
-        unless (Neurospaces::Tester::ResultRecorder->can('finish'))
+        unless (Neurospaces::Tester::ResultRecorder->can('finish')
+            && Neurospaces::Tester::ResultRecorder->can('record_docker_build'))
         {
             my $loaded = $INC{'Neurospaces/Tester/ResultRecorder.pm'}
                 // '<unknown location>';
             die "$0: incompatible ResultRecorder at '$loaded': missing "
-                . "finish() required by run.json; use matching source modules "
+                . "finish() or record_docker_build() required by run.json; use matching source modules "
                 . "or reinstall workflow-vigilia\n";
         }
         $global_result_recorder = Neurospaces::Tester::ResultRecorder->new(
@@ -2107,33 +2371,7 @@ sub harness_command_run_tests
         $reporter->{result_recorder} = $global_result_recorder;
     }
 
-    # find all the test module files
-
-    my $test_library = Heterarch::Test::Library->new($global_config->{tests_directory}, $reporter, );
-
-    $test_library->tl_construct($arguments);
-
-    $test_library->tl_expand($reporter);
-
-    $test_library->tl_read_html
-	(
-	 {
-	  introduction_filename => $global_config->{introduction_filename},
-	 },
-	);
-
-    $test_library->tl_merge_modules($option_input_modules);
-
-    $test_library->tl_merge_commands($option_input_commands);
-
-    $test_library->tl_merge_command_tests($option_input_command_tests);
-
-    my $library_error = $test_library->tl_validate();
-
-    if ($library_error)
-    {
-	die "$0: *** Test Library Error: $library_error";
-    }
+    my $test_library = load_test_library($arguments, $reporter);
 
     # randomize test module order if requested
 
@@ -2296,6 +2534,11 @@ sub harness_command_run_tests
 	   command_definition => 0,
 	   command_test => 0,
 	  };
+
+    $global_test_report->{global}->{test_counters}->{blocked_totals}
+        = { module_definition => 0, command_definition => 0, command_test => 0 };
+    $global_test_report->{global}->{counter_semantics}->{blocked_totals}
+        = 'Selected definitions not executed because their harness preparation failed';
 
     $global_test_report->{global}->{status} = 'Running';
 
@@ -2524,7 +2767,17 @@ sub application_initialize_configuration_and_environment
 
     my $harness_command = shift;
 
-    initialize_config();
+    if ($harness_command eq 'images-build')
+    {
+        die "$0: images-build cannot be combined with test output, cleanup, context-path, or randomization options\n"
+            if $global_test_report->{output_format} ne 'executor'
+                || $option_output_xml_junit || $option_report_success_directories
+                || $option_images_clean || $option_select_context_path ne '.*'
+                || defined $option_random_order;
+        $global_test_report->{output_format} = 'images_build';
+    }
+
+    initialize_config($harness_command);
 
     initialize_config_environment();
 
@@ -2658,6 +2911,7 @@ sub execute_internal_command
 
 sub initialize_config
 {
+    my ($harness_command) = @_;
     if (!defined $option_config_filename)
     {
 	$option_config_filename = $config_filename_default;
@@ -2735,6 +2989,13 @@ sub initialize_config
 	}
     }
 
+    # Image-only preparation is not a test run. Keep its reports separate,
+    # even if a caller supplies the same base directory as an earlier run.
+    if (($harness_command // '') eq 'images-build' && !$option_reporting_directory)
+    {
+        $global_config->{reporting_directory} .= '-images-build';
+    }
+
     my $reporting_directory = "$global_config->{reporting_directory}";
 
     my $error = Utilities::create_directories($reporting_directory);
@@ -2747,6 +3008,13 @@ sub initialize_config
     if (!-d $reporting_directory)
     {
 	die "$0: *** Error: the directory $reporting_directory for reporting does not exist although I just tried to create it.\n";
+    }
+
+    if (($harness_command // '') eq 'images-build')
+    {
+        use File::Temp qw(tempdir);
+        $global_config->{reporting_directory} = tempdir('images-build.XXXXXXXX',
+            DIR => $reporting_directory, CLEANUP => 0);
     }
 
     # correct numerical_compare mode for this configuration
@@ -2899,6 +3167,23 @@ sub record_docker_harness_provenance
         Neurospaces::Tester::DockerProvenance::inspect_container(%options));
 }
 
+sub docker_build_evidence_directory
+{
+    return $global_config->{reporting_directory};
+}
+
+
+sub record_docker_build_result
+{
+    my ($result, %scope) = @_;
+    my $record = Neurospaces::Tester::DockerBuild::evidence_record(
+        $result, $global_config->{reporting_directory}, %scope);
+    push @{$global_test_report->{docker_builds}}, $record;
+    $global_result_recorder->record_docker_build($record)
+        if $global_result_recorder;
+}
+
+
 sub record_docker_snapshot_provenance
 {
     my (%options) = @_;
@@ -2979,6 +3264,10 @@ sub report_exit
 	$reporter = $options->{reporter};
     }
 
+    my $image_reporter = $global_test_report->{output_format} eq 'images_build'
+        ? $reporter : undef;
+    $image_reporter->end() if $image_reporter;
+
     my $description = "";
 
     if (exists $options->{reason})
@@ -3027,7 +3316,7 @@ sub report_exit
 
     # Report writing is part of the evidence transaction. A successful test
     # run must not exit successfully if its native report could not be saved.
-    my $dump_error = report_file_dump();
+    my $dump_error = report_file_dump($image_reporter);
     if ($dump_error)
     {
         $global_test_report->{global}->{status} = 'ReportingError'
@@ -3059,7 +3348,7 @@ sub report_exit
 
     # if email enabled by the options
 
-    report_send_by_email();
+    report_send_by_email($image_reporter);
 
     # if there were errors
 
@@ -3069,9 +3358,10 @@ sub report_exit
 
 	$exit_code ||= 1;
 
-	print $global_fd_output "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $global_error_count error(s)\n";
-
-	print $global_fd_output "$0: exit_code $exit_code\n\n";
+        my $summary = $image_reporter
+            ? "$0: $global_error_count error(s)\n"
+            : "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $global_error_count error(s)\n";
+        report_completion_output($image_reporter, $summary . "$0: exit_code $exit_code\n\n");
 
 	exit $exit_code;
     }
@@ -3082,9 +3372,23 @@ sub report_exit
     {
 	# exit, possibly success
 
-	print $global_fd_output "$0: $global_error_count error(s)\n\n";
+	report_completion_output($image_reporter, "$0: $global_error_count error(s)\n\n");
 
 	exit $exit_code;
+    }
+}
+
+
+sub report_completion_output
+{
+    my ($reporter, $message) = @_;
+    if ($reporter)
+    {
+        $reporter->report_terminal_output($message);
+    }
+    else
+    {
+        print $global_fd_output $message;
     }
 }
 
@@ -3114,7 +3418,7 @@ sub report_file_dump
     }
     else
     {
-        print $global_fd_output "*** Info: See '$report_filename' for the detailed report.\n";
+        report_completion_output($reporter, "*** Info: See '$report_filename' for the detailed report.\n");
     }
     return $error;
 }
@@ -3132,8 +3436,7 @@ sub report_send_by_email
 	# }
 	# else
 	{
-	    print $global_fd_output "No email sent.
-";
+	    report_completion_output($reporter, "No email sent.\n");
 	}
 
 	return '';
@@ -3752,7 +4055,7 @@ sub spawn_new
 
 	# remember to spawn a new command
 
-	my $spawn_new = not $command_definition->{recycle};
+	my $spawn_new = !$global_exp || !$command_definition->{recycle};
 
 	# if the command can be executed
 
@@ -7185,13 +7488,8 @@ sub _preparation
 
 	my $harness = Heterarch::Test::ExecutionContext::Harness::create_or_fetch($harnessing_class, $harnessing_identifier);
 
-	# add it to the list of preparation harnesses
-
-	push @$all_preparation_harnesses, $harness;
-
-	# while there are preparation clauses
-
-	foreach my $preparation_harness (@$all_preparation_harnesses)
+	# A failed preparer must not be activated or subsequently unwound.
+	foreach my $preparation_harness ($harness)
 	{
 	    #t when no command entry is present: Use of uninitialized value in concatenation (.) or string at /usr/local/bin/vigilia line 4435.
 
@@ -7219,7 +7517,7 @@ sub _preparation
 
 	    # process errors
 
-	    if ($preparation_error)
+	    if (ref $preparation_result eq 'SCALAR')
 	    {
 		my $module_name = $module_definition->{name};
 
@@ -7241,11 +7539,13 @@ sub _preparation
 			 },
 			);
 
-		$preparation_harness->{state} = 'In error ($preparation_error)';
+		$preparation_harness->{state} = "In error ($preparation_error)";
 	    }
 	    else
 	    {
+		delete $preparation_harness->{preparation_error};
 		$preparation_harness->{state} = 'Executed';
+		push @$all_preparation_harnesses, $preparation_harness;
 	    }
 	}
     }
@@ -7398,6 +7698,78 @@ sub _reparation
 }
 
 
+# Record the statically eligible descendants of a failed preparation without
+# preparing or starting any of them. Use the same selection predicates as
+# normal execution; disabled/excluded assertions do not become blocked tests.
+# A blocked assertion is represented as skipped in JUnit and the existing
+# journal schema, with an explicit blocked flag and reason. The actual
+# preparation failure is recorded once as an infrastructure error.
+sub ec_record_blocked
+{
+    my ($self, $module, $command) = @_;
+    my $counters = $global_test_report->{global}->{test_counters}->{blocked_totals};
+    my $context = $self->get_context_path();
+    my $scope = defined $command ? 'command' : 'module';
+    my $reason = "Blocked by failed $scope preparation at $context";
+    $counters->{module_definition}++ unless defined $command;
+
+    my $number_blocked = 0;
+    for my $candidate (defined $command ? ($command) : @{$module->{command_definitions} // []})
+    {
+        if (!defined $command)
+        {
+            bless $candidate, 'Heterarch::Test::CommandDefinition';
+            next if $candidate->{disabled} || $candidate->{error};
+            next unless $self->ec_is_selected($module, $candidate);
+            if (@$option_tags || defined $option_tag_query)
+            {
+                next unless grep { Heterarch::Test::Element::matches_tags($_, 1) }
+                    @{$candidate->{command_tests} // []};
+            }
+
+            # ec_is_selected checks context_path against the parent. Push
+            # a temporary command frame just as ec_examine normally would,
+            # without a preparer, executor or processed-counter increment.
+            $self->_path_push_current({
+                current_module_definition => $module,
+                current_command_definition => $candidate,
+            });
+        }
+
+        $counters->{command_definition}++;
+        for my $test (@{$candidate->{command_tests} // []})
+        {
+            bless $test, 'Heterarch::Test::CommandTest';
+            next if $test->{disabled} || $test->{error};
+            next unless $self->ec_is_selected($module, $candidate, $test);
+
+            $number_blocked++;
+            $counters->{command_test}++;
+            my $record = $global_result_recorder->record_test($test, {
+                status => 'skipped',
+                blocked => 1,
+                reason => $reason,
+                description => $test->{description} // '',
+                command_description => $candidate->{description} // '',
+            }) if $global_result_recorder;
+        }
+
+        $self->_path_pop_current() unless defined $command;
+    }
+
+    push @{$global_test_report->{blocked_preparations}}, {
+        module => $module->{name},
+        context_path => $context,
+        scope => $scope,
+        reason => $reason,
+        blocked_command_tests => $number_blocked,
+    };
+
+    $self->{reporter}->report_message_info("message_info",
+        "$reason ($number_blocked selected command test(s) not executed)");
+}
+
+
 #
 # sub ec_examine
 #
@@ -7530,6 +7902,14 @@ sub ec_examine
 
     $self->_push_preparation_result($preparation_result);
 
+    if (ref $preparation_result eq 'SCALAR')
+    {
+        Heterarch::Test::CommandDefinition::Interactive::close_pending();
+        $self->ec_record_blocked($module_definition, $command_definition);
+        $self->ec_end($module_definition, $command_definition, $command_test);
+        return "preparation failed";
+    }
+
     # return result: should be undef here
 
     return $result;
@@ -7596,7 +7976,8 @@ package Heterarch::Test::ExecutionContext::Harness;
 # The object is identified by the harnessing_identifier which is
 # externally generated and here given as an argument.
 #
-# It is fetched from a cache or created if it does not exist yet.
+# Instantiate the current specification, not a stale object from a previous
+# module that happened to use the same identifier. Only image builds are cached.
 #
 
 sub create_or_fetch
@@ -7623,9 +8004,12 @@ sub create_or_fetch
 				   );
     }
 
-    # if this harnessing_identifier was not yet created
+    # The identifier can be reused by sequential modules (even for
+    # different images/containers), but must not overwrite an active parent.
+    die "$0: harness identifier ($harnessing_identifier) is already active\n"
+        if grep { defined $_ && $_ eq $harnessing_identifier }
+            @$global_active_harness_identifiers;
 
-    if (not exists $global_harnessing_identifiers->{$harnessing_identifier})
     {
 	my $harnessing_type = $harnessing_class->{type};
 
@@ -7656,7 +8040,7 @@ sub create_or_fetch
 	}
     }
 
-    # the harnessing identifier already existed or has now been created
+    # This object corresponds to the current specification.
 
     $result = $global_harnessing_identifiers->{$harnessing_identifier};
 
@@ -7799,6 +8183,7 @@ sub hs_preparer
     my $preparation_result = $execution_context->prepare_engine($preparer, 'preparation');
 
     $self->{preparation_result} = $preparation_result;
+    return $preparation_result if ref $preparation_result eq 'SCALAR';
 
     # make the harness available by pushing it
 
@@ -8009,17 +8394,71 @@ sub _docker_shared_socket_options
 }
 
 
+sub _docker_build_image
+{
+    my ($self, %scope) = @_;
+    my $reporter = delete $scope{reporter};
+    my $docker = $self->{class}->{docker};
+    my $result = Neurospaces::Tester::DockerBuild->build(
+        docker => $docker_command_no_redirect,
+        dockerfile => $docker->{dockerfile},
+        image => $docker->{name_image},
+        cache => $option_docker_build_cache,
+        recovery => $option_docker_build_recovery,
+        pull => $option_docker_build_pull,
+        reuse => $option_docker_build_reuse,
+        evidence_directory => $reporter ? main::docker_build_evidence_directory() : undef,
+        on_event => $reporter ? sub {
+            my ($event) = @_;
+            $reporter->report_process_output_end() if $event->{kind} eq 'attempt_end';
+            my $type = $event->{kind} eq 'retry' ? 'message_warning' : 'message_info';
+            $reporter->report_message($type, $event->{message});
+        } : undef,
+        on_output => sub {
+            if ($reporter)
+            {
+                $reporter->report_process_output($_[0]);
+            }
+            else
+            {
+                print STDOUT $_[0];
+                STDOUT->flush();
+            }
+        },
+    );
+    if ($reporter)
+    {
+        $reporter->report_process_output_end();
+        $reporter->report_message('message_info', 'Recording Docker build provenance');
+    }
+    main::record_docker_build_result($result,
+        harness_id => $self->{class}->{identifier} // '<unnamed harness>',
+        %scope);
+    # The original bytes already went to the transcript/console and the
+    # per-attempt evidence. Avoid replaying an entire failed build as an
+    # error message. Direct callers without a reporter keep the full error.
+    if ($reporter && !$result->{ok}
+        && (@{$result->{attempts}} || $result->{reused}))
+    {
+        my ($summary) = split /\n/, $result->{error}, 2;
+        $result->{error} = $summary . sprintf(
+            " (see docker-builds/build-%06d-attempt-*.log in the report directory)",
+            $result->{build_id});
+    }
+    return $result;
+}
+
+
 sub _docker_preparer
 {
     my $self = shift;
 
-    #! for consistency with the reparer code, should always be undef
-
-    my $previous_result = shift;
+    my $execution_context = shift;
 
     # build the container
 
     my $harness_class = $self->{class};
+    my $built_image_id;
 
     if (exists $harness_class->{build})
     {
@@ -8036,54 +8475,16 @@ sub _docker_preparer
 	   and exists $harness_class->{docker}->{dockerfile}
 	   and exists $harness_class->{docker}->{name_image})
     {
-	my $dockerfile = $harness_class->{docker}->{dockerfile};
-
-	my $name_image = $harness_class->{docker}->{name_image};
-
-	system "$docker_command_selected image prune -f";
-
-	if ($?)
-	{
-	    return \ '_docker_preparer image prune failed';
-	}
-
-	# Preserve Docker build diagnostics in all console modes.
-	local $ENV{BUILDKIT_PROGRESS} = 'plain';
-	my $build_command = "$docker_command_no_redirect build --tag $name_image --file $dockerfile .";
-	my $build_output = `$build_command 2>&1`;
-	my $build_status = $?;
-	my $build_errno = "$!";
-
-	if (!$build_status && $docker_command_selected eq $docker_command_no_redirect)
-	{
-	    print $build_output if defined $build_output;
-	}
-
-	if ($build_status)
-	{
-	    my $status = $build_status == -1
-	        ? "could not execute: $build_errno"
-	        : ($build_status & 127 ? "signal " . ($build_status & 127) : "exit status " . ($build_status >> 8));
-
-	    my $error = "_docker_preparer ($build_command) build and tag ($name_image), based on dockerfile ($dockerfile), failed ($status)\n";
-	    $error .= defined $build_output && length $build_output ? $build_output : "(no Docker build output)\n";
-
-	    return \ $error;
-
-	    #t *** Preparing the Docker Container module '20_vigilia/15_docker_creator.t' (create the Docker image (vigilia_test_image) and start it as a container (vigilia_test_container) with identifier (docker_harness_2) for running the tests)
-
-	    #t docker container prune
-	    #t docker image prune
-	    #t docker image rm workflow_feature_testing_image workflow_automation_image_errors workflow_automation_image testing-developer-package neurospaces-developer-image neurospaces_harness_test_image buildroot-latex debian:bookworm
-	}
+        my $result = $self->_docker_build_image(
+            reporter => $execution_context->{reporter},
+            module => $execution_context->get_module_definition()->{name},
+            scope => $execution_context->get_context_path());
+        return \ $result->{error} unless $result->{ok};
+        $built_image_id = $result->{image_id};
     }
     else
     {
-	if ($?)
-	{
-	    return \ '_docker_preparer did not find a build method and failed';
-	}
-
+        return \ '_docker_preparer did not find a build method';
     }
 
     # Docker can assign a non-overlapping subnet automatically.  Keep the
@@ -8153,14 +8554,14 @@ sub _docker_preparer
 
     if ($harness_class->{docker}->{docker_in_docker}->{shared})
     {
-        my $socket_options = $self->_docker_shared_socket_options($harness_class->{docker}->{name_image});
+        my $socket_options = $self->_docker_shared_socket_options($built_image_id // $harness_class->{docker}->{name_image});
         return $socket_options if ref($socket_options) eq 'SCALAR';
         $shared_volumes_option .= $socket_options;
     }
 
     # start the built container
 
-    my $name_image = $harness_class->{docker}->{name_image};
+    my $name_image = $built_image_id // $harness_class->{docker}->{name_image};
 
     my $run_command = "$docker_command_no_redirect run --net $network_name -d -t $shared_volumes_option --name $name_container $name_image";
     my $run_output = `$run_command 2>&1`;
@@ -8180,6 +8581,10 @@ sub _docker_preparer
     }
 
     chomp $this_ip_address;
+    if ($this_ip_address !~ /\A(?:[0-9]{1,3}\.){3}[0-9]{1,3}\z/)
+    {
+        return \ "_docker_preparer: no IPv4 address for '$name_container'";
+    }
 
     my $variable_actions
 	= {
@@ -8442,7 +8847,7 @@ sub hs_preparer
 
     # $DB::single = 1;
 
-    my $preparation_result = $self->_docker_preparer();
+    my $preparation_result = $self->_docker_preparer($execution_context);
 
     main::record_docker_harness_provenance(
         harness_id => $self->{class}->{identifier},
@@ -8455,26 +8860,8 @@ sub hs_preparer
 
     if (ref $preparation_result eq 'SCALAR')
     {
-	my $error = $$preparation_result;
-
-	my $module_definition = $execution_context->get_module_definition();
-
-	my $module_name = $module_definition->{name};
-
-	$reporter->report_error_add
-	    (
-	     {
-	      context_path => $execution_context->get_context_path(),
-	      description => "Docker container $preparation_name: $error",
-	      error => $error,
-	      module_name => $module_name,
-	     },
-	    );
-
-	$preparation_result
-	    = {
-	       docker_preparer_result => "Error ($$preparation_result)",
-	      };
+        $self->{preparation_result} = $preparation_result;
+        return $preparation_result;
     }
 
     my $variable_actions = exists $preparation_result->{variable_actions} ? $preparation_result->{variable_actions} : {};
@@ -8683,7 +9070,13 @@ sub _docker_preparer
     #t need more options to assign a static IP address,
     #t see: https://stackoverflow.com/questions/27937185/assign-static-ip-to-docker-container
 
-    system "$docker_command_selected run -d -t $shared_volumes_option --name $name_container $name_image";
+    my $run_command = "$docker_command_no_redirect run -d -t $shared_volumes_option --name $name_container $name_image";
+    my $run_output = `$run_command 2>&1`;
+    if ($?)
+    {
+        return \ "_docker_preparer: Docker container start failed ($run_command): $run_output";
+    }
+    print $run_output if $docker_command_selected eq $docker_command_no_redirect;
 
     # return no errors
 
@@ -14763,6 +15156,61 @@ sub run_with_stdout_captured
 }
 
 
+# Transcript creation is independent of the chosen console presentation.
+# The same linear sink is used by the legacy test multiplexer and by
+# commands that require a transcript in every console mode.
+sub _open_transcript
+{
+    my ($directory) = @_;
+    my $path = "$directory/linear_log.txt";
+    my $fd = IO::File->new(">$path")
+        or die "$0: cannot create transcript $path: $!";
+    $fd->autoflush(1);
+    return $fd;
+}
+
+
+sub new_with_transcript
+{
+    my ($class, $console_type, $options) = @_;
+    return Heterarch::Test::Reporting::Multiplexer->new({
+        %$options,
+        presentation_type => $console_type eq 'linear' ? 'linear' : 'status',
+        transcript_fd => _open_transcript($global_config->{reporting_directory}),
+    });
+}
+
+
+# Raw subprocess output is distinct from structured report messages.
+# Callers deliver arbitrary chunks and signal the end of each stream.
+sub report_process_output
+{
+    my ($self, $chunk) = @_;
+    my $fd = $self->{fd_output};
+    print {$fd} $chunk or die "$0: cannot write process output: $!";
+    $fd->flush() or die "$0: cannot flush process output: $!";
+    $self->{process_output_unterminated} = substr($chunk, -1) ne "\n"
+        if length $chunk;
+}
+
+
+sub report_process_output_end
+{
+    my ($self) = @_;
+    # Keep subsequent structured messages on a separate line. The raw
+    # per-attempt log still contains exactly the captured process bytes.
+    $self->report_process_output("\n") if $self->{process_output_unterminated};
+    delete $self->{process_output_unterminated};
+}
+
+
+sub set_progress_total
+{
+    my ($self, $total) = @_;
+    $self->{configuration}->{progress_bar}->{formatter_options}->{total} = $total;
+}
+
+
 sub get_error_count
 {
     my $self = shift;
@@ -15196,6 +15644,13 @@ sub cw_message
 
 	my $control_suffix = ($line ne "end") ? ("\r" . ($cursor_up x $line_number)) : "\n";
 
+        if ($self->{plain_output})
+        {
+            print {$fd_output} $formatter_options->{prompt} . $user_message . "\n";
+            $fd_output->flush();
+            return;
+        }
+
 	$self->_cw_emit($fd_output, $control_prefix, $user_message, $control_suffix);
 
 	if ($line ne "end")
@@ -15554,6 +16009,7 @@ sub report_message
 
     my $fd_output = $self->{fd_output};
 
+    $self->report_process_output_end();
     print $fd_output "*** $message\n";
 }
 
@@ -15694,18 +16150,8 @@ sub new
 
     my $reporter_class_1 = $global_reporter_classes->{$reporter_type_1}->{class};
 
-    # just a best shot at removing the previous reporting_directory
-
-    my $reporting_directory = $global_config->{reporting_directory};
-
-    my $output_linear_path = "$reporting_directory/linear_log.txt";
-
-    my $fd_output_linear = IO::File->new();
-
-    if (! $fd_output_linear->open(">$output_linear_path"))
-    {
-	die "*** Error: cannot create directory $reporting_directory for error reporting.\n";
-    }
+    my $fd_output_linear = $options->{transcript_fd}
+        // Heterarch::Test::Reporting::_open_transcript($global_config->{reporting_directory});
 
     my $reporter1
 	= $reporter_class_1->new
@@ -15717,11 +16163,12 @@ sub new
 	   }
 	  );
 
-    my $reporter_type_2 = 'status';
+    my $reporter_type_2 = $options->{presentation_type} // 'status';
 
     my $reporter_class_2 = $global_reporter_classes->{$reporter_type_2}->{class};
 
     my $reporter2 = $reporter_class_2->new($options);
+    $options->{fd_output}->autoflush(1) if $options->{transcript_fd};
 
     my $self
 	= {
@@ -15874,6 +16321,43 @@ sub report_message_start
 }
 
 
+# Direct notices before and after the status display (log path, final
+# report location and exit summary). Do not send these through the
+# status-line renderer or captured STDOUT.
+sub report_terminal_output
+{
+    my ($self, $message) = @_;
+    my $console = $self->{constructor_options}->{fd_output};
+    my $transcript = $self->{fd_output};
+    for my $fd ($console, $transcript)
+    {
+        print {$fd} $message or die "$0: cannot write report output: $!";
+        $fd->flush() or die "$0: cannot flush report output: $!";
+    }
+}
+
+
+sub report_process_output
+{
+    my ($self, $chunk) = @_;
+    $_->report_process_output($chunk) for @{$self->{reporters}};
+}
+
+
+sub report_process_output_end
+{
+    my ($self) = @_;
+    $_->report_process_output_end() for @{$self->{reporters}};
+}
+
+
+sub set_progress_total
+{
+    my ($self, $total) = @_;
+    $_->set_progress_total($total) for @{$self->{reporters}};
+}
+
+
 sub report_progress
 {
     my $self = shift;
@@ -15904,9 +16388,11 @@ sub end
 {
     my $self = shift;
 
-    my $iteration = $global_console_window_configuration->{progress_bar}->{formatter_options}->{total};
-
-    $self->message('progress_bar', { iteration => $iteration, }, );
+    unless ($self->{image_preparation})
+    {
+        my $iteration = $self->{configuration}->{progress_bar}->{formatter_options}->{total};
+        $self->message('progress_bar', { iteration => $iteration, }, );
+    }
 
     $self->message('end', { message => 'Done', }, );
 }
@@ -15943,6 +16429,54 @@ sub report_error_add
     $self->message("message_error", { message => $message, }, );
 
     return $error_report;
+}
+
+
+# A status display is not a terminal emulator. Keep a bounded latest-line
+# preview, not an unbounded line buffer, and never render subprocess
+# terminal control characters. The linear reporter retains the raw bytes.
+sub report_process_output
+{
+    my ($self, $chunk) = @_;
+    my $text = ($self->{process_output_tail} // '') . $chunk;
+    my @parts = split /[\r\n]/, $text, -1;
+    my $tail = pop @parts // '';
+    $self->{process_output_tail} = length($tail) > 4096 ? substr($tail, -4096) : $tail;
+    my ($latest) = grep { length } reverse (@parts, $tail);
+    if (defined $latest)
+    {
+        $latest =~ s/\e\[[0-?]*[ -\/]*[@-~]//g;
+        $latest =~ s/[^ -~]/ /g;
+        $self->{process_output_latest} = substr($latest, 0, 4096);
+        $self->_display_process_output(0);
+    }
+}
+
+
+sub _display_process_output
+{
+    my ($self, $force) = @_;
+    return unless defined $self->{process_output_latest};
+    use Time::HiRes ();
+    my $now = Time::HiRes::time();
+    return if !$force && $now - ($self->{process_output_displayed_at} // 0) < 0.25;
+    my $message = delete $self->{process_output_latest};
+    $self->{process_output_displayed_at} = $now;
+    # Test execution already has a details line; other commands may use
+    # their own process-output line or the standard information line.
+    my $type = exists $self->{configuration}->{message_process_output}
+        ? 'message_process_output'
+        : exists $self->{configuration}->{message_details}
+            ? 'message_details' : 'message_info';
+    $self->message($type, { message => $message });
+}
+
+
+sub report_process_output_end
+{
+    my ($self) = @_;
+    $self->_display_process_output(1);
+    delete @{$self}{qw(process_output_tail process_output_displayed_at)};
 }
 
 
@@ -16016,6 +16550,7 @@ sub report_progress
 
     my $iteration = shift;
 
+    return if $self->{image_preparation} && $self->{configuration}->{plain_output};
     $self->message($type, { iteration => $iteration, }, );
 
     # for an unknown total testing of the progress bar

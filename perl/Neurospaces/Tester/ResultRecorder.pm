@@ -128,6 +128,10 @@ sub finish
         if !$exit_code && ($self->{result_counts}->{failed}
                           || $self->{result_counts}->{error});
 
+    die "zero exit code cannot describe a failed Docker build\n"
+        if !$exit_code && grep { !$_->{ok} }
+            @{$self->{run_metadata}->{environment}->{docker}->{builds} // []};
+
     my %artifacts = %{$self->{run_metadata}->{artifacts}};
     $artifacts{report_yml} = 'report.yml'
         if -f "$self->{directory}/report.yml";
@@ -156,6 +160,19 @@ sub record_docker_resource
     die "Docker provenance must be an object\n"
         unless ref($record) eq 'HASH';
     push @{$self->{run_metadata}->{environment}->{docker}->{resources}}, $record;
+    $self->_write_run_metadata();
+}
+
+# Build attempts are separate from runtime resource identities and assertion
+# outcomes. An image build is not proof that a test ran in a container.
+sub record_docker_build
+{
+    my ($self, $record) = @_;
+    die "cannot append Docker build provenance to a finalized run\n"
+        unless $self->{run_metadata}->{status} eq 'Running';
+    die "Docker build provenance must be an object\n"
+        unless ref($record) eq 'HASH';
+    push @{$self->{run_metadata}->{environment}->{docker}->{builds}}, $record;
     $self->_write_run_metadata();
 }
 
