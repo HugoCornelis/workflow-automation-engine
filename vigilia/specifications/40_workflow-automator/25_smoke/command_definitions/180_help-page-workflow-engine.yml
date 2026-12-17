@@ -24,6 +24,9 @@ command_tests:
       
           --bash-completion               compute bash completion for the given command line.
                                           hint: the bash completion script implements completion for options, targets and operations.
+          --color=auto|always|never        control native console highlighting (default: auto).
+          --no-color                      disable native console highlighting.
+          --color-subprocess              also highlight pipe-safe foreground system commands.
           --details                       add more detailed output to --dry-run and --interactions* options (use this multiple times to increase the level of detail).
           --dry-run                       if set, do not execute system commands but print them to STDOUT if possible.
           --dump-all-selected-operations  dump all the operations that are selected for expansion.
