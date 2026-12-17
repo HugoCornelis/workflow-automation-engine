@@ -556,8 +556,13 @@ sub parse_command_line
 
     my $arguments = shift;
 
+    my $image_command_first = @$arguments && $arguments->[0] eq 'images-build'
+        && !(@$arguments == 2 && $arguments->[1] eq '--help');
+    shift @$arguments if $image_command_first;
+
     my $option_result = parse_options($command_line_configuration, $arguments);
 
+    unshift @$arguments, 'images-build' if $image_command_first;
     my $command_result = parse_command($command_line_configuration, $arguments);
 
     if ($option_result eq 'help'
@@ -2088,6 +2093,173 @@ sub harness_command_module_update
 }
 
 
+# Common discovery, exact/regex selection, and specification merging.
+sub load_test_library
+{
+    my ($arguments, $reporter) = @_;
+
+    # find all the test module files
+
+    my $test_library = Heterarch::Test::Library->new($global_config->{tests_directory}, $reporter, );
+
+    $test_library->tl_construct($arguments);
+
+    $test_library->tl_expand($reporter);
+
+    $test_library->tl_read_html
+	(
+	 {
+	  introduction_filename => $global_config->{introduction_filename},
+	 },
+	);
+
+    $test_library->tl_merge_modules($option_input_modules);
+
+    $test_library->tl_merge_commands($option_input_commands);
+
+    $test_library->tl_merge_command_tests($option_input_command_tests);
+
+    my $library_error = $test_library->tl_validate();
+
+    if ($library_error)
+    {
+	die "$0: *** Test Library Error: $library_error";
+    }
+
+    return $test_library;
+}
+
+
+$global_command_line_configuration->{command_configuration}->{known_commands}->{"images-build"}
+    = {
+       description => "Build selected Docker harness images without running tests or starting containers.",
+       executor => "main::harness_command_images_build",
+       help => {
+           synopsis => "$0 images-build [global options]",
+           usage => "Build Dockerfile-based module and command harness images. Select modules using --module or --regex-selector and --tags or --tag-query. Global Docker build/cache/recovery/pull/reuse options also apply. No test assertions, container starts, network changes, snapshots or cleanup are performed. Prebuilt-image harnesses are not built. Opaque custom build commands are rejected. Build reports use a fresh subdirectory of --reporting-directory.\n",
+       },
+       options => { "help!" => do { my $help; \$help; } },
+    };
+
+
+# Return only harnesses selected by the same module and command tag
+# predicates used during test execution. Do not enter the execution context
+# or invoke any preparation/reparation callback to discover the images.
+sub selected_docker_harnesses
+{
+    my ($modules) = @_;
+    my @selected;
+    Heterarch::Test::Element::index_tag_query_selection($modules)
+        if defined $global_tag_query_ast;
+
+    for my $module (@$modules)
+    {
+        next if $module->{disabled} || $module->{error};
+        next unless Heterarch::Test::Element::matches_tags($module, 0);
+        my @elements = ([$module, 'module']);
+        for my $command (@{$module->{command_definitions} // []})
+        {
+            next if $command->{disabled} || $command->{error};
+            next unless Heterarch::Test::Element::matches_tags($command, 1);
+            if (@$option_tags || defined $option_tag_query)
+            {
+                next unless grep { Heterarch::Test::Element::matches_tags($_, 1) }
+                    @{$command->{command_tests} // []};
+            }
+            push @elements, [$command, $command->{command_definition_path}
+                // $command->{description} // 'command'];
+        }
+        for my $entry (@elements)
+        {
+            my ($element, $scope) = @$entry;
+            my $class = ($element->{harnessing} // {})->{class};
+            next unless ref($class) eq 'HASH';
+            next unless ($class->{type} // '') =~
+                /\AHeterarch::Test::ExecutionContext::Harness::Docker(?:::(?:Remote|Image))?\z/;
+            push @selected, {
+                module => $module->{name}, scope => $scope, class => $class,
+            };
+        }
+    }
+    return \@selected;
+}
+
+
+sub harness_command_images_build
+{
+    my ($definition, $command, $arguments, $reporter) = @_;
+    $global_test_report->{global}->{status} = 'Running';
+    $global_test_report->{global}->{test_counters}->{current} =
+        { module_definition => 0, command_definition => 0, command_test => 0 };
+    $global_test_report->{global}->{test_counters}->{executed_totals} =
+        { %{$global_test_report->{global}->{test_counters}->{current}} };
+
+    my $library = load_test_library($arguments, $reporter);
+    my $selected = selected_docker_harnesses($library->{test_modules});
+    # Do not do any builds if specification discovery already failed.
+    report_exit({exit_code => 1, reporter => $reporter}) if $global_error_count;
+
+    my $buildable = 0;
+    my $previous_file = {};
+    for my $entry (@$selected)
+    {
+        my $class = $entry->{class};
+        my $docker = $class->{docker} // {};
+        if ($class->{type} =~ /::Image\z/)
+        {
+            print "Skipping prebuilt image " . ($docker->{name_image} // '<unnamed>') . "\n";
+            next;
+        }
+        $buildable++;
+        my $label = "$entry->{module} ($entry->{scope})";
+        if (exists $class->{build} || !$docker->{dockerfile} || !$docker->{name_image})
+        {
+            $reporter->report_error_add({
+                context_path => $entry->{scope}, module_name => $entry->{module},
+                description => 'Docker image preparation',
+                error => 'images-build requires a declarative Dockerfile and image name; custom build commands are not executed',
+            });
+            next;
+        }
+
+        my $image = $docker->{name_image};
+        my $file = $docker->{dockerfile};
+        if (exists $previous_file->{$image} && $previous_file->{$image} ne $file)
+        {
+            print "Note: image tag $image is also used by $previous_file->{$image}; this build replaces the tag.\n";
+        }
+        $previous_file->{$image} = $file;
+        print "Preparing Docker image $image for $label\n";
+        my $harness = Heterarch::Test::ExecutionContext::Harness::Docker->new(
+            $class, $class->{identifier});
+        my $result = $harness->_docker_build_image();
+        push @{$global_test_report->{docker_builds}}, {
+            %$result, module => $entry->{module}, scope => $entry->{scope},
+            harness_id => $class->{identifier},
+        };
+        unless ($result->{ok})
+        {
+            $reporter->report_error_add({
+                context_path => $entry->{scope}, module_name => $entry->{module},
+                description => 'Docker image preparation', error => $result->{error},
+            });
+        }
+    }
+    if (!$buildable)
+    {
+        $reporter->report_error_add({
+            context_path => 'images-build', module_name => '<images-build>',
+            description => 'Docker image preparation',
+            error => 'No selected Dockerfile-based harness images to build',
+        });
+    }
+
+    $global_test_report->{global}->{status} = 'Finished';
+    $global_test_report->{global}->{time_end} = strftime("%Y-%m-%d %H:%M:%S", localtime(time()));
+    report_exit({exit_code => 0, reporter => $reporter});
+}
+
+
 $global_command_line_configuration->{command_configuration}->{known_commands}->{"run-tests"}
     = {
        description => "Run the tests, possibly with an executor that converts the tests rather than running them.",
@@ -2134,33 +2306,7 @@ sub harness_command_run_tests
         $reporter->{result_recorder} = $global_result_recorder;
     }
 
-    # find all the test module files
-
-    my $test_library = Heterarch::Test::Library->new($global_config->{tests_directory}, $reporter, );
-
-    $test_library->tl_construct($arguments);
-
-    $test_library->tl_expand($reporter);
-
-    $test_library->tl_read_html
-	(
-	 {
-	  introduction_filename => $global_config->{introduction_filename},
-	 },
-	);
-
-    $test_library->tl_merge_modules($option_input_modules);
-
-    $test_library->tl_merge_commands($option_input_commands);
-
-    $test_library->tl_merge_command_tests($option_input_command_tests);
-
-    my $library_error = $test_library->tl_validate();
-
-    if ($library_error)
-    {
-	die "$0: *** Test Library Error: $library_error";
-    }
+    my $test_library = load_test_library($arguments, $reporter);
 
     # randomize test module order if requested
 
@@ -2556,7 +2702,19 @@ sub application_initialize_configuration_and_environment
 
     my $harness_command = shift;
 
-    initialize_config();
+    if ($harness_command eq 'images-build')
+    {
+        die "$0: images-build cannot be combined with test output, cleanup, context-path, or randomization options\n"
+            if $global_test_report->{output_format} ne 'executor'
+                || $option_output_xml_junit || $option_report_success_directories
+                || $option_images_clean || $option_select_context_path ne '.*'
+                || defined $option_random_order;
+        $global_test_report->{output_format} = 'images_build';
+        $option_console_type = 'linear';
+        $global_test_report->{options}->{console_type} = 'linear';
+    }
+
+    initialize_config($harness_command);
 
     initialize_config_environment();
 
@@ -2690,6 +2848,7 @@ sub execute_internal_command
 
 sub initialize_config
 {
+    my ($harness_command) = @_;
     if (!defined $option_config_filename)
     {
 	$option_config_filename = $config_filename_default;
@@ -2767,6 +2926,13 @@ sub initialize_config
 	}
     }
 
+    # Image-only preparation is not a test run. Keep its reports separate,
+    # even if a caller supplies the same base directory as an earlier run.
+    if (($harness_command // '') eq 'images-build' && !$option_reporting_directory)
+    {
+        $global_config->{reporting_directory} .= '-images-build';
+    }
+
     my $reporting_directory = "$global_config->{reporting_directory}";
 
     my $error = Utilities::create_directories($reporting_directory);
@@ -2779,6 +2945,13 @@ sub initialize_config
     if (!-d $reporting_directory)
     {
 	die "$0: *** Error: the directory $reporting_directory for reporting does not exist although I just tried to create it.\n";
+    }
+
+    if (($harness_command // '') eq 'images-build')
+    {
+        use File::Temp qw(tempdir);
+        $global_config->{reporting_directory} = tempdir('images-build.XXXXXXXX',
+            DIR => $reporting_directory, CLEANUP => 0);
     }
 
     # correct numerical_compare mode for this configuration
