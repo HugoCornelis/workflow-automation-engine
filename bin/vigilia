@@ -190,7 +190,7 @@ options:
        option_configuration => {
 				options => {
 					    "config-filename=s" => \$option_config_filename,
-					    "console-type=s" => \$option_console_type,
+					    "console-type|console=s" => \$option_console_type,
 					    "debugging=s" => \$option_debugging,
                                             "docker-build-cache=s" => \$option_docker_build_cache,
                                             "docker-build-recovery=s" => \$option_docker_build_recovery,
@@ -464,14 +464,24 @@ sub command_line_dispatch
 
     my $reporter_class = $global_reporter_classes->{$option_console_type}->{class};
 
-    my $default_reporter
-	= $reporter_class->new(
-			       {
-				configuration => $global_console_window_library_configuration,
-				fd_output => $global_fd_output,
-				capture_stdout => $capture_stdout,
-			       },
-			      );
+    my $reporter_options = {
+        configuration => $global_console_window_library_configuration,
+        fd_output => $global_fd_output,
+        capture_stdout => $capture_stdout,
+    };
+    my $default_reporter;
+    if ($harness_command eq 'images-build')
+    {
+        # Keep terminal control sequences out of redirected console output.
+        $reporter_options->{configuration}->{plain_output} = ! -t $global_fd_output;
+        $reporter_options->{image_preparation} = 1;
+        $default_reporter = Heterarch::Test::Reporting->new_with_transcript(
+            $option_console_type, $reporter_options);
+    }
+    else
+    {
+        $default_reporter = $reporter_class->new($reporter_options);
+    }
 
     # Some commands produce their primary result on STDOUT rather than
     # through the reporter.  The multiplexer reporter normally captures
@@ -2136,7 +2146,7 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
        executor => "main::harness_command_images_build",
        help => {
            synopsis => "$0 images-build [global options]",
-           usage => "Build Dockerfile-based module and command harness images. Select modules using --module or --regex-selector and --tags or --tag-query. Global Docker build/cache/recovery/pull/reuse options also apply. No test assertions, container starts, network changes, snapshots or cleanup are performed. Prebuilt-image harnesses are not built. Opaque custom build commands are rejected. Build reports use a fresh subdirectory of --reporting-directory.\n",
+           usage => "Build Dockerfile-based module and command harness images. Select modules using --module or --regex-selector and --tags or --tag-query. Global Docker build/cache/recovery/pull/reuse options also apply. No test assertions, container starts, network changes, snapshots or cleanup are performed. Prebuilt-image harnesses are not built. Opaque custom build commands are rejected. Build reports use a fresh subdirectory of --reporting-directory. All console modes (--console-type or --console) write a live linear_log.txt.\n",
        },
        options => { "help!" => do { my $help; \$help; } },
     };
@@ -2194,6 +2204,8 @@ sub harness_command_images_build
     $global_test_report->{global}->{test_counters}->{executed_totals} =
         { %{$global_test_report->{global}->{test_counters}->{current}} };
 
+    $reporter->report_terminal_output(
+        "*** Info: Live build log: $global_config->{reporting_directory}/linear_log.txt\n");
     my $library = load_test_library($arguments, $reporter);
     my $selected = selected_docker_harnesses($library->{test_modules});
     # Do not do any builds if specification discovery already failed.
@@ -2710,8 +2722,6 @@ sub application_initialize_configuration_and_environment
                 || $option_images_clean || $option_select_context_path ne '.*'
                 || defined $option_random_order;
         $global_test_report->{output_format} = 'images_build';
-        $option_console_type = 'linear';
-        $global_test_report->{options}->{console_type} = 'linear';
     }
 
     initialize_config($harness_command);
@@ -3195,6 +3205,10 @@ sub report_exit
 	$reporter = $options->{reporter};
     }
 
+    my $image_reporter = $global_test_report->{output_format} eq 'images_build'
+        ? $reporter : undef;
+    $image_reporter->end() if $image_reporter;
+
     my $description = "";
 
     if (exists $options->{reason})
@@ -3243,7 +3257,7 @@ sub report_exit
 
     # Report writing is part of the evidence transaction. A successful test
     # run must not exit successfully if its native report could not be saved.
-    my $dump_error = report_file_dump();
+    my $dump_error = report_file_dump($image_reporter);
     if ($dump_error)
     {
         $global_test_report->{global}->{status} = 'ReportingError'
@@ -3275,7 +3289,7 @@ sub report_exit
 
     # if email enabled by the options
 
-    report_send_by_email();
+    report_send_by_email($image_reporter);
 
     # if there were errors
 
@@ -3285,9 +3299,10 @@ sub report_exit
 
 	$exit_code ||= 1;
 
-	print $global_fd_output "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $global_error_count error(s)\n";
-
-	print $global_fd_output "$0: exit_code $exit_code\n\n";
+        my $summary = $image_reporter
+            ? "$0: $global_error_count error(s)\n"
+            : "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $global_error_count error(s)\n";
+        report_completion_output($image_reporter, $summary . "$0: exit_code $exit_code\n\n");
 
 	exit $exit_code;
     }
@@ -3298,9 +3313,23 @@ sub report_exit
     {
 	# exit, possibly success
 
-	print $global_fd_output "$0: $global_error_count error(s)\n\n";
+	report_completion_output($image_reporter, "$0: $global_error_count error(s)\n\n");
 
 	exit $exit_code;
+    }
+}
+
+
+sub report_completion_output
+{
+    my ($reporter, $message) = @_;
+    if ($reporter)
+    {
+        $reporter->report_terminal_output($message);
+    }
+    else
+    {
+        print $global_fd_output $message;
     }
 }
 
@@ -3330,7 +3359,7 @@ sub report_file_dump
     }
     else
     {
-        print $global_fd_output "*** Info: See '$report_filename' for the detailed report.\n";
+        report_completion_output($reporter, "*** Info: See '$report_filename' for the detailed report.\n");
     }
     return $error;
 }
@@ -3348,8 +3377,7 @@ sub report_send_by_email
 	# }
 	# else
 	{
-	    print $global_fd_output "No email sent.
-";
+	    report_completion_output($reporter, "No email sent.\n");
 	}
 
 	return '';
@@ -15530,6 +15558,13 @@ sub cw_message
 
 	my $control_suffix = ($line ne "end") ? ("\r" . ($cursor_up x $line_number)) : "\n";
 
+        if ($self->{plain_output})
+        {
+            print {$fd_output} $formatter_options->{prompt} . $user_message . "\n";
+            $fd_output->flush();
+            return;
+        }
+
 	$self->_cw_emit($fd_output, $control_prefix, $user_message, $control_suffix);
 
 	if ($line ne "end")
@@ -16199,6 +16234,22 @@ sub report_message_start
 }
 
 
+# Direct notices before and after the status display (log path, final
+# report location and exit summary). Do not send these through the
+# status-line renderer or captured STDOUT.
+sub report_terminal_output
+{
+    my ($self, $message) = @_;
+    my $console = $self->{constructor_options}->{fd_output};
+    my $transcript = $self->{fd_output};
+    for my $fd ($console, $transcript)
+    {
+        print {$fd} $message or die "$0: cannot write report output: $!";
+        $fd->flush() or die "$0: cannot flush report output: $!";
+    }
+}
+
+
 sub report_process_output
 {
     my ($self, $chunk) = @_;
@@ -16243,9 +16294,11 @@ sub end
 {
     my $self = shift;
 
-    my $iteration = $global_console_window_configuration->{progress_bar}->{formatter_options}->{total};
-
-    $self->message('progress_bar', { iteration => $iteration, }, );
+    unless ($self->{image_preparation})
+    {
+        my $iteration = $self->{configuration}->{progress_bar}->{formatter_options}->{total};
+        $self->message('progress_bar', { iteration => $iteration, }, );
+    }
 
     $self->message('end', { message => 'Done', }, );
 }
