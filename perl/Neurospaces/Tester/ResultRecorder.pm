@@ -159,6 +159,19 @@ sub record_docker_resource
     $self->_write_run_metadata();
 }
 
+# Build attempts are separate from runtime resource identities and assertion
+# outcomes. An image build is not proof that a test ran in a container.
+sub record_docker_build
+{
+    my ($self, $record) = @_;
+    die "cannot append Docker build provenance to a finalized run\n"
+        unless $self->{run_metadata}->{status} eq 'Running';
+    die "Docker build provenance must be an object\n"
+        unless ref($record) eq 'HASH';
+    push @{$self->{run_metadata}->{environment}->{docker}->{builds}}, $record;
+    $self->_write_run_metadata();
+}
+
 # Coverage policy must never silently assume a filtered run loaded the
 # complete test library. This field is set by the vigilia command dispatcher.
 sub set_selection_scope

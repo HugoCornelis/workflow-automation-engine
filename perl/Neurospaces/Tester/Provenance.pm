@@ -100,6 +100,13 @@ sub executor
             unless $docker_provenance;
         $modules{docker_provenance} = $docker_provenance;
     }
+    if (exists $INC{'Neurospaces/Tester/DockerBuild.pm'})
+    {
+        my $build = _digest_file($INC{'Neurospaces/Tester/DockerBuild.pm'});
+        return { status => 'unavailable', reason => 'Docker build module not readable' }
+            unless $build;
+        $modules{docker_build} = $build;
+    }
     return { status => 'recorded', script => $script, modules => \%modules };
 }
 

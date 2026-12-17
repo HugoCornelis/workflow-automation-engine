@@ -6,6 +6,8 @@ use warnings;
 use Cwd qw(abs_path);
 use Digest::SHA;
 use File::Temp qw(tempdir);
+use File::Path qw(make_path);
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
 use Storable qw(dclone);
 use POSIX ();
 use Time::HiRes qw(time);
@@ -19,6 +21,7 @@ sub _capture
     return ("cannot fork Docker process: $!\n", -1) unless defined $pid;
     if (!$pid)
     {
+        open STDIN, '<', '/dev/null' or POSIX::_exit(127);
         open STDERR, '>&', \*STDOUT or POSIX::_exit(127);
         exec { $command[0] } @command or do {
             print STDERR "cannot execute $command[0]: $!\n";
@@ -207,7 +210,9 @@ sub build
         }
     }
 
+    my $digest = _file_digest($request{dockerfile} // '');
     my $result = $class->_build(%request);
+    $result->{dockerfile_sha256} = $digest if defined $digest;
     $result->{build_id} = ++$build_sequence;
     $result->{reused} = 0;
 
@@ -264,6 +269,7 @@ sub _build
         my $attempt = {
             number => $number, no_cache => $no_cache ? 1 : 0, pull => $pull,
             raw_status => $status, status => _status($status),
+            started_at => POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($started)),
             duration_seconds => time() - $started, output => $output,
         };
         push @{$result->{attempts}}, $attempt;
@@ -280,10 +286,15 @@ sub _build
                 close $iid;
                 $id = $1 if $text =~ /\A\s*(sha256:[0-9a-f]{64})\s*\z/;
             }
-            if (defined $id && (image_id($docker, $image) // '') eq $id)
+            my $tag_id = image_id($docker, $image);
+            # Some builders report a manifest ID rather than a config ID.
+            # Accept that form only if inspection resolves it to the same
+            # immutable local image as the newly built tag.
+            if (defined $id && defined $tag_id
+                && ($tag_id eq $id || (image_id($docker, $id) // '') eq $tag_id))
             {
                 $result->{ok} = 1;
-                $result->{image_id} = $id;
+                $result->{image_id} = $tag_id;
                 return $result;
             }
             $result->{error} = "Docker build succeeded but its image ID could not be verified ($image)";
@@ -308,5 +319,45 @@ sub _build
                          . "\n" } @{$result->{attempts}});
     return $result;
 }
+
+# Publish a compact, independent provenance record. The full combined Docker
+# streams are retained as immutable-named files and hashed; a reused build
+# references its earlier build_id and does not invent another attempt.
+sub evidence_record
+{
+    my ($result, $directory, %scope) = @_;
+    my %record = %$result;
+    delete $record{error};
+    if (!$result->{ok})
+    {
+        my ($first_line) = split /\n/, $result->{error} // 'Docker build failed', 2;
+        $record{error} = $first_line;
+    }
+    $record{observed_at} = POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime());
+    $record{$_} = $scope{$_} for keys %scope;
+    $record{attempts} = [];
+
+    for my $attempt (@{$result->{attempts}})
+    {
+        my %metadata = %$attempt;
+        my $output = delete $metadata{output};
+        make_path("$directory/docker-builds");
+        my $relative = sprintf('docker-builds/build-%06d-attempt-%02d.log',
+            $result->{build_id}, $attempt->{number});
+        my $path = "$directory/$relative";
+        sysopen my $fh, $path, O_WRONLY | O_CREAT | O_EXCL, 0600
+            or die "cannot create Docker build log $path: $!\n";
+        binmode $fh, ':raw';
+        print {$fh} $output or die "cannot write Docker build log $path: $!\n";
+        close $fh or die "cannot close Docker build log $path: $!\n";
+        $metadata{log} = {
+            path => $relative, sha256 => Digest::SHA::sha256_hex($output),
+            size => length($output),
+        };
+        push @{$record{attempts}}, \%metadata;
+    }
+    return \%record;
+}
+
 
 1;

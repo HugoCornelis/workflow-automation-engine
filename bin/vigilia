@@ -2232,11 +2232,8 @@ sub harness_command_images_build
         print "Preparing Docker image $image for $label\n";
         my $harness = Heterarch::Test::ExecutionContext::Harness::Docker->new(
             $class, $class->{identifier});
-        my $result = $harness->_docker_build_image();
-        push @{$global_test_report->{docker_builds}}, {
-            %$result, module => $entry->{module}, scope => $entry->{scope},
-            harness_id => $class->{identifier},
-        };
+        my $result = $harness->_docker_build_image(
+            module => $entry->{module}, scope => $entry->{scope});
         unless ($result->{ok})
         {
             $reporter->report_error_add({
@@ -2289,12 +2286,13 @@ sub harness_command_run_tests
         # Fail before running any test when this executable and its recorder
         # come from incompatible installations. Otherwise all tests could pass
         # yet the process would fail only during run.json finalization.
-        unless (Neurospaces::Tester::ResultRecorder->can('finish'))
+        unless (Neurospaces::Tester::ResultRecorder->can('finish')
+            && Neurospaces::Tester::ResultRecorder->can('record_docker_build'))
         {
             my $loaded = $INC{'Neurospaces/Tester/ResultRecorder.pm'}
                 // '<unknown location>';
             die "$0: incompatible ResultRecorder at '$loaded': missing "
-                . "finish() required by run.json; use matching source modules "
+                . "finish() or record_docker_build() required by run.json; use matching source modules "
                 . "or reinstall workflow-vigilia\n";
         }
         $global_result_recorder = Neurospaces::Tester::ResultRecorder->new(
@@ -3103,6 +3101,17 @@ sub record_docker_harness_provenance
     $global_result_recorder->record_docker_resource(
         Neurospaces::Tester::DockerProvenance::inspect_container(%options));
 }
+
+sub record_docker_build_result
+{
+    my ($result, %scope) = @_;
+    my $record = Neurospaces::Tester::DockerBuild::evidence_record(
+        $result, $global_config->{reporting_directory}, %scope);
+    push @{$global_test_report->{docker_builds}}, $record;
+    $global_result_recorder->record_docker_build($record)
+        if $global_result_recorder;
+}
+
 
 sub record_docker_snapshot_provenance
 {
@@ -8298,9 +8307,9 @@ sub _docker_shared_socket_options
 
 sub _docker_build_image
 {
-    my ($self) = @_;
+    my ($self, %scope) = @_;
     my $docker = $self->{class}->{docker};
-    return Neurospaces::Tester::DockerBuild->build(
+    my $result = Neurospaces::Tester::DockerBuild->build(
         docker => $docker_command_no_redirect,
         dockerfile => $docker->{dockerfile},
         image => $docker->{name_image},
@@ -8310,6 +8319,10 @@ sub _docker_build_image
         reuse => $option_docker_build_reuse,
         on_output => sub { print $_[0] },
     );
+    main::record_docker_build_result($result,
+        harness_id => $self->{class}->{identifier} // '<unnamed harness>',
+        %scope);
+    return $result;
 }
 
 
@@ -8317,9 +8330,7 @@ sub _docker_preparer
 {
     my $self = shift;
 
-    #! for consistency with the reparer code, should always be undef
-
-    my $previous_result = shift;
+    my $execution_context = shift;
 
     # build the container
 
@@ -8341,7 +8352,9 @@ sub _docker_preparer
 	   and exists $harness_class->{docker}->{dockerfile}
 	   and exists $harness_class->{docker}->{name_image})
     {
-        my $result = $self->_docker_build_image();
+        my $result = $self->_docker_build_image(
+            module => $execution_context->get_module_definition()->{name},
+            scope => $execution_context->get_context_path());
         return \ $result->{error} unless $result->{ok};
         $built_image_id = $result->{image_id};
     }
@@ -8710,7 +8723,7 @@ sub hs_preparer
 
     # $DB::single = 1;
 
-    my $preparation_result = $self->_docker_preparer();
+    my $preparation_result = $self->_docker_preparer($execution_context);
 
     main::record_docker_harness_provenance(
         harness_id => $self->{class}->{identifier},
