@@ -2,6 +2,9 @@
 
 set -eu
 
+# Expect may allocate a terminal; regression output must remain deterministic.
+export WORKFLOW_NO_COLOR=1
+
 if [ "${VIGILIA_CI:-0}" = 1 ]; then
 
     # Require explicit CI execution parameters.

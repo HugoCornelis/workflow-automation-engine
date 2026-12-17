@@ -324,10 +324,15 @@ class AptLayerTest(unittest.TestCase):
             if "FROM debian:" not in content and "FROM ubuntu:" not in content:
                 continue
             with self.subTest(file=path):
-                instructions = [line for line in content.splitlines()
+                # Check the whole shell instruction, not just its first
+                # physical line: the last package must not absorb the cleanup
+                # command as additional apt-get arguments.
+                logical_lines = content.replace("\\\n", " ").splitlines()
+                instructions = [line for line in logical_lines
                                 if line.startswith("RUN ") and "apt-get" in line]
                 for line in instructions:
                     self.assertIn("APT::Update::Error-Mode=any update &&", line)
+                    self.assertRegex(line, r"\s&&\s+rm -rf /var/lib/apt/lists/\*\s*$")
                 if "/usr/local/bin/vigilia-apt-install" not in content:
                     self.assertTrue(instructions)
 

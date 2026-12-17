@@ -1,0 +1,12 @@
+---
+name: 40_workflow-automator/51_native-colour.module.yml
+description: Native workflow colour coding without grc
+tags:
+  - ci:regression
+command_definitions:
+  - description: Exercise the native parser, policy, output and browser
+    command: env WORKFLOW_COLOUR_REQUIRE_INTEGRATION=1 python3 ci/tests/test-workflow-native-colour.py
+    command_tests:
+      - description: Do native colour coding and the real CLI preserve textual output and execution status?
+        exit_code: 0
+        timeout: 120

@@ -14,7 +14,7 @@ export DEBIAN_FRONTEND=noninteractive
 "${elevate[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     autoconf automake build-essential git perl sudo \
     python3-dev python3-setuptools python3-wheel python3-yaml python-is-python3 \
-    jq grc \
+    jq \
     libclone-perl libexpect-perl libfile-chdir-perl libfile-find-rule-perl \
     libinline-perl libinline-c-perl libipc-system-simple-perl libjson-perl \
     libnet-ip-perl libterm-readkey-perl libtoml-perl libyaml-pp-perl \

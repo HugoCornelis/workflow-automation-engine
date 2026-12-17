@@ -78,6 +78,8 @@ our $global_execution_context
        options
            => {
                option_bash_completion => undef,
+               option_colour => 'auto',
+               option_colour_subprocess => undef,
                option_details => undef,
                option_dry_run => '',
                option_dump_all_selected_operations => undef,
@@ -125,6 +127,9 @@ our $global_execution_context
 
 our $global_options
     = {
+       "color-subprocess!" => \$global_execution_context->{options}->{option_colour_subprocess},
+       "color=s" => \$global_execution_context->{options}->{option_colour},
+       "no-color" => sub { $global_execution_context->{options}->{option_colour} = 'never' },
        "bash-completion=s" => \$global_execution_context->{options}->{option_bash_completion},
        "dry-run!" => \$global_execution_context->{options}->{option_dry_run},
        "dump-all-selected-operations!" => \$global_execution_context->{options}->{option_dump_all_selected_operations},
@@ -215,7 +220,9 @@ our $docker_build_container = `cat /home/$USER_NAME/.inside-docker* 2>/dev/null`
 my $global_builtin_operations
     = {
        ai_query => 1,
+       colour_configuration_validate => 1,
        configuration_archive => 1,
+       configuration_browse => 1,
        configuration_directory_print => 1,
        configuration_fetch => 1,
        configuration_install => 1,
@@ -285,6 +292,442 @@ our $global_target;
 
 our $global_operation;
 
+
+# BEGIN NATIVE COLOUR PACKAGE (also loaded in isolation by focused tests)
+package Engine::Colour;
+
+use strict;
+use warnings;
+
+my %attributes = (
+    reset => 0, default => 0, normal => 0, bold => 1, dark => 2,
+    underline => 4, blink => 5, reverse => 7, concealed => 8,
+    map { (($_->[0] => $_->[1]), ('on_' . $_->[0] => $_->[1] + 10)) }
+        [black => 30], [red => 31], [green => 32], [yellow => 33],
+        [blue => 34], [magenta => 35], [cyan => 36], [white => 37],
+);
+
+sub configuration_load
+{
+    my ($filename) = @_;
+    my $result = { filename => $filename, rules => [], errors => [] };
+    return $result unless defined $filename && (-e $filename || -l $filename);
+    if (!-f $filename)
+    {
+        push @{$result->{errors}}, "$filename: cannot read colour configuration";
+        return $result;
+    }
+    open(my $input, '<', $filename) or do {
+        push @{$result->{errors}}, "$filename: $!";
+        return $result;
+    };
+    my (%rule, $first, $bad);
+    my $error = sub {
+        my ($line, $message) = @_;
+        push @{$result->{errors}}, "$filename:$line: $message";
+        $bad = 1;
+    };
+    my $finish = sub {
+        return unless defined $first;
+        if (!exists $rule{regexp} || !length $rule{regexp} || !exists $rule{colours})
+        {
+            $error->($first, 'rule requires regexp and colours');
+        }
+        my $count = $rule{count} // 'more';
+        $error->($first, 'count must be once or more') unless $count =~ /\A(?:once|more)\z/;
+        my @styles;
+        for my $style (split /,/, ($rule{colours} // ''), -1)
+        {
+            my @names = grep { length } split /\s+/, $style;
+            if (@names == 1 && $names[0] eq 'unchanged') { push @styles, undef; next; }
+            if (!@names || grep { !exists $attributes{$_} } @names)
+            {
+                $error->($first, "unknown colour specification '$style'");
+                next;
+            }
+            push @styles, join(';', map { $attributes{$_} } @names);
+        }
+        $error->($first, 'empty colour specification') unless @styles || $bad;
+        my $regex;
+        if (!$bad)
+        {
+            # Never enable re 'eval'. Reject executable/recursive constructs,
+            # including those that Perl might otherwise accept as literals.
+            if ($rule{regexp} =~ /\(\?\??\{/)
+            {
+                $error->($first, 'executable regular expressions are not supported');
+            }
+            else
+            {
+                my $pattern = $rule{regexp};
+                $regex = eval {
+                    no re 'eval';
+                    if ($pattern =~ /[^\x00-\x7f]/)
+                    {
+                        require Encode;
+                        $pattern = Encode::decode('UTF-8', $pattern, Encode::FB_CROAK() | Encode::LEAVE_SRC());
+                    }
+                    qr/$pattern/;
+                };
+                if ($@) { my $message = $@; $message =~ s/\s+\z//; $error->($first, "invalid regexp: $message"); }
+            }
+        }
+        push @{$result->{rules}}, { regexp => $regex, styles => \@styles, count => $count } unless $bad;
+        %rule = (); undef $first; $bad = 0;
+    };
+    while (my $line = <$input>)
+    {
+        $line =~ s/\r?\n\z//;
+        next if $line =~ /^\s*(?:#.*)?$/;
+        if ($line =~ /^\s*-\s*$/) { $finish->(); next; }
+        $first //= $.;
+        if ($line =~ /^\s*(regexp|colours|count)=(.*)$/)
+        {
+            my ($key, $value) = ($1, $2);
+            $error->($., "duplicate directive $key") if exists $rule{$key};
+            $rule{$key} = $value;
+        }
+        else { $error->($., 'unsupported colour configuration directive'); }
+    }
+    $finish->();
+    close $input;
+    return $result;
+}
+
+sub colourise_line
+{
+    my ($configuration, $line) = @_;
+    return $line unless $configuration && @{$configuration->{rules}} && length $line;
+    # Do not interpret existing ANSI/control sequences or binary data.
+    return $line if $line =~ /[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f]/;
+    my $original = $line;
+    my $encode_back = !utf8::is_utf8($line) && $line =~ /[^\x00-\x7f]/;
+    if ($encode_back)
+    {
+        require Encode;
+        $line = eval { Encode::decode('UTF-8', $line, Encode::FB_CROAK() | Encode::LEAVE_SRC()) };
+        return $original if $@;
+    }
+    my $ending = $line =~ s/(\n)\z// ? $1 : '';
+    my @styles;
+    for my $rule (@{$configuration->{rules}})
+    {
+        my $regex = $rule->{regexp};
+        pos($line) = 0;
+        while ($line =~ /$regex/g)
+        {
+            my @start = @-;
+            my @end = @+;
+            # Index 0 is the entire match; subsequent entries are captures.
+            # Later rules (and later captures) override earlier styles.
+            for my $group (0 .. $#end)
+            {
+                my $style = $rule->{styles}[$group < @{$rule->{styles}} ? $group : 0];
+                next unless defined $style && defined $start[$group] && defined $end[$group]
+                    && $start[$group] >= 0 && $end[$group] > $start[$group];
+                @styles[$start[$group] .. $end[$group]-1] = ($style) x ($end[$group]-$start[$group]);
+            }
+            last if $rule->{count} eq 'once';
+        }
+    }
+    return $original unless @styles;
+    my ($output, $active) = ('', '');
+    for my $i (0 .. length($line)-1)
+    {
+        my $style = $styles[$i] // '';
+        if ($style ne $active)
+        {
+            $output .= "\e[0m" if length $active;
+            $output .= "\e[${style}m" if length $style;
+            $active = $style;
+        }
+        $output .= substr($line, $i, 1);
+    }
+    $output .= "\e[0m" if length $active;
+    return $encode_back ? Encode::encode_utf8($output . $ending) : $output . $ending;
+}
+
+sub colourise_text
+{
+    my ($configuration, $text) = @_;
+    return $text unless $configuration && @{$configuration->{rules}};
+    return $text if $text =~ /\e/;
+    return join '', map { colourise_line($configuration, $_) } split /(?<=\n)/, $text;
+}
+
+sub configuration_filename
+{
+    my ($field, $kind) = @_;
+    return undef unless $field && defined $field->{sources_configuration_directory};
+    my $name = $field->{field_project_name};
+    return undef unless defined $name && length $name && $name !~ m{[/\x00]};
+    return "$field->{sources_configuration_directory}/conf.$name-$kind";
+}
+
+sub enabled
+{
+    my ($mode, $handle) = @_;
+    return 0 if $mode eq 'never';
+    return 1 if $mode eq 'always';
+    return 0 if grep { defined $ENV{$_} && length $ENV{$_} } qw(WORKFLOW_NO_COLOR NO_COLOR);
+    return 0 if ($ENV{TERM} // '') eq 'dumb';
+    return -t $handle ? 1 : 0;
+}
+
+# Only initialized after real CLI parsing. Internal schedule probes use a
+# localized execution context and therefore cannot inherit the renderer.
+sub initialize_presentation
+{
+    my ($context, $field) = @_;
+    my $options = $context->{options};
+    my $mode = $options->{option_colour} // 'auto';
+    die "Invalid --color value '$mode' (expected auto, always or never)\n"
+        unless $mode =~ /\A(?:auto|always|never)\z/;
+    return if grep { $options->{$_} } qw(option_bash_completion
+        option_dump_all_selected_operations option_dump_interaction_roles
+        option_dump_module_interaction_roles option_dump_operation_selector_type
+        option_dump_schedule option_help_options);
+    return if defined $options->{option_export_sh};
+    return unless enabled($mode, \*STDOUT) || enabled($mode, \*STDERR);
+    my $filename = configuration_filename($field, 'workflow');
+    my $configuration = configuration_load($filename);
+    warn "$_\n" for @{$configuration->{errors}};
+    $context->{colour_presentation} = $configuration if @{$configuration->{rules}};
+}
+
+# Only explicit human-facing boundaries call display. A localized capture
+# handle (e.g. a documentation probe) is never treated as a console.
+sub presentation_enabled
+{
+    my ($context, $handle) = @_;
+    my $fd = fileno($handle);
+    return $context->{colour_presentation} && defined($fd) && ($fd == 1 || $fd == 2)
+        && enabled($context->{options}->{option_colour} // 'auto', $handle);
+}
+
+sub display
+{
+    my ($context, $handle, $text) = @_;
+    print {$handle} (presentation_enabled($context, $handle)
+        ? colourise_text($context->{colour_presentation}, $text) : $text);
+}
+
+# Pipe-safe streaming is opt-in. Buffer complete lines, but never withhold a
+# partial prompt indefinitely or allow a line to grow without bound. After a
+# raw partial flush, pass through to the next newline without highlighting.
+sub stream_new
+{
+    my ($context, $handle) = @_;
+    return { context => $context, handle => $handle, pending => '', raw_line => 0, raw_stream => 0 };
+}
+
+sub stream_write
+{
+    my ($stream, $text) = @_;
+    my $handle = $stream->{handle};
+    require IO::Handle;
+    print {$handle} $text or die "Cannot write workflow console: $!\n";
+    $handle->flush or die "Cannot flush workflow console: $!\n";
+}
+
+sub stream_feed
+{
+    my ($stream, $chunk) = @_;
+    # If an application emits terminal controls, it owns styling for the
+    # remainder of that stream. This also handles multi-line ANSI states.
+    $stream->{raw_stream} = 1 if $chunk =~ /\e/;
+    if ($stream->{raw_stream})
+    {
+        stream_write($stream, $stream->{pending} . $chunk);
+        $stream->{pending} = '';
+        return;
+    }
+    $stream->{pending} .= $chunk;
+    while ($stream->{pending} =~ s/\A([^\n]*\n)//)
+    {
+        my $line = $1;
+        stream_write($stream, $stream->{raw_line} ? $line : colourise_line($stream->{context}->{colour_presentation}, $line));
+        $stream->{raw_line} = 0;
+    }
+    if ($stream->{raw_line} || length($stream->{pending}) >= 65536 || $stream->{pending} =~ /\r/)
+    {
+        stream_partial_flush($stream);
+    }
+}
+
+sub stream_partial_flush
+{
+    my ($stream) = @_;
+    return unless length $stream->{pending};
+    stream_write($stream, $stream->{pending});
+    $stream->{pending} = '';
+    $stream->{raw_line} = 1;
+}
+
+sub stream_finish
+{
+    my ($stream) = @_;
+    return unless length $stream->{pending};
+    my $text = $stream->{pending};
+    $stream->{pending} = '';
+    stream_write($stream, $stream->{raw_line} || $stream->{raw_stream} ? $text : colourise_line($stream->{context}->{colour_presentation}, $text));
+}
+
+# Return the same raw wait status as system(). Only enabled console streams
+# are piped; stdin and disabled/redirected streams remain inherited. The
+# caller is responsible for selecting only pipe-safe foreground commands.
+sub run_streams
+{
+    my ($context, @command) = @_;
+    my @channels;
+    for my $handle (\*STDOUT, \*STDERR)
+    {
+        next unless presentation_enabled($context, $handle);
+        pipe(my $read, my $write) or die "Cannot create colour pipe: $!\n";
+        push @channels, { read => $read, write => $write, handle => $handle };
+    }
+    return system(@command) unless @channels;
+    require IO::Select;
+    require IO::Handle;
+    require POSIX;
+    require Errno;
+    require Fcntl;
+    require Time::HiRes;
+    STDOUT->flush;
+    STDERR->flush;
+    pipe(my $exec_read, my $exec_write) or die "Cannot create exec status pipe: $!\n";
+    fcntl($exec_write, Fcntl::F_SETFD(), Fcntl::FD_CLOEXEC()) or die "Cannot set exec status close-on-exec: $!\n";
+    # Match system's handling of terminal-generated SIGINT/SIGQUIT while
+    # the foreground child runs. Child exec inherits default dispositions.
+    local $SIG{INT} = 'IGNORE';
+    local $SIG{QUIT} = 'IGNORE';
+    my $pid = fork();
+    return -1 unless defined $pid;
+    if ($pid == 0)
+    {
+        close $exec_read;
+        $SIG{INT} = $SIG{QUIT} = 'DEFAULT';
+        for my $channel (@channels)
+        {
+            close $channel->{read};
+            open($channel->{handle}, '>&', $channel->{write}) or POSIX::_exit(126);
+            close $channel->{write};
+        }
+        {
+            no warnings 'exec';
+            exec @command;
+        }
+        my $errno = 0 + $!;
+        print {$exec_write} "$errno\n";
+        close $exec_write;
+        POSIX::_exit(127);
+    }
+    close $exec_write;
+    my $select = IO::Select->new();
+    my %streams;
+    for my $channel (@channels)
+    {
+        close $channel->{write};
+        $select->add($channel->{read});
+        $streams{fileno($channel->{read})} = stream_new($context, $channel->{handle});
+    }
+    my $error;
+    local $SIG{PIPE} = 'IGNORE';
+    eval {
+        while ($select->count)
+        {
+            my @ready = $select->can_read(0.15);
+            for my $read (@ready)
+            {
+                my $fd = fileno($read);
+                my $length = sysread($read, my $chunk, 8192);
+                if (!defined $length)
+                {
+                    next if $! == Errno::EINTR();
+                    die "Cannot read workflow colour pipe: $!\n";
+                }
+                if ($length == 0)
+                {
+                    stream_finish($streams{$fd});
+                    delete $streams{$fd};
+                    $select->remove($read);
+                    close $read;
+                }
+                else
+                {
+                    stream_feed($streams{$fd}, $chunk);
+                    $streams{$fd}->{last_input} = Time::HiRes::time();
+                }
+            }
+            my $now = Time::HiRes::time();
+            for my $stream (values %streams)
+            {
+                stream_partial_flush($stream)
+                    if defined($stream->{last_input}) && $now - $stream->{last_input} >= 0.15;
+            }
+        }
+        1;
+    } or $error = $@ || 'streaming failed';
+    if ($error)
+    {
+        close $_ for $select->handles;
+        kill 'TERM', $pid;
+    }
+    my $exec_error = <$exec_read>;
+    close $exec_read;
+    my $wait;
+    do { $wait = waitpid($pid, 0); } while $wait == -1 && $! == Errno::EINTR();
+    my $status = $?;
+    die $error if $error;
+    if (defined $exec_error) { $! = int($exec_error); return -1; }
+    return $wait == -1 ? -1 : $status;
+}
+
+# Run the existing configuration browser as a program, without evaluating it
+# as a workflow operation or duplicating the project's traversal logic.
+sub browser_run
+{
+    my ($mode, $filename, @arguments) = @_;
+    require Cwd;
+    require File::Basename;
+    $filename = Cwd::abs_path($filename // '');
+    die "Expected a readable project configuration browser\n"
+        unless defined $filename && -f $filename && -r $filename
+            && File::Basename::basename($filename) =~ /\A(.+)-configuration\z/;
+    my $name = $1;
+    my $directory = File::Basename::dirname($filename);
+    # Browser options are consumed only at the beginning; '--' is the
+    # historical browser key-list command and is not an option separator.
+    while (@arguments)
+    {
+        if ($arguments[0] eq '--no-color') { shift @arguments; $mode = 'never'; }
+        elsif ($arguments[0] =~ /\A--color=(.*)\z/) { $mode = $1; shift @arguments; }
+        elsif ($arguments[0] eq '--color') { shift @arguments; $mode = shift(@arguments) // ''; }
+        else { last; }
+    }
+    die "Invalid --color value '$mode' (expected auto, always or never)\n"
+        unless $mode =~ /\A(?:auto|always|never)\z/;
+    my $context = { options => { option_colour => $mode } };
+    if (enabled($mode, \*STDOUT) || enabled($mode, \*STDERR))
+    {
+        my $configuration = configuration_load(configuration_filename({
+            field_project_name => $name, sources_configuration_directory => $directory,
+        }, 'configuration'));
+        warn "$_\n" for @{$configuration->{errors}};
+        $context->{colour_presentation} = $configuration if @{$configuration->{rules}};
+    }
+    my $cwd = Cwd::getcwd();
+    chdir $directory or die "Cannot enter configuration directory '$directory': $!\n";
+    local $ENV{WORKFLOW_CONFIGURATION_BROWSER_RAW} = 1;
+    my ($status, $error);
+    eval { $status = run_streams($context, $^X, $filename, @arguments); 1; }
+        or $error = $@ || 'configuration browser failed';
+    chdir $cwd or die "Cannot restore working directory '$cwd': $!\n";
+    die $error if $error;
+    return $status == -1 ? 127 : ($status & 127) ? 128 + ($status & 127) : $status >> 8;
+}
+
+# END NATIVE COLOUR PACKAGE
 
 package AI::OpenAI;
 
@@ -1217,6 +1660,32 @@ sub _builtin_ai_query_execute_scheduled_manual_generation_commands
     return '';
 }
 
+
+sub _configuration_browser_dispatch_code
+{
+    return <<'BROWSER_DISPATCH';
+# Direct browser invocations delegate presentation to the workflow engine.
+# Loading this configuration via do() must continue returning its data.
+if (!caller && !$ENV{WORKFLOW_CONFIGURATION_BROWSER_RAW} && $0 =~ /-configuration\z/)
+{
+    require Cwd;
+    require File::Spec;
+    my $script = Cwd::abs_path($0);
+    my $engine = $0;
+    $engine =~ s/-configuration\z/-workflow/;
+    my @candidates = ($engine, map { File::Spec->catfile($_, 'workflow') } File::Spec->path());
+    for my $candidate (@candidates)
+    {
+        next unless -f $candidate && -x $candidate;
+        my $absolute_engine = Cwd::abs_path($candidate);
+        exec {$absolute_engine} $candidate, '--configuration-browser', $script, @ARGV;
+        die "Cannot invoke workflow configuration browser: $!\n";
+    }
+    # Old or uninstalled projects remain usable without native colouring.
+}
+
+BROWSER_DISPATCH
+}
 
 sub _builtin_configuration_browser_code
 {
@@ -2433,7 +2902,9 @@ my \$configuration = {
 
     if (defined $file)
     {
-	print $file $configuration_file_part;
+        my $dispatch = _configuration_browser_dispatch_code();
+        $configuration_file_part =~ s/(^use warnings;\n\n)/$1$dispatch/m;
+        print $file $configuration_file_part;
 
 	my $configuration_browser = _builtin_configuration_browser_code();
 
@@ -2659,7 +3130,7 @@ sub _builtin_project_gc_configuration_create
     my $project_name = shift;
 
     my $conf_gc_project_configuration
-	= "# this file should be copied to /usr/share/grc/
+	= "# Native workflow colour rules; keep this file in the project directory.
 #
 # Colors available for configuration are:
 #
@@ -2671,14 +3142,6 @@ sub _builtin_project_gc_configuration_create
 #    Magenta
 #    Cyan
 #    White
-#
-# add this at the top of /etc/grc.conf
-#
-#
-# # $project_name configuration
-# (^|[/\\w\\.]+/)$project_name-configuration
-# conf.$project_name-configuration
-#
 #
 # maintainance laptop according to the documentation
 regexp=laptop_slave
@@ -2756,7 +3219,7 @@ sub _builtin_project_gc_workflow_create
     my $project_name = shift;
 
     my $conf_gc_project_workflow
-	= "# this file should be copied to /usr/share/grc/
+	= "# Native workflow colour rules; keep this file in the project directory.
 #
 #    Black: \\u001b[30m.
 #    Red: \\u001b[31m.
@@ -2885,7 +3348,7 @@ The workflow automation engine offers the following functions:
 - Integration with `bash` completion allows exploring and browsing
   project specific _targets_, project specific _operations_ and project
   specific _configuration_.
-- Integration with `grc` for project specific _keyword highlighting_.
+- Native project-specific _keyword highlighting_ with project-local colour configuration files.
 - The use of different _roles_ allows operations to be executed remotely
   over an ssh session, in a Docker container or a `tmux` session.
 - Modular construction of complex worfklow that combine several
@@ -2898,14 +3361,14 @@ and its prerequisites by following the instructions available at:
 
 https://github.com/HugoCornelis/workflow-automation-engine/blob/master/README.md
 
-Typical prerequisites are `grc`, `yaml` related libraries and
+Typical prerequisites are `yaml` related libraries and
 developer tools such as `automake`.
 
 After installation of the workflow engine, use the following command
 from this directory to make this project configuration available to
 the workflow engine:
 
-`\$ workflow builtin configuration_install -- --commands --aliasses`
+`\$ workflow builtin configuration_install -- --commands`
 
 The output of the command explains what has been done and it is
 recommended to carefully inspect it.  The help page of the command
@@ -2917,17 +3380,15 @@ workflow builtin scripts_install : install or upgrade the workflow scripts for t
 
 options:
 
-    --aliasses         configure the grc aliases in .bashrc if they are not there yet.
     --bash-completion  configure bash completion in .bashrc if they are not there yet.
     --commands         install or upgrade the command configuration to ~/bin or ~/.local/bin.
     --engine           create a symbolic link to the workflow engine in ~/bin or ~/.local/bin.
     --path-in-bashrc   update .bashrc to include ~/bin or ~/.local/bin in PATH.
 
-Note that grc configuration files will also be installed and configured.
+Colour configuration files remain in the project directory.
 ```
 
-The installation of the `grc` configuration files requires `sudo`
-access to be configured.
+Colour coding is automatic on a terminal; use `--no-color` to disable it.
 
 
 ## Use
@@ -3906,40 +4367,28 @@ sub _init_filenames_2_symlink_commands
 }
 
 
-sub _install_script_bashrc_aliasses
+# Detect only the legacy aliases generated for this project. Do not edit
+# user startup files or system-wide grc configuration automatically.
+sub _warn_legacy_colour_aliases
 {
     my $project_name = shift;
-
-    # 3. Install to .bashrc: text addition for aliases (add to ~/.bash_aliases?) and for bash completion
-
-    my $alias_marker = "alias $project_name-workflow=\"grc $project_name-workflow\"";
-
-    my $alias_additions
-	= "# $project_name-workflow
-
-alias $project_name-workflow=\"grc $project_name-workflow\"
-alias $project_name-configuration=\"grc $project_name-configuration\"
-";
-
-    my $bashrc_matches = _file_contains_regex("$ENV{HOME}/.bashrc", $alias_marker);
-
-    if ($global_execution_context->{options}->{option_verbose})
+    return unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    return unless defined $ENV{HOME};
+    for my $filename ("$ENV{HOME}/.bashrc", "$ENV{HOME}/.bash_aliases")
     {
-	if (not $bashrc_matches)
-	{
-	    print "$global_program_name: all_scripts_install: .bashrc has the correct alias definitions\n";
-	}
-	else
-	{
-	    print "$global_program_name: all_scripts_install: .bashrc does not have the correct alias definitions, installing them\n";
-	}
-    }
-
-    if (not $bashrc_matches)
-    {
-	{
-	    _file_append_string("$ENV{HOME}/.bashrc", $alias_additions);
-	}
+        next unless open(my $input, '<', $filename);
+        while (my $line = <$input>)
+        {
+            for my $kind (qw(workflow configuration))
+            {
+                my $name = "$project_name-$kind";
+                if ($line =~ /^\s*alias\s+\Q$name\E\s*=\s*(["'])grc\s+\Q$name\E\1\s*(?:#.*)?$/)
+                {
+                    warn "$filename: obsolete colour alias for $name; remove it and run 'unalias $name' in existing shells\n";
+                }
+            }
+        }
+        close $input;
     }
 }
 
@@ -4009,149 +4458,6 @@ sub _install_script_git_repository
 	      ];
 
 	execute_shell_command_array($commands_commit, { allow_fail => "this command can fail if git was not properly configured yet." } );
-    }
-}
-
-
-#
-# Add configuration to /etc/grc.conf
-#
-
-sub _install_script_grc_conf_additions
-{
-    my $project_name = shift;
-
-    # 4. Install to /etc/grc.conf: text addition
-
-    my $etc_grc_conf_filename = "/etc/grc.conf";
-
-    my $etc_grc_conf_marker = "$project_name-workflow";
-
-    my $grc_conf_matches = _file_contains_regex($etc_grc_conf_filename, $etc_grc_conf_marker);
-
-    if ($global_execution_context->{options}->{option_verbose})
-    {
-	if (not $grc_conf_matches)
-	{
-	    print "$global_program_name: all_scripts_install: grc_conf does not match\n";
-	}
-	else
-	{
-	    print "$global_program_name: all_scripts_install: grc_conf matches\n";
-	}
-    }
-
-    if (not $grc_conf_matches)
-    {
-	my $etc_grc_conf_additions
-	    = "
-# $project_name-workflow
-(^|[/\\w\\.]+/)$project_name-workflow\\s?
-conf.$project_name-workflow
-
-# $project_name-configuration
-(^|[/\\w\\.]+/)$project_name-configuration\\s?
-conf.$project_name-configuration
-
-";
-
-	_file_append_string($etc_grc_conf_filename, $etc_grc_conf_additions, { sudo => 1, }, );
-    }
-
-}
-
-
-sub _install_script_grc_symbolic_links
-{
-    my $project_name = shift;
-
-    my $field_configuration = shift;
-
-    # 5. Install to /usr/share/grc/: symbolic links
-
-    {
-	my $grc_configuration = "conf.$project_name-configuration";
-
-	my $grc_workflow = "conf.$project_name-workflow";
-
-	my $source_directory = $field_configuration->{sources_configuration_directory};
-
-	use Cwd;
-
-	my $abs_source_directory = Cwd::abs_path($source_directory);
-
-	my $target_directory = "/usr/share/grc";
-
-	my $source_file_configuration = "$abs_source_directory/$grc_configuration";
-
-	my $target_file_configuration = "$target_directory/$grc_configuration";
-
-	if (not -e $target_directory)
-	{
-		my $command = "mkdir -p $target_directory";
-
-		execute_shell_command($command, { sudo => 1, }, );
-	}
-
-	if ($global_execution_context->{options}->{option_verbose})
-	{
-	    use Data::Dumper;
-
-	    print STDERR Dumper(
-				{
-				 _install_script_grc_symbolic_links => {
-									source_directory => $source_directory,
-									abs_source_directory => $abs_source_directory,
-									target_directory => $target_directory,
-								       },
-				},
-			       );
-	}
-
-	if (-e $source_file_configuration
-	    and not -e $target_file_configuration)
-	{
-	    if ($global_execution_context->{options}->{option_verbose})
-	    {
-		print STDERR "Installing _install_script_grc_symbolic_links, configuration\n";
-	    }
-
-	    my $command = "ln -sf $source_file_configuration $target_file_configuration";
-
-	    execute_shell_command($command, { sudo => 1, }, );
-	}
-	else
-	{
-	    if ($global_execution_context->{options}->{option_verbose})
-	    {
-		print STDERR "NOT Installing _install_script_grc_symbolic_links, configuration, either the source file ($source_file_configuration) does not exist or the target file ($target_file_configuration) already exists.\n";
-	    }
-	}
-
-	my $source_file_workflow = "$abs_source_directory/$grc_workflow";
-
-	my $target_file_workflow = "$target_directory/$grc_workflow";
-
-	if (-e $source_file_workflow
-	    and not -e $target_file_workflow)
-	{
-	    if ($global_execution_context->{options}->{option_verbose})
-	    {
-		print STDERR "Installing _install_script_grc_symbolic_links, workflow\n";
-	    }
-
-	    my $command = "ln -sf $source_file_workflow $target_file_workflow";
-
-	    execute_shell_command($command, { sudo => 1, }, );
-	}
-	else
-	{
-	    if ($global_execution_context->{options}->{option_verbose})
-	    {
-		print STDERR "NOT Installing _install_script_grc_symbolic_links, workflow, either the source file ($source_file_workflow) does not exist or the target file ($target_file_workflow) already exists.\n";
-	    }
-	}
-
     }
 }
 
@@ -5713,6 +6019,105 @@ arguments:
 }
 
 
+sub builtin_configuration_browse
+{
+    my $arguments = shift || [];
+    return unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    my $field = $global_field_project_configuration;
+    die "No workflow project selected\n" unless $field && $field->{field_project_name};
+    my $filename = "$field->{sources_configuration_directory}/$field->{field_project_name}-configuration";
+    my $status = Engine::Colour::browser_run($global_execution_context->{options}->{option_colour} // 'auto', $filename, @$arguments);
+    exit $status if $status;
+    return '';
+}
+
+# Build a completion tree for the arguments already before the cursor.
+# The first -- separates workflow options from the builtin's arguments;
+# a second -- is a configuration browser argument in its own right.
+sub _builtin_colour_completion_arguments
+{
+    my ($arguments, $analysis) = @_;
+    my @completed = @$arguments;
+    splice @completed, 0, 2;
+    pop @completed if @completed && ($analysis->{string_before_point} // '') !~ /\s\z/;
+    my @builtin_arguments = @completed;
+    shift @builtin_arguments if @builtin_arguments && $builtin_arguments[0] eq '--';
+    return (\@completed, \@builtin_arguments);
+}
+
+sub _builtin_colour_completion_tree
+{
+    my ($completed, $candidates) = @_;
+    for my $argument (reverse @$completed)
+    {
+        $candidates = { $argument => $candidates };
+    }
+    return $candidates;
+}
+
+sub builtin_configuration_browse_completor
+{
+    my ($operation_name, $arguments, $analysis) = @_;
+    my ($completed, $browser_arguments) = _builtin_colour_completion_arguments($arguments, $analysis);
+
+    # Use the already loaded configuration, not a subprocess or an eval of
+    # arbitrary browser arguments. Complete literal hash paths only.
+    my $configuration = $main::global_technical_project_configuration;
+    for my $argument (@$browser_arguments)
+    {
+        if (ref $configuration ne 'HASH' || !exists $configuration->{$argument}
+            || $argument =~ /\A(?:--|-1|-2|-3)\z/)
+        {
+            $configuration = undef;
+            last;
+        }
+        $configuration = $configuration->{$argument};
+    }
+
+    my $candidates = {};
+    if (ref $configuration eq 'HASH')
+    {
+        $candidates = { map { $_ => '' } (keys %$configuration, qw(-- -1 -2 -3)) };
+    }
+    return _builtin_colour_completion_tree($completed, $candidates);
+}
+
+sub builtin_configuration_browse_help
+{
+    my $command = shift;
+    return "$command: browse the selected project's configuration (pass browser arguments after --).\n";
+}
+
+sub builtin_colour_configuration_validate
+{
+    my $arguments = shift || [];
+    return unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    die "usage: colour_configuration_validate [workflow|configuration]\n"
+        if @$arguments > 1 || (@$arguments && $arguments->[0] !~ /\A(?:workflow|configuration)\z/);
+    my $kind = $arguments->[0] // 'workflow';
+    my $filename = Engine::Colour::configuration_filename($global_field_project_configuration, $kind);
+    my $configuration = Engine::Colour::configuration_load($filename);
+    print 'Colour configuration: ', ($filename // '(no project)'), "\n";
+    print scalar(@{$configuration->{rules}}), " valid rules\n";
+    warn "$_\n" for @{$configuration->{errors}};
+    die "Invalid colour configuration\n" if @{$configuration->{errors}};
+    return '';
+}
+
+sub builtin_colour_configuration_validate_completor
+{
+    my ($operation_name, $arguments, $analysis) = @_;
+    my ($completed, $validation_arguments) = _builtin_colour_completion_arguments($arguments, $analysis);
+    my $candidates = @$validation_arguments ? {} : { workflow => '', configuration => '' };
+    return _builtin_colour_completion_tree($completed, $candidates);
+}
+
+sub builtin_colour_configuration_validate_help
+{
+    my $command = shift;
+    return "$command: validate the project-local colour rules (optional argument: workflow or configuration).\n";
+}
+
 sub builtin_configuration_directory_print
 {
     my $project_name = shift;
@@ -5782,13 +6187,13 @@ sub builtin_configuration_install
 {
     my $arguments = shift || [];
 
-    my $option_install_aliasses = 'by default';
+    my $option_install_aliasses; # accepted for legacy callers only
     my $option_install_bash_completion = 'by default';
     my $option_install_commands;
     my $option_install_engine = 'by default';
     my $option_install_force;
     my $option_install_git;
-    my $option_install_grc_configuration = 'by default';
+    my $option_install_grc_configuration; # accepted for legacy callers only
     my $option_install_path_in_bashrc;
     my $option_install_report;
 
@@ -5839,10 +6244,8 @@ sub builtin_configuration_install
     #
     # 1. Install to ~/bin or ~/.local/bin: symbolic link for the workflow engine with correct name and the configuration of the project
     # 2. Install to ~/bin or ~/.local/bin: symbolic links for commands
-    # 3. Install to .bashrc: text addition for aliases (add to ~/.bash_aliases?) and for bash completion
-    # 4. Install to /etc/grc.conf: text addition
-    # 5. Install to /usr/share/grc/: symbolic links
-    # 6. Create and populate the git repository
+    # 3. Install to .bashrc: text addition for bash completion
+    # 4. Create and populate the git repository
 
     # 1. Install to ~/bin or ~/.local/bin: symbolic link for the workflow engine with correct name and the configuration of the project
 
@@ -5893,21 +6296,11 @@ sub builtin_configuration_install
 
     _install_script_symbolic_link_to_commands_configured($project_name, $option_install_commands, $option_install_report);
 
-    if ($option_install_aliasses)
-    {
-	_install_script_bashrc_aliasses($project_name);
-    }
+    _warn_legacy_colour_aliases($project_name);
 
     if ($option_install_bash_completion)
     {
 	_install_script_bash_completion($project_name);
-    }
-
-    if ($option_install_grc_configuration)
-    {
-	_install_script_grc_conf_additions($project_name);
-
-	_install_script_grc_symbolic_links($project_name, $field_configuration);
     }
 
     if ($option_install_git)
@@ -5963,13 +6356,11 @@ sub builtin_configuration_install_completor
 	 complete_arguments_array => $complete_arguments_array,
 	 operation_path => [ qw(builtin configuration_install) ],
 	 option_descriptions => {
-				 '--aliasses' => 'configure the grc aliases in .bashrc if they are not there yet',
 				 '--bash-completion' => 'configure bash completion in .bashrc if they are not there yet',
 				 '--commands' => 'install or upgrade the command configuration to ~/bin or ~/.local/bin',
 				 '--engine' => 'create a symbolic link to the workflow engine in ~/bin or ~/.local/bin',
 				 '--force' => "don't use this",
 				 '--git' => 'create a git repository for the workflow configuration',
-				 '--grc-configuration' => 'install grc configuration links for color-coded workflow output',
 				 '--path-in-bashrc' => 'update .bashrc to include ~/bin or ~/.local/bin in PATH',
 				 '--report' => 'report on what is being done',
 				},
@@ -5987,8 +6378,6 @@ sub builtin_configuration_install_help
 options:
 ~~~~~~~~
 
-    ``--aliasses``: configure the grc aliases in .bashrc if they are not there yet.
-
     ``--bash-completion``: configure bash completion in .bashrc if they are not there yet.
 
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
@@ -5999,14 +6388,13 @@ options:
 
     ``--git``: create a git repository for the workflow configuration.
 
-    ``--grc-configuration``: install symbolic links for grc configuration to color code the workflow output (requires sudo access).
-
     ``--path-in-bashrc``: update .bashrc to include ~/bin or ~/.local/bin in PATH.
 
     ``--report``: report on what is being done.
 
 
-Note that grc configuration files will also be installed and configured.
+Colour configuration files remain in the project directory. The old
+--aliasses and --grc-configuration installation flags are accepted as no-ops.
 
 ";
 }
@@ -7686,6 +8074,8 @@ sub builtin_project_rename
 	die "$global_program_name: *** Error: builtin_rename_project requires the new project name as an argument (the old_project_name is $old_project_name).";
     }
 
+    _warn_legacy_colour_aliases($old_project_name);
+
     my $also_bashrc = $arguments->[1];
 
     my $sources_configuration_directory	= $global_field_project_configuration->{sources_configuration_directory};
@@ -7707,29 +8097,13 @@ sub builtin_project_rename
 
     my $conf_private_project_filenames
 	= [
+	   grep { -e "$_->{directory}/$_->{filename}" }
 	   map
 	   {
 	       my $result
 		   = {
 		      directory => $sources_configuration_directory,
 		      filename => $_,
-		     };
-
-	       $result;
-	   }
-	   "conf.$field_project_name-configuration",
-	   "conf.$field_project_name-workflow",
-	  ];
-
-    my $conf_public_project_filenames
-	= [
-	   map
-	   {
-	       my $result
-		   = {
-		      directory => "/usr/share/grc",
-		      filename => $_,
-		      sudo => "moving these files requires root privileges",
 		     };
 
 	       $result;
@@ -7863,7 +8237,6 @@ sub builtin_project_rename
 	   }
 	   @$bash_completion_filenames,
 	   @$workflow_filenames,
-	   @$conf_public_project_filenames,
 	   @$conf_private_project_filenames,
 	   @$configuration_directories,
 	  ];
@@ -12965,18 +13338,28 @@ sub execute_interactively_ipc_open3
     my $pid = open3(undef, my $out, $stderr, $shell_command);
 
     my $console_output = '';
+    my $out_colour = Engine::Colour::presentation_enabled($global_execution_context, \*STDOUT)
+        ? Engine::Colour::stream_new($global_execution_context, \*STDOUT) : undef;
+    my $err_colour = Engine::Colour::presentation_enabled($global_execution_context, \*STDERR)
+        ? Engine::Colour::stream_new($global_execution_context, \*STDERR) : undef;
 
     while (my $line = <$out>)
     {
-	print $line;              # interactive output
+	if ($out_colour) { Engine::Colour::stream_feed($out_colour, $line); }
+        else { print $line; }
 	$console_output .= $line; # capture
     }
 
+    Engine::Colour::stream_finish($out_colour) if $out_colour;
+
     while (my $line = <$stderr>)
     {
-	print STDERR $line;
+	if ($err_colour) { Engine::Colour::stream_feed($err_colour, $line); }
+        else { print STDERR $line; }
 	$console_output .= $line;
     }
+
+    Engine::Colour::stream_finish($err_colour) if $err_colour;
 
     waitpid($pid, 0);
 
@@ -12995,6 +13378,10 @@ sub execute_interactively_ipc_run
     require IPC::Run;
 
     my $console_output = '';
+    my $out_colour = Engine::Colour::presentation_enabled($global_execution_context, \*STDOUT)
+        ? Engine::Colour::stream_new($global_execution_context, \*STDOUT) : undef;
+    my $err_colour = Engine::Colour::presentation_enabled($global_execution_context, \*STDERR)
+        ? Engine::Colour::stream_new($global_execution_context, \*STDERR) : undef;
 
     IPC::Run::run(
 		  # ['stdbuf', '-oL', '-eL', $shell_command],
@@ -13002,12 +13389,14 @@ sub execute_interactively_ipc_run
 		  ['stdbuf', '-oL', '-eL', 'sh', '-c', $shell_command],
 		  '>', sub
 		       {
-			   print @_;
+			   if ($out_colour) { Engine::Colour::stream_feed($out_colour, join('', @_)); Engine::Colour::stream_partial_flush($out_colour); }
+                           else { print @_; }
 			   $console_output .= $_ for @_;
 		       },
 		  '2>', sub
 		        {
-			    print STDERR @_;
+			    if ($err_colour) { Engine::Colour::stream_feed($err_colour, join('', @_)); Engine::Colour::stream_partial_flush($err_colour); }
+                            else { print STDERR @_; }
 			    $console_output .= $_ for @_;
 			},
 		 );
@@ -13056,14 +13445,21 @@ sub execute_interactively_system
 {
     my $shell_command = shift;
 
-    my $exit_status = system "$shell_command";
+    my $exit_status;
+    if ($global_execution_context->{options}->{option_colour_subprocess}
+        && $global_execution_context->{colour_presentation})
+    {
+        $exit_status = Engine::Colour::run_streams($global_execution_context, $shell_command);
+    }
+    else
+    {
+        $exit_status = system "$shell_command";
+    }
 
     my $console_output;
 
     #t maybe better to use ${^CHILD_ERROR_NATIVE}
     #t see https://perldoc.perl.org/perlvar
-
-    $exit_status = $?;
 
     return ($exit_status, $console_output);
 }
@@ -13098,7 +13494,7 @@ sub execute_scheduled_command
 
 	my $commented_command = _format_commented_command($shell_command, $options);
 
-	print $commented_command;
+	Engine::Colour::display($global_execution_context, \*STDOUT, $commented_command);
 
 	$console_output = "$commented_command$console_output";
 
@@ -13152,7 +13548,7 @@ sub execute_scheduled_command
 	    {
 		my $commented_command = _format_commented_command($shell_command, $options);
 
-		print $commented_command;
+		Engine::Colour::display($global_execution_context, \*STDOUT, $commented_command);
 
 		$console_output = "$commented_command$console_output";
 
@@ -13792,7 +14188,7 @@ sub process_operation_results
     {
 	if ($console_output)
 	{
-	    print $console_output;
+	    Engine::Colour::display($global_execution_context, \*STDOUT, $console_output);
 	}
     }
 
@@ -16221,6 +16617,8 @@ sub bash_completion_generate_options
     my $result = [
 		  qw(
 			--bash-completion
+			--color
+			--color-subprocess
 			--details
 			--dry-run
 			--dump-all-selected-operations
@@ -16248,6 +16646,7 @@ sub bash_completion_generate_options
 			--interactions-all
 			--interactions-target
 			--interactions-target-all-roles
+			--no-color
 			--verbose
 		   )
 		 ];
@@ -16724,6 +17123,7 @@ sub _global_execution_context_for_interactions_generate
     return
 	{
 	 %$global_execution_context,
+         colour_presentation => undef,
 	 options => $options,
 	 variables
 	     => {
@@ -17032,6 +17432,41 @@ sub main
 }
 
 
+# Getopt::Long registrations are internal references/callbacks, not YAML
+# data. Report their current values without invoking callbacks or exporting
+# Perl-specific reference types.
+sub global_options_values
+{
+    my ($registrations, $options) = @_;
+    my %values;
+    for my $specification (keys %$registrations)
+    {
+        my $binding = $registrations->{$specification};
+        if (ref $binding eq 'SCALAR')
+        {
+            $values{$specification} = $$binding;
+        }
+        elsif ($specification eq 'no-color')
+        {
+            $values{$specification} = ($options->{option_colour} eq 'never') ? 1 : 0;
+        }
+        elsif ($specification =~ /\Ad{2,9}\z/)
+        {
+            $values{$specification} = $options->{option_details};
+        }
+        elsif ($specification =~ /\Av{2,9}\z/)
+        {
+            $values{$specification} = $options->{option_verbose};
+        }
+        else
+        {
+            # A future callback may not have a corresponding stored value.
+            $values{$specification} = '(callback)';
+        }
+    }
+    return \%values;
+}
+
 sub parse_command_line
 {
     my $result = GetOptionsFromArray(\@ARGV, %$global_options);
@@ -17041,6 +17476,8 @@ sub parse_command_line
         die "$global_program_name: *** error in option processing, try --help";
     }
 
+    Engine::Colour::initialize_presentation($global_execution_context, $global_field_project_configuration);
+
     # try to make sure there is a target and command early on
 
     $global_target = shift @ARGV;
@@ -17048,7 +17485,7 @@ sub parse_command_line
 
     if ($global_execution_context->{options}->{option_help} and (not $global_target) and (not $global_operation))
     {
-        print
+        Engine::Colour::display($global_execution_context, \*STDOUT,
             "
 $global_program_name: queryable workflow knowledge base creation for complex command line based software projects.
 
@@ -17070,6 +17507,9 @@ options:
 
     --bash-completion               compute bash completion for the given command line.
                                     hint: the bash completion script implements completion for options, targets and operations.
+    --color=auto|always|never        control native console highlighting (default: auto).
+    --no-color                      disable native console highlighting.
+    --color-subprocess              also highlight pipe-safe foreground system commands.
     --details                       add more detailed output to --dry-run and --interactions* options (use this multiple times to increase the level of detail).
     --dry-run                       if set, do not execute system commands but print them to STDOUT if possible.
     --dump-all-selected-operations  dump all the operations that are selected for expansion.
@@ -17100,7 +17540,7 @@ options:
     --interactions-target-all-roles show the interaction diagram of the commands using all the found interaction roles in the configuration.
     --verbose                       set verbosity level.
 
-";
+");
 
 	# Surface a deferred configuration error on the top-level --help path too:
 	# this exit is reached before the fp_status check further down.
@@ -17222,7 +17662,7 @@ options:
     {
 	use YAML::PP;
 
-	print YAML::PP::Dump( { "global_options" => $global_options, }, );
+	print YAML::PP::Dump( { "global_options" => global_options_values($global_options, $global_execution_context->{options}), }, );
 
 	exit 0;
     }
@@ -17336,7 +17776,7 @@ sub report_error_exit
 
     my $error_message = "$global_program_name: *** Error: $error";
 
-    print STDERR "$error_message\n\n\n";
+    Engine::Colour::display($global_execution_context, \*STDERR, "$error_message\n\n\n");
 
     die $error_message;
 }
@@ -17990,6 +18430,13 @@ sub workflow_project_list_generate
     return $result;
 }
 
+
+# Internal direct-browser entry point, before project/plugin initialization.
+if (@ARGV && $ARGV[0] eq '--configuration-browser')
+{
+    shift @ARGV;
+    exit Engine::Colour::browser_run('auto', @ARGV);
+}
 
 main();
 

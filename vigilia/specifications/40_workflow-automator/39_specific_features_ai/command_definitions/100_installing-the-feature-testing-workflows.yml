@@ -33,21 +33,6 @@ command_tests:
       # bash -c "echo '. /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/feature-testing-bash-completion.sh
       ' | cat >>/home/neurospaces/.bashrc"
       #
-      # sudo     bash -c "echo '
-      # feature-testing-workflow
-      (^|[/\w\.]+/)feature-testing-workflow\s?
-      conf.feature-testing-workflow
-      
-      # feature-testing-configuration
-      (^|[/\w\.]+/)feature-testing-configuration\s?
-      conf.feature-testing-configuration
-      
-      ' | cat >>/etc/grc.conf"
-      #
-      # sudo     ln -sf /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/conf.feature-testing-configuration /usr/share/grc/conf.feature-testing-configuration
-      #
-      # sudo     ln -sf /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/conf.feature-testing-workflow /usr/share/grc/conf.feature-testing-workflow
-      #
       
       Bash completion can be enabled using:
       

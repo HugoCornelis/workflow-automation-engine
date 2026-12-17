@@ -15,7 +15,9 @@ command_tests:
     - workflow-tests-workflow builtin ai_document_query
     - workflow-tests-workflow builtin ai_query
     - workflow-tests-workflow builtin ai_set_api_token
+    - workflow-tests-workflow builtin colour_configuration_validate
     - workflow-tests-workflow builtin configuration_archive
+    - workflow-tests-workflow builtin configuration_browse
     - workflow-tests-workflow builtin configuration_directory_print
     - workflow-tests-workflow builtin configuration_fetch
     - workflow-tests-workflow builtin configuration_install

@@ -33,10 +33,6 @@ command_tests:
       #
       # mv /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/feature-testing-commands-python.py /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/abcd-commands-python.py
       #
-      # sudo mv /usr/share/grc/conf.feature-testing-configuration /usr/share/grc/conf.abcd-configuration
-      #
-      # sudo mv /usr/share/grc/conf.feature-testing-workflow /usr/share/grc/conf.abcd-workflow
-      #
       # mv /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/conf.feature-testing-configuration /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/conf.abcd-configuration
       #
       # mv /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/conf.feature-testing-workflow /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/conf.abcd-workflow
@@ -91,21 +87,6 @@ command_tests:
       #
       # bash -c "echo '. /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/abcd-bash-completion.sh
       ' | cat >>/home/neurospaces/.bashrc"
-      #
-      # sudo     bash -c "echo '
-      # abcd-workflow
-      (^|[/\w\.]+/)abcd-workflow\s?
-      conf.abcd-workflow
-      
-      # abcd-configuration
-      (^|[/\w\.]+/)abcd-configuration\s?
-      conf.abcd-configuration
-      
-      ' | cat >>/etc/grc.conf"
-      #
-      # sudo     ln -sf /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/conf.abcd-configuration /usr/share/grc/conf.abcd-configuration
-      #
-      # sudo     ln -sf /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/conf.abcd-workflow /usr/share/grc/conf.abcd-workflow
       #
       
       Bash completion can be enabled using:

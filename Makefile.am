@@ -42,11 +42,15 @@ endif
 #
 # The variable EXTRA_DIST could also be used here.
 
+# Project-local colour files are distributed as templates, not installed into
+# system colour directories. The native workflow engine reads project copies.
 EXTRA_DIST = \
 	vigilia.config \
 	bin/workflow-files/conf.neurospaces-configuration \
 	bin/workflow-files/conf.neurospaces-workflow \
 	bin/workflow-files/conf.workflow \
+	configured-workflows/conf.automation-configuration \
+	configured-workflows/conf.automation-workflow \
 	bin/workflow-files/neurospaces-configuration \
 	cpan \
 	vigilia \
@@ -54,6 +58,8 @@ EXTRA_DIST = \
 	cpu_trace_2_timeline.md \
 	docs/vigilia-junit.md \
 	docs/vigilia-docker-preparation.md
+	docs/workflow-native-colour.md \
+	ci/tests/test-workflow-native-colour.py
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 

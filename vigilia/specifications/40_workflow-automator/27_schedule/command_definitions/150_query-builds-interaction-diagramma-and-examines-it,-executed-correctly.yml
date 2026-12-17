@@ -22,11 +22,6 @@ command_tests:
       
       WORKFLOW: builtin_configuration_install (use --help to see the help page)
           'mkdir --parents /home/neurospaces/bin'
-          'bash -c "echo '# feature-testing-workflow
-      
-      alias feature-testing-workflow=\"grc feature-testing-workflow\"
-      alias feature-testing-configuration=\"grc feature-testing-configuration\"
-      ' | cat >>/home/neurospaces/.bashrc"'
           'echo'
           'echo Bash completion can be enabled using:'
           'echo'

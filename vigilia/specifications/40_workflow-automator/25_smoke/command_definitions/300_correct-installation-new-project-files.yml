@@ -17,21 +17,6 @@ command_tests:
       # bash -c "echo '. /home/neurospaces/workflow-test/workflow-tests-bash-completion.sh
       ' | cat >>/home/neurospaces/.bashrc"
       #
-      # sudo     bash -c "echo '
-      # workflow-tests-workflow
-      (^|[/\w\.]+/)workflow-tests-workflow\s?
-      conf.workflow-tests-workflow
-      
-      # workflow-tests-configuration
-      (^|[/\w\.]+/)workflow-tests-configuration\s?
-      conf.workflow-tests-configuration
-      
-      ' | cat >>/etc/grc.conf"
-      #
-      # sudo     ln -sf /home/neurospaces/workflow-test/conf.workflow-tests-configuration /usr/share/grc/conf.workflow-tests-configuration
-      #
-      # sudo     ln -sf /home/neurospaces/workflow-test/conf.workflow-tests-workflow /usr/share/grc/conf.workflow-tests-workflow
-      #
     tags:
       - manual
     wait: 0.1

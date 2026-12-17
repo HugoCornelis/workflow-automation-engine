@@ -4,6 +4,26 @@ use strict;
 
 use warnings;
 
+# Direct browser invocations delegate presentation to the workflow engine.
+# Loading this configuration via do() must continue returning its data.
+if (!caller && !$ENV{WORKFLOW_CONFIGURATION_BROWSER_RAW} && $0 =~ /-configuration\z/)
+{
+    require Cwd;
+    require File::Spec;
+    my $script = Cwd::abs_path($0);
+    my $engine = $0;
+    $engine =~ s/-configuration\z/-workflow/;
+    my @candidates = ($engine, map { File::Spec->catfile($_, 'workflow') } File::Spec->path());
+    for my $candidate (@candidates)
+    {
+        next unless -f $candidate && -x $candidate;
+        my $absolute_engine = Cwd::abs_path($candidate);
+        exec {$absolute_engine} $candidate, '--configuration-browser', $script, @ARGV;
+        die "Cannot invoke workflow configuration browser: $!\n";
+    }
+    # Old or uninstalled projects remain usable without native colouring.
+}
+
 require YAML;
 
 my $build_servers = YAML::LoadFile('automation-configuration-data/build_servers.yml');

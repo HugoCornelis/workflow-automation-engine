@@ -36,7 +36,6 @@ RUN zypper --non-interactive refresh && \
         perl-Net-IP \
         perl-YAML-PP \
         perl-libwww-perl \
-        grc \
         openssh \
         sshpass \
         tmux \
@@ -85,3 +84,6 @@ RUN make
 RUN sudo make install
 
 WORKDIR /home/${USER_NAME}
+
+# Deterministic workflow output under Vigilia pseudo-terminals.
+ENV WORKFLOW_NO_COLOR=1
