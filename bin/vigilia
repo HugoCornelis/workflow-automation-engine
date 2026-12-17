@@ -473,6 +473,7 @@ sub command_line_dispatch
     if ($harness_command eq 'images-build')
     {
         # Keep terminal control sequences out of redirected console output.
+        $reporter_options->{configuration} = images_build_console_configuration();
         $reporter_options->{configuration}->{plain_output} = ! -t $global_fd_output;
         $reporter_options->{image_preparation} = 1;
         $default_reporter = Heterarch::Test::Reporting->new_with_transcript(
@@ -2195,6 +2196,44 @@ sub selected_docker_harnesses
 }
 
 
+# Use the common console-window formatter with image-specific fields
+# rather than showing test assertion counters for a preparation-only run.
+sub images_build_console_configuration
+{
+    use Clone qw(clone);
+    my $config = clone($global_console_window_library_configuration);
+    $config->{progress_bar}->{formatter_options}->{suffix} = 'Image requests';
+    my @lines = (
+        ['message_progress',       '     Images: '],
+        ['message_module',         '     Module: '],
+        ['message_image',          '      Image: '],
+        ['message_info',           '      Phase: '],
+        ['message_process_output', '     Status: '],
+        ['message_warning',        '    Warning: '],
+        ['message_error',          '      Error: '],
+        ['end',                    '   Finished: '],
+    );
+    for my $i (0 .. $#lines)
+    {
+        my ($key, $prompt) = @{$lines[$i]};
+        $config->{$key} = {
+            formatter => 'cw_note', length => $global_console_width,
+            line_number => $i + 1, prompt => $prompt,
+        };
+    }
+    return $config;
+}
+
+
+sub images_build_report_progress
+{
+    my ($reporter, $completed, $total) = @_;
+    $reporter->report_message('message_progress',
+        "$completed/$total image preparation requests completed");
+    $reporter->report_progress('progress_bar', $completed) if $total;
+}
+
+
 sub harness_command_images_build
 {
     my ($definition, $command, $arguments, $reporter) = @_;
@@ -2206,12 +2245,16 @@ sub harness_command_images_build
 
     $reporter->report_terminal_output(
         "*** Info: Live build log: $global_config->{reporting_directory}/linear_log.txt\n");
+    $reporter->report_message('message_info', 'Discovering Docker harnesses');
     my $library = load_test_library($arguments, $reporter);
     my $selected = selected_docker_harnesses($library->{test_modules});
     # Do not do any builds if specification discovery already failed.
     report_exit({exit_code => 1, reporter => $reporter}) if $global_error_count;
 
-    my $buildable = 0;
+    my $buildable = grep { $_->{class}->{type} !~ /::Image\z/ } @$selected;
+    my $completed = 0;
+    $reporter->set_progress_total($buildable);
+    images_build_report_progress($reporter, $completed, $buildable);
     my $previous_file = {};
     for my $entry (@$selected)
     {
@@ -2223,8 +2266,9 @@ sub harness_command_images_build
                 "Skipping prebuilt image " . ($docker->{name_image} // '<unnamed>'));
             next;
         }
-        $buildable++;
         my $label = "$entry->{module} ($entry->{scope})";
+        $reporter->report_message('message_module', $label);
+        $reporter->report_message('message_image', $docker->{name_image} // '<unnamed>');
         if (exists $class->{build} || !$docker->{dockerfile} || !$docker->{name_image})
         {
             $reporter->report_error_add({
@@ -2232,6 +2276,7 @@ sub harness_command_images_build
                 description => 'Docker image preparation',
                 error => 'images-build requires a declarative Dockerfile and image name; custom build commands are not executed',
             });
+            images_build_report_progress($reporter, ++$completed, $buildable);
             next;
         }
 
@@ -2255,6 +2300,12 @@ sub harness_command_images_build
                 description => 'Docker image preparation', error => $result->{error},
             });
         }
+        else
+        {
+            $reporter->report_message('message_info',
+                "Prepared Docker image $image ($result->{image_id})");
+        }
+        images_build_report_progress($reporter, ++$completed, $buildable);
     }
     if (!$buildable)
     {
@@ -8348,6 +8399,12 @@ sub _docker_build_image
         recovery => $option_docker_build_recovery,
         pull => $option_docker_build_pull,
         reuse => $option_docker_build_reuse,
+        on_event => $reporter ? sub {
+            my ($event) = @_;
+            $reporter->report_process_output_end() if $event->{kind} eq 'attempt_end';
+            my $type = $event->{kind} eq 'retry' ? 'message_warning' : 'message_info';
+            $reporter->report_message($type, $event->{message});
+        } : undef,
         on_output => sub {
             if ($reporter)
             {
@@ -8360,7 +8417,11 @@ sub _docker_build_image
             }
         },
     );
-    $reporter->report_process_output_end() if $reporter;
+    if ($reporter)
+    {
+        $reporter->report_process_output_end();
+        $reporter->report_message('message_info', 'Recording Docker build provenance');
+    }
     main::record_docker_build_result($result,
         harness_id => $self->{class}->{identifier} // '<unnamed harness>',
         %scope);
@@ -15125,6 +15186,13 @@ sub report_process_output
 sub report_process_output_end {}
 
 
+sub set_progress_total
+{
+    my ($self, $total) = @_;
+    $self->{configuration}->{progress_bar}->{formatter_options}->{total} = $total;
+}
+
+
 sub get_error_count
 {
     my $self = shift;
@@ -16264,6 +16332,13 @@ sub report_process_output_end
 }
 
 
+sub set_progress_total
+{
+    my ($self, $total) = @_;
+    $_->set_progress_total($total) for @{$self->{reporters}};
+}
+
+
 sub report_progress
 {
     my $self = shift;
@@ -16456,6 +16531,7 @@ sub report_progress
 
     my $iteration = shift;
 
+    return if $self->{image_preparation} && $self->{configuration}->{plain_output};
     $self->message($type, { iteration => $iteration, }, );
 
     # for an unknown total testing of the progress bar

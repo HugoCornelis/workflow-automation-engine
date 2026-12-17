@@ -9,6 +9,7 @@ use File::Temp qw(tempdir);
 use File::Path qw(make_path);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
 use Errno qw(EINTR);
+use IO::Select;
 use Storable qw(dclone);
 use POSIX ();
 use Time::HiRes qw(time);
@@ -17,7 +18,10 @@ use Time::HiRes qw(time);
 # arguments, not shell fragments. The raw wait status is captured at close.
 sub _capture
 {
-    my ($on_output, @command) = @_;
+    my ($options, @command) = @_;
+    my $on_output = $options->{on_output};
+    my $on_idle = $options->{on_idle};
+    my $idle_interval = $options->{idle_interval} // 30;
     my $pid = open my $pipe, '-|';
     unless (defined $pid)
     {
@@ -37,12 +41,23 @@ sub _capture
     binmode $pipe, ':raw';
     my $output = '';
     my $read_error;
+    my $selector = $on_idle ? IO::Select->new($pipe) : undef;
+    my $last_activity = time();
     # A callback sees bytes as soon as the pipe makes them available,
     # including unterminated lines and carriage-return progress updates.
     my $ok = eval {
         local $SIG{__DIE__};
         while (1)
         {
+            if ($selector && !$selector->can_read($idle_interval))
+            {
+                if (time() - $last_activity >= $idle_interval)
+                {
+                    $on_idle->();
+                    $last_activity = time();
+                }
+                next;
+            }
             my $count = sysread($pipe, my $chunk, 16384);
             if (!defined $count)
             {
@@ -51,6 +66,7 @@ sub _capture
                 last;
             }
             last unless $count;
+            $last_activity = time();
             $output .= $chunk;
             $on_output->($chunk) if $on_output;
         }
@@ -91,7 +107,7 @@ sub _apt_metadata_failure
 sub image_id
 {
     my ($docker, $name) = @_;
-    my ($output, $status) = _capture(undef, $docker, 'image', 'inspect', '--format', '{{.Id}}', $name);
+    my ($output, $status) = _capture({}, $docker, 'image', 'inspect', '--format', '{{.Id}}', $name);
     return undef if $status;
     return $1 if $output =~ /\A\s*(sha256:[0-9a-f]{64})\s*\z/;
     return undef;
@@ -224,12 +240,29 @@ sub _request_key
     return $sha->hexdigest;
 }
 
+sub _event
+{
+    my ($request, $kind, $message, %details) = @_;
+    if ($request->{on_event})
+    {
+        $request->{on_event}->({ kind => $kind, message => $message, %details });
+    }
+    elsif ($request->{on_output} && ($kind eq 'retry' || $kind eq 'reuse'))
+    {
+        $request->{on_output}->("$message\n");
+    }
+}
+
+
 sub build
 {
     my ($class, %request) = @_;
+    _event(\%request, 'phase', 'Calculating Docker build context fingerprint')
+        if $request{reuse} // 1;
     my $key = ($request{reuse} // 1) ? _request_key(%request) : undef;
     if (defined $key && exists $build_results{$key})
     {
+        _event(\%request, 'phase', 'Checking reusable Docker build result');
         my $previous = $build_results{$key};
         # The context is unchanged, but a mutable tag may have been
         # overwritten or deleted. Never use a cached success in that case.
@@ -240,8 +273,8 @@ sub build
             my $result = dclone($previous);
             $result->{reused} = 1;
             $result->{attempts} = [];
-            $request{on_output}->("Reusing Docker build $result->{build_id} for $result->{image}\n")
-                if $request{on_output};
+            _event(\%request, 'reuse',
+                "Reusing Docker build $result->{build_id} for $result->{image}");
             return $result;
         }
     }
@@ -254,6 +287,7 @@ sub build
 
     # Do not reuse a result if a build or another process changed its inputs
     # during the operation. Each new Vigilia process starts with an empty map.
+    _event(\%request, 'phase', 'Checking Docker build context after preparation') if defined $key;
     if (defined $key && (_request_key(%request) // '') eq $key)
     {
         $build_results{$key} = dclone($result);
@@ -301,7 +335,23 @@ sub _build
         push @command, $context;
 
         my $started = time();
-        my ($output, $status) = _capture($request{on_output}, @command);
+        my $possible_attempts = !$no_cache && $recovery eq 'apt' && $number == 1 ? 2 : $number;
+        _event(\%request, 'attempt',
+            "Starting Docker build attempt $number/$possible_attempts (cache: "
+                . ($no_cache ? 'no-cache' : 'normal') . ')',
+            attempt => $number);
+        my ($output, $status) = _capture({
+            on_output => $request{on_output},
+            on_idle => $request{on_event} ? sub {
+                _event(\%request, 'idle', sprintf(
+                    'Docker build still running (attempt %d, elapsed %.0f seconds)',
+                    $number, time() - $started));
+            } : undef,
+            idle_interval => $request{idle_interval},
+        }, @command);
+        _event(\%request, 'attempt_end', sprintf(
+            'Docker build attempt %d finished (%s, %.1f seconds)',
+            $number, _status($status), time() - $started));
         my $attempt = {
             number => $number, no_cache => $no_cache ? 1 : 0, pull => $pull,
             raw_status => $status, status => _status($status),
@@ -314,6 +364,7 @@ sub _build
         {
             # Never mistake a pre-existing mutable tag for the image just
             # built. Require the builder's immutable ID and matching tag.
+            _event(\%request, 'phase', 'Verifying immutable Docker image ID');
             my $id;
             if (open my $iid, '<', $iidfile)
             {
@@ -341,8 +392,8 @@ sub _build
         {
             $attempt->{recovery_reason} = 'APT package/index download inconsistency';
             $no_cache = 1;
-            $request{on_output}->("Retrying Docker build once with --no-cache (APT download/index inconsistency)\n")
-                if $request{on_output};
+            _event(\%request, 'retry',
+                'Retrying Docker build once with --no-cache (APT download/index inconsistency)');
             next;
         }
         last;
