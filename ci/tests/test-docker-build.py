@@ -220,7 +220,32 @@ class DockerBuildTest(unittest.TestCase):
         self.assertFalse(records[1]["reused"])
 
 
+def tracked_dockerfiles(root):
+    """Select repository specifications, not unrelated working-tree files."""
+    result = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--",
+         ":(glob)vigilia/specifications/**/Dockerfile*"],
+        cwd=root, check=True, stdout=subprocess.PIPE,
+    )
+    return [root / os.fsdecode(name)
+            for name in result.stdout.split(b"\0") if name]
+
+
 class AptLayerTest(unittest.TestCase):
+    def test_dockerfile_inventory_excludes_editor_backups(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            specs = root / "vigilia/specifications/dockerfiles"
+            specs.mkdir(parents=True)
+            dockerfile = specs / "Dockerfile.example"
+            dockerfile.write_text("FROM debian:bookworm\n")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "add", "--", str(dockerfile)],
+                           cwd=root, check=True)
+            for suffix in ("~", ".orig", ".bak", ".old"):
+                (specs / (dockerfile.name + suffix)).write_text("RUN apt-get update\n")
+            self.assertEqual(tracked_dockerfiles(root), [dockerfile])
+
     def test_helper_refuses_to_install_after_index_update_failure(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
@@ -237,9 +262,10 @@ class AptLayerTest(unittest.TestCase):
                              ["-o Acquire::Retries=3 -o APT::Update::Error-Mode=any update"])
 
     def test_all_apt_dockerfiles_use_atomic_refresh(self):
-        for path in (ROOT / "vigilia/specifications").rglob("Dockerfile*"):
-            if not path.is_file():
-                continue
+        dockerfiles = tracked_dockerfiles(ROOT)
+        self.assertTrue(dockerfiles, "No tracked Dockerfile specifications found")
+        for path in dockerfiles:
+            self.assertTrue(path.is_file(), f"Missing tracked Dockerfile: {path}")
             content = path.read_text()
             if "FROM debian:" not in content and "FROM ubuntu:" not in content:
                 continue
