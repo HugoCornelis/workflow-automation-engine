@@ -2207,7 +2207,8 @@ sub harness_command_images_build
         my $docker = $class->{docker} // {};
         if ($class->{type} =~ /::Image\z/)
         {
-            print "Skipping prebuilt image " . ($docker->{name_image} // '<unnamed>') . "\n";
+            $reporter->report_message('message_info',
+                "Skipping prebuilt image " . ($docker->{name_image} // '<unnamed>'));
             next;
         }
         $buildable++;
@@ -2226,14 +2227,15 @@ sub harness_command_images_build
         my $file = $docker->{dockerfile};
         if (exists $previous_file->{$image} && $previous_file->{$image} ne $file)
         {
-            print "Note: image tag $image is also used by $previous_file->{$image}; this build replaces the tag.\n";
+            $reporter->report_message('message_warning',
+                "Image tag $image is also used by $previous_file->{$image}; this build replaces the tag.");
         }
         $previous_file->{$image} = $file;
-        print "Preparing Docker image $image for $label\n";
+        $reporter->report_message('message_info', "Preparing Docker image $image for $label");
         my $harness = Heterarch::Test::ExecutionContext::Harness::Docker->new(
             $class, $class->{identifier});
         my $result = $harness->_docker_build_image(
-            module => $entry->{module}, scope => $entry->{scope});
+            reporter => $reporter, module => $entry->{module}, scope => $entry->{scope});
         unless ($result->{ok})
         {
             $reporter->report_error_add({
@@ -8308,6 +8310,7 @@ sub _docker_shared_socket_options
 sub _docker_build_image
 {
     my ($self, %scope) = @_;
+    my $reporter = delete $scope{reporter};
     my $docker = $self->{class}->{docker};
     my $result = Neurospaces::Tester::DockerBuild->build(
         docker => $docker_command_no_redirect,
@@ -8317,11 +8320,33 @@ sub _docker_build_image
         recovery => $option_docker_build_recovery,
         pull => $option_docker_build_pull,
         reuse => $option_docker_build_reuse,
-        on_output => sub { print $_[0] },
+        on_output => sub {
+            if ($reporter)
+            {
+                $reporter->report_process_output($_[0]);
+            }
+            else
+            {
+                print STDOUT $_[0];
+                STDOUT->flush();
+            }
+        },
     );
+    $reporter->report_process_output_end() if $reporter;
     main::record_docker_build_result($result,
         harness_id => $self->{class}->{identifier} // '<unnamed harness>',
         %scope);
+    # The original bytes already went to the transcript/console and the
+    # per-attempt evidence. Avoid replaying an entire failed build as an
+    # error message. Direct callers without a reporter keep the full error.
+    if ($reporter && !$result->{ok}
+        && (@{$result->{attempts}} || $result->{reused}))
+    {
+        my ($summary) = split /\n/, $result->{error}, 2;
+        $result->{error} = $summary . sprintf(
+            " (see docker-builds/build-%06d-attempt-*.log in the report directory)",
+            $result->{build_id});
+    }
     return $result;
 }
 
@@ -8353,6 +8378,7 @@ sub _docker_preparer
 	   and exists $harness_class->{docker}->{name_image})
     {
         my $result = $self->_docker_build_image(
+            reporter => $execution_context->{reporter},
             module => $execution_context->get_module_definition()->{name},
             scope => $execution_context->get_context_path());
         return \ $result->{error} unless $result->{ok};
