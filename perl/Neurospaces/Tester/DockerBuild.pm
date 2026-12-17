@@ -454,7 +454,8 @@ sub _build
             return $result;
         }
 
-        if ($number == 1 && $status != -1 && !$no_cache && $recovery eq 'apt'
+        if ($number == 1 && $status != -1 && !($status & 127)
+            && !$no_cache && $recovery eq 'apt'
             && _apt_metadata_failure($output))
         {
             $attempt->{recovery_reason} = 'APT package/index download inconsistency';

@@ -152,6 +152,61 @@ or replaced. This command warms Docker's cache; a later Vigilia process
 still runs its own build/verification, rather than blindly trusting a tag
 prepared in a previous invocation.
 
+### Live output and console modes
+
+`images-build` honors `--console-type` (or its explicit alias `--console`)
+with the existing default, `multiplexer`. For example:
+
+```sh
+bin/vigilia images-build \
+    --module 40_workflow-automator/28_command_array_concatenation/summary.yml \
+    --console-type=linear
+```
+
+All three modes write a live `linear_log.txt` inside the new
+`images-build.*` report directory. Its location is printed before
+specification discovery. The console presentation differs:
+
+| Mode | Console | Live transcript |
+| ---- | ------- | --------------- |
+| `linear` | Full Docker output and Vigilia messages | Yes |
+| `multiplexer` | Status display | Yes |
+| `status` | Status display | Yes |
+
+For image preparation, the two status-based modes are intentionally
+equivalent because recording a transcript is independent of the display
+mode. When redirected to a file or pipe, their console messages are plain
+text instead of terminal cursor-control sequences. The status view shows
+a bounded, sanitized preview of the latest Docker output; the transcript
+and attempt log retain the original output, not merely that preview.
+Vigilia does not replay the full failed Docker output as an error message;
+the error references the relevant attempt logs.
+
+Overall progress counts completed image preparation requests (including
+reused results and failed requests), not test assertions, successful
+builds or percentages of Docker execution time. Prebuilt images are
+skipped and excluded from that count. Phase messages identify discovery,
+context fingerprinting, build attempts, recovery, immutable ID verification
+and evidence recording. During a silent Docker build, a heartbeat provides
+the elapsed time after 30 seconds without pipe output. Fingerprinting and
+image inspection have phase notices, not fabricated progress percentages.
+
+A Docker build can itself buffer output; streaming cannot display bytes
+that Docker has not emitted. The same streaming Docker build engine is
+used for normal test preparation. The existing `run-tests` console and
+transcript policies remain in force.
+
+Live logs must not enter the Docker build context, where a growing file
+could change the build inputs or invalidate reuse. Vigilia refuses a
+Docker build if its live report directory lies inside the context and
+cannot be shown to be excluded by the supported, conservative
+`.dockerignore` rules (including Dockerfile-specific ignore files).
+The standard repository excludes its `report_*/` directories already.
+For other projects or custom report directories, choose a directory
+outside the context (for example `--reporting-directory /tmp/vigilia-reports`)
+or an explicit directory exclusion. Complex patterns, particularly
+negated rules, may require choosing an external report directory.
+
 ## Infrastructure failure and blocked results
 
 If a module or command harness fails to prepare:
@@ -190,6 +245,12 @@ completion status, and whether the result was reused. The actual attempts
 record their raw exit/wait status, start time, duration, cache/pull flags,
 and the reason for a recovery transition. Each completed attempt has a
 relative log reference and SHA-256 digest/byte count under `docker-builds/`.
+While an attempt is running, its bytes are flushed incrementally to a
+private `build-NNNNNN-attempt-NN.log.partial` file. Finalization checks
+the digest and byte count against the captured output and publishes the
+corresponding `.log` without overwriting an existing log. The finalized
+file is referenced by structured build evidence. Neither a `.partial`
+file nor an orphaned log alone establishes a finalized build or test result.
 A reused result references its earlier build ID rather than inventing a
 second attempt or log. Failed preparation resource provenance stays
 unavailable; Vigilia does not inspect a stale container to stand in for it.
@@ -199,8 +260,10 @@ extension to the existing run.json schema and the attempt log digests. An
 unrecovered build failure cannot produce valid successful run metadata.
 Image-only preparation writes native build evidence, not a results journal,
 JUnit report or successful test-run attestation. An interruption before a
-build completes may leave no finalized build record, and is not successful
-execution evidence. Build logs may contain paths or sensitive information
+build completes can leave a partial log and live transcript for diagnosis,
+but may leave no finalized build record and is not successful execution
+evidence. The logs are flushed to the filesystem as output arrives, not
+guaranteed durable against a power failure. Build logs may contain paths or sensitive information
 printed by Dockerfiles; review them before sharing.
 
 ## Regression tests
@@ -217,3 +280,10 @@ The build regression also exercises the actual Vigilia CLI with a fake Docker
 executable when its normal Perl application dependencies are installed. Run
 the usual Docker-backed tests on the target machine to validate package
 installation and actual container behavior.
+
+The Docker build test suite also uses gated fake subprocesses to verify
+that transcripts, partial attempt logs, and console previews are observable
+before the subprocess is released to finish. It checks recovery across split
+output, idle heartbeats, interrupted and tampered logs, context exclusions,
+and all three reporting modes. Full entry-point integration tests require
+Vigilia's normal Perl application dependencies.

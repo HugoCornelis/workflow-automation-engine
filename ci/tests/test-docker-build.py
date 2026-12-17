@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Offline tests of the real Docker build engine and preparation boundary."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -16,12 +19,29 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 args = sys.argv[1:]
 log = Path(os.environ["CALL_LOG"])
 with log.open("a") as out:
     out.write(json.dumps(args) + "\n")
 mode = os.environ.get("FAKE_MODE", "success")
 if args[0] == "build":
+    if mode in ("stream", "stream-apt"):
+        if mode == "stream-apt" and "--no-cache" not in args:
+            os.write(2, b"E: Failed to fetch http://mirror.example/p.deb  ")
+        else:
+            os.write(1, b"early-stdout\n")
+            os.write(2, b"early-stderr\rpart")
+        gate = Path(os.environ["STREAM_GATE"])
+        deadline = time.monotonic() + 20
+        while not gate.exists():
+            if time.monotonic() >= deadline:
+                sys.exit(98)
+            time.sleep(0.02)
+        if mode == "stream-apt" and "--no-cache" not in args:
+            os.write(2, b"404 Not Found\n")
+            sys.exit(100)
+        os.write(1, b"ial-end\n\x1b[31mred\x1b[0m\n")
     if mode == "compiler":
         print("compiler returned 1; unrelated HTTP 404 Not Found", file=sys.stderr)
         sys.exit(5)
@@ -55,7 +75,7 @@ my $rec = Neurospaces::Tester::ResultRecorder->new(directory => $report);
 my @results;
 my $first = Neurospaces::Tester::DockerBuild->build(
     dockerfile => 'Dockerfile', image => 'mock:latest', cache => $cache,
-    recovery => $recovery, pull => $pull, reuse => $reuse);
+    recovery => $recovery, pull => $pull, reuse => $reuse, evidence_directory => $report);
 push @results, $first;
 $rec->record_docker_build(Neurospaces::Tester::DockerBuild::evidence_record(
     $first, $report, module => 'example.module.yml', scope => 'module', harness_id => 'mock'));
@@ -74,7 +94,7 @@ if ($action ne 'once') {
     }
     my $next = Neurospaces::Tester::DockerBuild->build(
         dockerfile => 'Dockerfile', image => 'mock:latest', cache => $cache,
-        recovery => $recovery, pull => $pull, reuse => $reuse);
+        recovery => $recovery, pull => $pull, reuse => $reuse, evidence_directory => $report);
     push @results, $next;
     $rec->record_docker_build(Neurospaces::Tester::DockerBuild::evidence_record(
         $next, $report, module => 'another.module.yml', scope => 'module', harness_id => 'other'));
@@ -213,6 +233,40 @@ class DockerBuildTest(unittest.TestCase):
         self.assertFalse(records[1]["reused"])
         self.assertFalse(records[1]["ok"])
         self.validate()
+
+    def test_live_logs_inside_nonignored_context_are_rejected(self):
+        self.report = self.context / "custom-report"
+        self.report.mkdir()
+        # The build must fail before invoking Docker, including an inspect.
+        result = subprocess.run(PERL + ["-e", DRIVER, str(self.report), "normal",
+                                "apt", "0", "1", "once"],
+                                cwd=self.context, env=self.env, capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads(result.stdout)[0]
+        self.assertFalse(record["ok"])
+        self.assertIn("exclusion cannot be proven", record["error"])
+        self.assertFalse(self.log.exists())
+
+    def test_live_logs_inside_ignored_context_preserve_reuse(self):
+        self.report = self.context / "report_live"
+        self.report.mkdir()
+        records, calls = self.invoke(action="twice")
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(records[1]["reused"])
+        self.validate()
+
+    def test_dockerfile_specific_ignore_overrides_root_ignore(self):
+        self.report = self.context / "report_live"
+        self.report.mkdir()
+        (self.context / "Dockerfile.dockerignore").write_text("nothing-ignored\n")
+        result = subprocess.run(PERL + ["-e", DRIVER, str(self.report), "normal",
+                                "apt", "0", "1", "once"],
+                                cwd=self.context, env=self.env, capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(json.loads(result.stdout)[0]["ok"])
+        self.assertFalse(self.log.exists())
 
     def test_reuse_disabled(self):
         records, calls = self.invoke(action="twice", reuse=0)
@@ -373,6 +427,265 @@ print JSON::PP->new->encode($global_test_report);
                              ("1", "1", "0"))
 
 
+# Exercise actual reporter classes and the Docker integration without
+# loading the unrelated YAML, Expect and workflow application dependencies.
+# Full CLI tests below additionally cover discovery and dispatch when installed.
+def reporter_driver():
+    source = (ROOT / "bin/vigilia").read_text()
+    def section(start, end):
+        a = source.index(start)
+        return source[a:source.index(end, a)]
+    base = section("package Heterarch::Test::Reporting;\n", "sub _differences_report\n")
+    classes = section("package Heterarch::Test::Reporting::ConsoleWindow;\n", "package Utilities;\n")
+    library_configuration = section("my $global_console_window_library_configuration\n",
+                                    "my $global_configuration_initialized")
+    image_configuration = section("sub images_build_console_configuration\n",
+                                  "sub harness_command_images_build\n")
+    build = section("sub _docker_build_image\n", "sub _docker_preparer\n")
+    return r'''
+use strict;
+use warnings;
+use IO::File;
+use JSON::PP;
+use Neurospaces::Tester::DockerBuild;
+my ($dir, $mode, $tty, $twice) = @ARGV;
+my $global_console_width = 120;
+my $global_test_report = { description => { package => { name => 'fixture' } } };
+my $global_error_count = 0;
+my $global_config = { reporting_directory => $dir };
+my $global_reporter_classes = {
+    linear => {class => 'Heterarch::Test::Reporting::Linear'},
+    multiplexer => {class => 'Heterarch::Test::Reporting::Multiplexer'},
+    status => {class => 'Heterarch::Test::Reporting::Status'},
+};
+my $option_docker_build_cache = 'normal';
+my $option_docker_build_recovery = 'apt';
+my $option_docker_build_pull = 0;
+my $option_docker_build_reuse = 1;
+my $docker_command_no_redirect = 'docker';
+my @records;
+sub docker_build_evidence_directory { return $dir }
+sub record_docker_build_result {
+    my ($result, %scope) = @_;
+    push @records, Neurospaces::Tester::DockerBuild::evidence_record($result, $dir, %scope);
+}
+''' + library_configuration + image_configuration + base + classes + r'''
+package Heterarch::Test::ExecutionContext::Harness::Docker;
+''' + build + r'''
+package main;
+open my $console, '>&', \*STDOUT or die $!;
+my $config = images_build_console_configuration();
+$config->{plain_output} = !$tty;
+my $reporter = Heterarch::Test::Reporting->new_with_transcript($mode, {
+    configuration => $config, fd_output => $console, image_preparation => 1,
+});
+$reporter->run_with_stdout_captured(sub {
+    $reporter->report_terminal_output("Live log: $dir/linear_log.txt\n");
+    $reporter->set_progress_total($twice ? 2 : 1);
+    images_build_report_progress($reporter, 0, $twice ? 2 : 1);
+    my $h = bless {class => {identifier => 'fixture', docker => {
+        dockerfile => 'Dockerfile', name_image => 'mock:latest'}}},
+        'Heterarch::Test::ExecutionContext::Harness::Docker';
+    for my $i (1 .. ($twice ? 2 : 1)) {
+        $h->_docker_build_image(reporter => $reporter, scope => 'module',
+                               module => "fixture-$i");
+        images_build_report_progress($reporter, $i, $twice ? 2 : 1);
+    }
+    $reporter->end();
+    $reporter->report_terminal_output("Completed fixture\n");
+});
+open my $json, '>', "$dir/builds.json" or die $!;
+print {$json} JSON::PP->new->canonical->encode(\@records);
+close $json or die $!;
+exit((grep { !$_->{ok} } @records) ? 1 : 0);
+'''
+
+
+def wait_for(predicate, process, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        if process.poll() is not None:
+            raise AssertionError(f"Process exited prematurely: {process.returncode}")
+        time.sleep(0.02)
+    raise AssertionError("Timed out waiting for live output before releasing Docker")
+
+
+def file_bytes(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+class LiveReportingTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.context = self.root / "source"
+        self.context.mkdir()
+        (self.context / "Dockerfile").write_text("FROM scratch\n")
+        self.report = self.root / "report"
+        self.report.mkdir()
+        self.gate = self.root / "release-docker"
+        self.console = self.root / "console.txt"
+        self.stderr = self.root / "stderr.txt"
+        docker = self.root / "docker"
+        docker.write_text(FAKE_DOCKER)
+        docker.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
+                        CALL_LOG=str(self.root / "calls.jsonl"),
+                        TAG_CHANGED=str(self.root / "tag-changed"),
+                        STREAM_GATE=str(self.gate))
+
+    def start(self, console, mode="stream", tty=False, twice=False):
+        with self.console.open("wb") as out, self.stderr.open("wb") as err:
+            process = subprocess.Popen(PERL + ["-e", reporter_driver(), str(self.report),
+                console, str(int(tty)), str(int(twice))], cwd=self.context,
+                env=dict(self.env, FAKE_MODE=mode), stdout=out, stderr=err,
+                start_new_session=True)
+        self.addCleanup(self.stop, process)
+        return process
+
+    @staticmethod
+    def stop(process):
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=5)
+
+    def verify_logs(self, record, expected):
+        self.assertEqual(len(record["attempts"]), len(expected))
+        for attempt, data in zip(record["attempts"], expected):
+            log = attempt["log"]
+            content = (self.report / log["path"]).read_bytes()
+            self.assertEqual(content, data)
+            self.assertEqual(log["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(log["size"], len(data))
+        self.assertEqual(list(self.report.glob("docker-builds/*.partial")), [])
+
+    def check_live_mode(self, console, tty=False):
+        process = self.start(console, tty=tty)
+        transcript = self.report / "linear_log.txt"
+        partial = self.report / "docker-builds/build-000001-attempt-01.log.partial"
+        early = b"early-stdout\nearly-stderr\rpart"
+        try:
+            wait_for(lambda: early in file_bytes(transcript)
+                     and early == file_bytes(partial)
+                     and (b"early-" if console == "linear" else b"Status:") in
+                         file_bytes(self.console), process)
+        except AssertionError as error:
+            self.fail(f"{error}\n{file_bytes(self.stderr)!r}\n{file_bytes(self.console)!r}")
+        self.assertIsNone(process.poll())
+        self.gate.touch()
+        self.assertEqual(process.wait(timeout=10), 0, file_bytes(self.stderr))
+        self.assertEqual(file_bytes(transcript).count(early), 1)
+        self.assertIn(b"1/1 image preparation requests completed", file_bytes(transcript))
+        self.assertIn(b"Verifying immutable Docker image ID", file_bytes(transcript))
+        self.assertIn(b"Completed fixture", file_bytes(transcript))
+        raw = early + b"ial-end\n\x1b[31mred\x1b[0m\nimage built\n"
+        records = json.loads((self.report / "builds.json").read_text())
+        self.verify_logs(records[0], [raw])
+        screen = file_bytes(self.console)
+        if console == "linear":
+            self.assertIn(raw, screen)
+            self.assertEqual(screen.count(early), 1)
+        else:
+            self.assertIn(b"Status:", screen)
+            self.assertNotIn(b"\x1b[31m", screen)
+            if tty:
+                self.assertIn(b"\x1b[2K", screen)
+            else:
+                self.assertNotIn(b"\x1b", screen)
+
+    def test_live_linear(self):
+        self.check_live_mode("linear")
+
+    def test_live_multiplexer(self):
+        self.check_live_mode("multiplexer")
+
+    def test_live_status(self):
+        self.check_live_mode("status")
+
+    def test_terminal_status_renderer(self):
+        self.check_live_mode("multiplexer", tty=True)
+
+    def test_recovery_and_reuse_do_not_duplicate_attempt_logs(self):
+        process = self.start("linear", mode="stream-apt", twice=True)
+        partial = self.report / "docker-builds/build-000001-attempt-01.log.partial"
+        try:
+            wait_for(lambda: b"Failed to fetch" in file_bytes(partial), process)
+        except AssertionError as error:
+            self.fail(f"{error}: {file_bytes(self.stderr)!r}")
+        self.gate.touch()
+        self.assertEqual(process.wait(timeout=10), 0, file_bytes(self.stderr))
+        records = json.loads((self.report / "builds.json").read_text())
+        failed = b"E: Failed to fetch http://mirror.example/p.deb  404 Not Found\n"
+        success = b"early-stdout\nearly-stderr\rpartial-end\n\x1b[31mred\x1b[0m\nimage built\n"
+        self.verify_logs(records[0], [failed, success])
+        self.assertTrue(records[1]["reused"])
+        self.assertEqual(records[1]["attempts"], [])
+        transcript = (self.report / "linear_log.txt").read_bytes()
+        self.assertEqual(transcript.count(failed), 1)
+        self.assertEqual(transcript.count(success), 1)
+        self.assertIn(b"Retrying Docker build once with --no-cache", transcript)
+        self.assertIn(b"Reusing Docker build", transcript)
+
+    def test_interruption_preserves_only_partial_evidence(self):
+        process = self.start("status")
+        partial = self.report / "docker-builds/build-000001-attempt-01.log.partial"
+        try:
+            wait_for(lambda: b"early-stderr" in file_bytes(partial), process)
+        except AssertionError as error:
+            self.fail(f"{error}: {file_bytes(self.stderr)!r}")
+        os.killpg(process.pid, signal.SIGTERM)
+        self.assertNotEqual(process.wait(timeout=5), 0)
+        self.assertIn(b"early-stdout", file_bytes(partial))
+        self.assertIn(b"early-stdout", file_bytes(self.report / "linear_log.txt"))
+        self.assertFalse(partial.with_suffix("").exists())
+        self.assertFalse((self.report / "builds.json").exists())
+
+    def test_modified_partial_log_is_not_published(self):
+        driver = r'''
+use Neurospaces::Tester::DockerBuild;
+my $dir = shift;
+my $result = Neurospaces::Tester::DockerBuild->build(
+    dockerfile => 'Dockerfile', image => 'mock:latest', evidence_directory => $dir);
+open my $f, '>>', "$dir/docker-builds/build-000001-attempt-01.log.partial" or die $!;
+print {$f} 'tampered'; close $f;
+Neurospaces::Tester::DockerBuild::evidence_record($result, $dir);
+'''
+        process = subprocess.run(PERL + ["-e", driver, str(self.report)],
+                    cwd=self.context, env=dict(self.env, FAKE_MODE="success"),
+                    capture_output=True, timeout=10)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn(b"differs from captured output", process.stderr)
+        self.assertFalse((self.report / "docker-builds/build-000001-attempt-01.log").exists())
+        self.assertTrue((self.report / "docker-builds/build-000001-attempt-01.log.partial").exists())
+
+    def test_idle_heartbeat_and_split_apt_marker(self):
+        # Small test interval only; the user-facing default is 30 seconds.
+        driver = r'''
+use Neurospaces::Tester::DockerBuild;
+$| = 1;
+my $r = Neurospaces::Tester::DockerBuild->build(
+    dockerfile => 'Dockerfile', image => 'mock:latest', reuse => 0,
+    idle_interval => 0.1, on_event => sub { print $_[0]->{kind}, "\n" });
+exit($r->{ok} ? 0 : 1);
+'''
+        with self.console.open("wb") as out, self.stderr.open("wb") as err:
+            process = subprocess.Popen(PERL + ["-e", driver], cwd=self.context,
+                env=dict(self.env, FAKE_MODE="stream-apt"), stdout=out, stderr=err,
+                start_new_session=True)
+        self.addCleanup(self.stop, process)
+        wait_for(lambda: b"idle\n" in file_bytes(self.console), process)
+        self.assertIsNone(process.poll())
+        self.gate.touch()
+        self.assertEqual(process.wait(timeout=10), 0, file_bytes(self.stderr))
+        self.assertIn(b"retry\n", file_bytes(self.console))
+
+
 class VigiliaCliIntegrationTest(unittest.TestCase):
     """Run the actual entry point when its normal application deps are installed."""
 
@@ -449,6 +762,54 @@ class VigiliaCliIntegrationTest(unittest.TestCase):
         self.assertEqual(report["result_counts"]["skipped"], 2)
         self.assertEqual(len(report["environment"]["docker"]["builds"]), 2)
         self.assertTrue(report["environment"]["docker"]["builds"][1]["reused"])
+
+    def test_images_build_live_console_modes(self):
+        for console in ("linear", "multiplexer", "status"):
+            with self.subTest(console=console):
+                base = self.root / ("report-" + console)
+                gate = self.root / ("gate-" + console)
+                screen = self.root / ("screen-" + console)
+                errors = self.root / ("errors-" + console)
+                with screen.open("wb") as out, errors.open("wb") as err:
+                    process = subprocess.Popen([str(ROOT / "bin/vigilia"), "images-build",
+                        "--module", "01_module.module.yml",
+                        "--console" if console == "status" else "--console-type", console,
+                        "--reporting-directory", str(base)],
+                        cwd=self.context, env=dict(self.env, FAKE_MODE="stream",
+                                                  STREAM_GATE=str(gate)),
+                        stdout=out, stderr=err, start_new_session=True)
+                self.addCleanup(LiveReportingTest.stop, process)
+                try:
+                    wait_for(lambda: any(b"early-stdout" in file_bytes(p)
+                        for p in base.glob("images-build.*/linear_log.txt")) and (
+                        b"early-" if console == "linear" else b"Status:") in
+                        file_bytes(screen), process)
+                except AssertionError as error:
+                    self.fail(f"{error}: {file_bytes(errors)!r} {file_bytes(screen)!r}")
+                self.assertIsNone(process.poll())
+                self.assertIn(b"Live build log:", file_bytes(screen))
+                self.assertTrue(list(base.glob("images-build.*/docker-builds/*.partial")))
+                gate.touch()
+                self.assertEqual(process.wait(timeout=15), 0, file_bytes(errors))
+                runs = list(base.glob("images-build.*"))
+                self.assertEqual(len(runs), 1)
+                run = runs[0]
+                self.assertIn(b"1/1 image preparation requests completed",
+                              (run / "linear_log.txt").read_bytes())
+                self.assertIn(b"console_type: " + console.encode(),
+                              (run / "report.yml").read_bytes())
+                self.assertFalse((run / "results.jsonl").exists())
+                self.assertEqual(len(list((run / "docker-builds").glob("*.log"))), 1)
+                self.assertEqual(list((run / "docker-builds").glob("*.partial")), [])
+
+    def test_normal_multiplexer_docker_failure_is_logged_once(self):
+        result = self.run_vigilia("--console-type", "multiplexer",
+                                  "--module", "01_module.module.yml",
+                                  "--reporting-directory", str(self.report), mode="compiler")
+        self.assertEqual(result.returncode, 1, result.stdout[-4000:] + result.stderr)
+        transcript = (self.report / "linear_log.txt").read_text()
+        self.assertEqual(transcript.count("compiler returned 1; unrelated HTTP 404 Not Found"), 1)
+        self.assertIn("Recording Docker build provenance", transcript)
 
     def test_images_build_selects_module_and_command_harness_without_running_tests(self):
         self.report.mkdir()

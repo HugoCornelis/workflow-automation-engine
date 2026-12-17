@@ -2200,8 +2200,10 @@ sub selected_docker_harnesses
 # rather than showing test assertion counters for a preparation-only run.
 sub images_build_console_configuration
 {
-    use Clone qw(clone);
-    my $config = clone($global_console_window_library_configuration);
+    use Storable ();
+    my $config = Storable::dclone($global_console_window_library_configuration);
+    my $width = $global_console_width > 48 ? $global_console_width : 48;
+    $config->{progress_bar}->{length} = $width;
     $config->{progress_bar}->{formatter_options}->{suffix} = 'Image requests';
     my @lines = (
         ['message_progress',       '     Images: '],
@@ -2217,7 +2219,7 @@ sub images_build_console_configuration
     {
         my ($key, $prompt) = @{$lines[$i]};
         $config->{$key} = {
-            formatter => 'cw_note', length => $global_console_width,
+            formatter => 'cw_note', length => $width,
             line_number => $i + 1, prompt => $prompt,
         };
     }
@@ -15187,10 +15189,19 @@ sub report_process_output
     my $fd = $self->{fd_output};
     print {$fd} $chunk or die "$0: cannot write process output: $!";
     $fd->flush() or die "$0: cannot flush process output: $!";
+    $self->{process_output_unterminated} = substr($chunk, -1) ne "\n"
+        if length $chunk;
 }
 
 
-sub report_process_output_end {}
+sub report_process_output_end
+{
+    my ($self) = @_;
+    # Keep subsequent structured messages on a separate line. The raw
+    # per-attempt log still contains exactly the captured process bytes.
+    $self->report_process_output("\n") if $self->{process_output_unterminated};
+    delete $self->{process_output_unterminated};
+}
 
 
 sub set_progress_total
@@ -15998,6 +16009,7 @@ sub report_message
 
     my $fd_output = $self->{fd_output};
 
+    $self->report_process_output_end();
     print $fd_output "*** $message\n";
 }
 
