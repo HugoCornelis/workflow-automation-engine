@@ -1,12 +1,18 @@
 FROM debian:bookworm
 
-RUN apt-get update
-RUN apt-get upgrade -y
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y apt-utils
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    locales
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 upgrade -y && \
+    rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y apt-utils && \
+    rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
+    locales && \
+    rm -rf /var/lib/apt/lists/*
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
     automake \
     binutils-dev \
     build-essential \
@@ -21,13 +27,15 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
     net-tools \
     screen \
     socat \
-    sudo
+    sudo && \
+    rm -rf /var/lib/apt/lists/*
 
 # removed from debian bookworm
 # see https://www.reddit.com/r/debian/comments/14fjgus/need_help_installing_openjdk11_on_debian_12/
 #    openjdk-11-jre-headless \
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
     chrpath \
     cryptsetup-bin \
     debianutils \
@@ -52,9 +60,11 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
     wget \
     xterm \
     xz-utils \
-    zstd
+    zstd && \
+    rm -rf /var/lib/apt/lists/*
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
     libexpect-perl \
     libfile-chdir-perl \
     libfile-find-rule-perl-perl \
@@ -64,16 +74,19 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
     libnet-ip-perl \
     libtoml-perl \
     libyaml-perl \
-    grc
+    grc && \
+    rm -rf /var/lib/apt/lists/*
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y \
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y \
     efitools \
     gnu-efi \
     gnupg-pkcs11-scd \
     gnutls-bin \
     gpg \
     libengine-pkcs11-openssl \
-    sbsigntool
+    sbsigntool && \
+    rm -rf /var/lib/apt/lists/*
 
 RUN sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen
 ENV LANG en_US.UTF-8
