@@ -15032,6 +15032,20 @@ sub run_with_stdout_captured
 }
 
 
+# Raw subprocess output is distinct from structured report messages.
+# Callers deliver arbitrary chunks and signal the end of each stream.
+sub report_process_output
+{
+    my ($self, $chunk) = @_;
+    my $fd = $self->{fd_output};
+    print {$fd} $chunk or die "$0: cannot write process output: $!";
+    $fd->flush() or die "$0: cannot flush process output: $!";
+}
+
+
+sub report_process_output_end {}
+
+
 sub get_error_count
 {
     my $self = shift;
@@ -16143,6 +16157,20 @@ sub report_message_start
 }
 
 
+sub report_process_output
+{
+    my ($self, $chunk) = @_;
+    $_->report_process_output($chunk) for @{$self->{reporters}};
+}
+
+
+sub report_process_output_end
+{
+    my ($self) = @_;
+    $_->report_process_output_end() for @{$self->{reporters}};
+}
+
+
 sub report_progress
 {
     my $self = shift;
@@ -16212,6 +16240,54 @@ sub report_error_add
     $self->message("message_error", { message => $message, }, );
 
     return $error_report;
+}
+
+
+# A status display is not a terminal emulator. Keep a bounded latest-line
+# preview, not an unbounded line buffer, and never render subprocess
+# terminal control characters. The linear reporter retains the raw bytes.
+sub report_process_output
+{
+    my ($self, $chunk) = @_;
+    my $text = ($self->{process_output_tail} // '') . $chunk;
+    my @parts = split /[\r\n]/, $text, -1;
+    my $tail = pop @parts // '';
+    $self->{process_output_tail} = length($tail) > 4096 ? substr($tail, -4096) : $tail;
+    my ($latest) = grep { length } reverse (@parts, $tail);
+    if (defined $latest)
+    {
+        $latest =~ s/\e\[[0-?]*[ -\/]*[@-~]//g;
+        $latest =~ s/[^ -~]/ /g;
+        $self->{process_output_latest} = substr($latest, 0, 4096);
+        $self->_display_process_output(0);
+    }
+}
+
+
+sub _display_process_output
+{
+    my ($self, $force) = @_;
+    return unless defined $self->{process_output_latest};
+    use Time::HiRes ();
+    my $now = Time::HiRes::time();
+    return if !$force && $now - ($self->{process_output_displayed_at} // 0) < 0.25;
+    my $message = delete $self->{process_output_latest};
+    $self->{process_output_displayed_at} = $now;
+    # Test execution already has a details line; other commands may use
+    # their own process-output line or the standard information line.
+    my $type = exists $self->{configuration}->{message_process_output}
+        ? 'message_process_output'
+        : exists $self->{configuration}->{message_details}
+            ? 'message_details' : 'message_info';
+    $self->message($type, { message => $message });
+}
+
+
+sub report_process_output_end
+{
+    my ($self) = @_;
+    $self->_display_process_output(1);
+    delete @{$self}{qw(process_output_tail process_output_displayed_at)};
 }
 
 
