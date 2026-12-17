@@ -15032,6 +15032,31 @@ sub run_with_stdout_captured
 }
 
 
+# Transcript creation is independent of the chosen console presentation.
+# The same linear sink is used by the legacy test multiplexer and by
+# commands that require a transcript in every console mode.
+sub _open_transcript
+{
+    my ($directory) = @_;
+    my $path = "$directory/linear_log.txt";
+    my $fd = IO::File->new(">$path")
+        or die "$0: cannot create transcript $path: $!";
+    $fd->autoflush(1);
+    return $fd;
+}
+
+
+sub new_with_transcript
+{
+    my ($class, $console_type, $options) = @_;
+    return Heterarch::Test::Reporting::Multiplexer->new({
+        %$options,
+        presentation_type => $console_type eq 'linear' ? 'linear' : 'status',
+        transcript_fd => _open_transcript($global_config->{reporting_directory}),
+    });
+}
+
+
 # Raw subprocess output is distinct from structured report messages.
 # Callers deliver arbitrary chunks and signal the end of each stream.
 sub report_process_output
@@ -15977,18 +16002,8 @@ sub new
 
     my $reporter_class_1 = $global_reporter_classes->{$reporter_type_1}->{class};
 
-    # just a best shot at removing the previous reporting_directory
-
-    my $reporting_directory = $global_config->{reporting_directory};
-
-    my $output_linear_path = "$reporting_directory/linear_log.txt";
-
-    my $fd_output_linear = IO::File->new();
-
-    if (! $fd_output_linear->open(">$output_linear_path"))
-    {
-	die "*** Error: cannot create directory $reporting_directory for error reporting.\n";
-    }
+    my $fd_output_linear = $options->{transcript_fd}
+        // Heterarch::Test::Reporting::_open_transcript($global_config->{reporting_directory});
 
     my $reporter1
 	= $reporter_class_1->new
@@ -16000,11 +16015,12 @@ sub new
 	   }
 	  );
 
-    my $reporter_type_2 = 'status';
+    my $reporter_type_2 = $options->{presentation_type} // 'status';
 
     my $reporter_class_2 = $global_reporter_classes->{$reporter_type_2}->{class};
 
     my $reporter2 = $reporter_class_2->new($options);
+    $options->{fd_output}->autoflush(1) if $options->{transcript_fd};
 
     my $self
 	= {
