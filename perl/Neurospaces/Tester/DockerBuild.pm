@@ -8,6 +8,7 @@ use Digest::SHA;
 use File::Temp qw(tempdir);
 use File::Path qw(make_path);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
+use Errno qw(EINTR);
 use Storable qw(dclone);
 use POSIX ();
 use Time::HiRes qw(time);
@@ -16,9 +17,14 @@ use Time::HiRes qw(time);
 # arguments, not shell fragments. The raw wait status is captured at close.
 sub _capture
 {
-    my (@command) = @_;
+    my ($on_output, @command) = @_;
     my $pid = open my $pipe, '-|';
-    return ("cannot fork Docker process: $!\n", -1) unless defined $pid;
+    unless (defined $pid)
+    {
+        my $error = "cannot fork Docker process: $!\n";
+        $on_output->($error) if $on_output;
+        return ($error, -1);
+    }
     if (!$pid)
     {
         open STDIN, '<', '/dev/null' or POSIX::_exit(127);
@@ -28,17 +34,47 @@ sub _capture
             POSIX::_exit(127);
         };
     }
-    local $/;
-    my $output = <$pipe> // '';
+    binmode $pipe, ':raw';
+    my $output = '';
+    my $read_error;
+    # A callback sees bytes as soon as the pipe makes them available,
+    # including unterminated lines and carriage-return progress updates.
+    my $ok = eval {
+        local $SIG{__DIE__};
+        while (1)
+        {
+            my $count = sysread($pipe, my $chunk, 16384);
+            if (!defined $count)
+            {
+                next if $! == EINTR;
+                $read_error = "cannot read Docker output: $!\n";
+                last;
+            }
+            last unless $count;
+            $output .= $chunk;
+            $on_output->($chunk) if $on_output;
+        }
+        1;
+    };
+    my $error = $@;
+    # A failed output sink must not leave the Docker client running.
+    kill 'TERM', $pid unless $ok && !defined $read_error;
     close $pipe;
     my $status = $?;
+    die $error unless $ok;
+    if (defined $read_error)
+    {
+        $output .= $read_error;
+        $on_output->($read_error) if $on_output;
+        $status = -1;
+    }
     return ($output, $status);
 }
 
 sub _status
 {
     my ($raw) = @_;
-    return 'could not start Docker' if $raw == -1;
+    return 'Docker process capture failed' if $raw == -1;
     return 'signal ' . ($raw & 127) if $raw & 127;
     return 'exit status ' . ($raw >> 8);
 }
@@ -55,7 +91,7 @@ sub _apt_metadata_failure
 sub image_id
 {
     my ($docker, $name) = @_;
-    my ($output, $status) = _capture($docker, 'image', 'inspect', '--format', '{{.Id}}', $name);
+    my ($output, $status) = _capture(undef, $docker, 'image', 'inspect', '--format', '{{.Id}}', $name);
     return undef if $status;
     return $1 if $output =~ /\A\s*(sha256:[0-9a-f]{64})\s*\z/;
     return undef;
@@ -265,7 +301,7 @@ sub _build
         push @command, $context;
 
         my $started = time();
-        my ($output, $status) = _capture(@command);
+        my ($output, $status) = _capture($request{on_output}, @command);
         my $attempt = {
             number => $number, no_cache => $no_cache ? 1 : 0, pull => $pull,
             raw_status => $status, status => _status($status),
@@ -273,7 +309,6 @@ sub _build
             duration_seconds => time() - $started, output => $output,
         };
         push @{$result->{attempts}}, $attempt;
-        $request{on_output}->($output) if $request{on_output};
 
         if (!$status)
         {
@@ -301,7 +336,7 @@ sub _build
             return $result;
         }
 
-        if ($number == 1 && !$no_cache && $recovery eq 'apt'
+        if ($number == 1 && $status != -1 && !$no_cache && $recovery eq 'apt'
             && _apt_metadata_failure($output))
         {
             $attempt->{recovery_reason} = 'APT package/index download inconsistency';
