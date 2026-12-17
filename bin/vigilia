@@ -2297,6 +2297,11 @@ sub harness_command_run_tests
 	   command_test => 0,
 	  };
 
+    $global_test_report->{global}->{test_counters}->{blocked_totals}
+        = { module_definition => 0, command_definition => 0, command_test => 0 };
+    $global_test_report->{global}->{counter_semantics}->{blocked_totals}
+        = 'Selected definitions not executed because their harness preparation failed';
+
     $global_test_report->{global}->{status} = 'Running';
 
     # create an execution context for running the tests
@@ -7395,6 +7400,78 @@ sub _reparation
 }
 
 
+# Record the statically eligible descendants of a failed preparation without
+# preparing or starting any of them. Use the same selection predicates as
+# normal execution; disabled/excluded assertions do not become blocked tests.
+# A blocked assertion is represented as skipped in JUnit and the existing
+# journal schema, with an explicit blocked flag and reason. The actual
+# preparation failure is recorded once as an infrastructure error.
+sub ec_record_blocked
+{
+    my ($self, $module, $command) = @_;
+    my $counters = $global_test_report->{global}->{test_counters}->{blocked_totals};
+    my $context = $self->get_context_path();
+    my $scope = defined $command ? 'command' : 'module';
+    my $reason = "Blocked by failed $scope preparation at $context";
+    $counters->{module_definition}++ unless defined $command;
+
+    my $number_blocked = 0;
+    for my $candidate (defined $command ? ($command) : @{$module->{command_definitions} // []})
+    {
+        if (!defined $command)
+        {
+            bless $candidate, 'Heterarch::Test::CommandDefinition';
+            next if $candidate->{disabled} || $candidate->{error};
+            next unless $self->ec_is_selected($module, $candidate);
+            if (@$option_tags || defined $option_tag_query)
+            {
+                next unless grep { Heterarch::Test::Element::matches_tags($_, 1) }
+                    @{$candidate->{command_tests} // []};
+            }
+
+            # ec_is_selected checks context_path against the parent. Push
+            # a temporary command frame just as ec_examine normally would,
+            # without a preparer, executor or processed-counter increment.
+            $self->_path_push_current({
+                current_module_definition => $module,
+                current_command_definition => $candidate,
+            });
+        }
+
+        $counters->{command_definition}++;
+        for my $test (@{$candidate->{command_tests} // []})
+        {
+            bless $test, 'Heterarch::Test::CommandTest';
+            next if $test->{disabled} || $test->{error};
+            next unless $self->ec_is_selected($module, $candidate, $test);
+
+            $number_blocked++;
+            $counters->{command_test}++;
+            my $record = $global_result_recorder->record_test($test, {
+                status => 'skipped',
+                blocked => 1,
+                reason => $reason,
+                description => $test->{description} // '',
+                command_description => $candidate->{description} // '',
+            }) if $global_result_recorder;
+        }
+
+        $self->_path_pop_current() unless defined $command;
+    }
+
+    push @{$global_test_report->{blocked_preparations}}, {
+        module => $module->{name},
+        context_path => $context,
+        scope => $scope,
+        reason => $reason,
+        blocked_command_tests => $number_blocked,
+    };
+
+    $self->{reporter}->report_message_info("message_info",
+        "$reason ($number_blocked selected command test(s) not executed)");
+}
+
+
 #
 # sub ec_examine
 #
@@ -7530,6 +7607,7 @@ sub ec_examine
     if (ref $preparation_result eq 'SCALAR')
     {
         Heterarch::Test::CommandDefinition::Interactive::close_pending();
+        $self->ec_record_blocked($module_definition, $command_definition);
         $self->ec_end($module_definition, $command_definition, $command_test);
         return "preparation failed";
     }
