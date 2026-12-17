@@ -3,7 +3,10 @@ package Neurospaces::Tester::DockerBuild;
 use strict;
 use warnings;
 
+use Cwd qw(abs_path);
+use Digest::SHA;
 use File::Temp qw(tempdir);
+use Storable qw(dclone);
 use POSIX ();
 use Time::HiRes qw(time);
 
@@ -55,7 +58,169 @@ sub image_id
     return undef;
 }
 
+# In-process reuse is deliberately conservative. Hash the source context,
+# including untracked files, rather than assuming a Git commit identifies the
+# Docker input. A few simple, positive .dockerignore patterns are recognized
+# only for efficiency; unknown patterns include MORE files, never fewer.
+# With negations, do not omit anything. Dockerfile-specific ignore files take
+# precedence over the context-wide ignore file.
+sub _file_digest
+{
+    my ($path) = @_;
+    open my $input, '<:raw', $path or return undef;
+    my $sha = Digest::SHA->new(256);
+    my $ok = eval { local $SIG{__DIE__}; $sha->addfile($input); 1 };
+    close $input or return undef;
+    return $ok ? $sha->hexdigest : undef;
+}
+
+sub _context_fingerprint
+{
+    my ($context, $file) = @_;
+    my $root = abs_path($context);
+    return undef unless defined $root && -d $root;
+    my $ignore = -f "$file.dockerignore" ? "$file.dockerignore" : "$root/.dockerignore";
+    my @patterns;
+    if (-f $ignore)
+    {
+        open my $fh, '<', $ignore or return undef;
+        @patterns = grep { length && !/^#/ } map { s/^\s+|\s+$//gr } <$fh>;
+        close $fh or return undef;
+        @patterns = () if grep { /^!/ } @patterns;
+    }
+    my %literal;
+    my %recursive;
+    my $report_glob;
+    for my $pattern (@patterns)
+    {
+        $pattern =~ s{^/|/$}{}g;
+        if ($pattern =~ m{\A[.a-zA-Z0-9_-]+(?:/[.a-zA-Z0-9_-]+)*\z}
+            && $pattern !~ m{(?:\A|/)\.\.?(?:/|\z)})
+        {
+            $literal{$pattern} = 1;
+        }
+        elsif ($pattern =~ m{\A\*\*/([a-zA-Z0-9_.-]+)\z})
+        {
+            $recursive{$1} = 1;
+        }
+        elsif ($pattern eq 'report_*')
+        {
+            $report_glob = 1;
+        }
+    }
+
+    my $sha = Digest::SHA->new(256);
+    my @pending = ('');
+    while (@pending)
+    {
+        my $relative = pop @pending;
+        my $path = length($relative) ? "$root/$relative" : $root;
+        my @stat = lstat($path);
+        return undef unless @stat;
+        my ($leaf) = $relative =~ m{([^/]+)\z};
+        next if length($relative) && ($literal{$relative}
+            || $recursive{$leaf}
+            || ($report_glob && $relative =~ /\Areport_[^\/]*\z/));
+
+        # NUL-delimited names and fixed-width hashes keep records unambiguous.
+        $sha->add($relative, "\0", $stat[2], "\0", $stat[4], "\0", $stat[5], "\0");
+        if (-l _)
+        {
+            my $target = readlink($path);
+            return undef unless defined $target;
+            $sha->add($target, "\0");
+        }
+        elsif (-d _)
+        {
+            opendir my $dh, $path or return undef;
+            my @children = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+            closedir $dh or return undef;
+            push @pending, map { length($relative) ? "$relative/$_" : $_ } reverse @children;
+        }
+        elsif (-f _)
+        {
+            my $digest = _file_digest($path);
+            return undef unless defined $digest;
+            $sha->add($digest);
+        }
+        else
+        {
+            return undef;  # Unknown input: do not claim equivalence.
+        }
+    }
+
+    # Include the Dockerfile and applicable ignore rules even when outside
+    # the context or excluded by .dockerignore.
+    my $file_digest = _file_digest($file);
+    return undef unless defined $file_digest;
+    $sha->add($file_digest);
+    if (-f $ignore)
+    {
+        my $ignore_digest = _file_digest($ignore);
+        return undef unless defined $ignore_digest;
+        $sha->add($ignore_digest);
+    }
+    return $sha->hexdigest;
+}
+
+my %build_results;
+my $build_sequence = 0;
+
+sub _request_key
+{
+    my (%request) = @_;
+    my $file = $request{dockerfile} // '';
+    my $context = $request{context} // '.';
+    my $fingerprint = _context_fingerprint($context, $file);
+    return undef unless defined $fingerprint;
+    my $sha = Digest::SHA->new(256);
+    for my $value ($request{docker} // 'docker', abs_path($file) // $file,
+        abs_path($context) // $context, $request{image} // '',
+        $request{cache} // 'normal', $request{recovery} // 'apt',
+        $request{pull} ? 1 : 0, $fingerprint,
+        map { ("$_=$ENV{$_}") } sort keys %ENV)
+    {
+        $sha->add($value, "\0");
+    }
+    return $sha->hexdigest;
+}
+
 sub build
+{
+    my ($class, %request) = @_;
+    my $key = ($request{reuse} // 1) ? _request_key(%request) : undef;
+    if (defined $key && exists $build_results{$key})
+    {
+        my $previous = $build_results{$key};
+        # The context is unchanged, but a mutable tag may have been
+        # overwritten or deleted. Never use a cached success in that case.
+        if (!$previous->{ok} ||
+            (image_id($request{docker} // 'docker', $request{image}) // '')
+                eq $previous->{image_id})
+        {
+            my $result = dclone($previous);
+            $result->{reused} = 1;
+            $result->{attempts} = [];
+            $request{on_output}->("Reusing Docker build $result->{build_id} for $result->{image}\n")
+                if $request{on_output};
+            return $result;
+        }
+    }
+
+    my $result = $class->_build(%request);
+    $result->{build_id} = ++$build_sequence;
+    $result->{reused} = 0;
+
+    # Do not reuse a result if a build or another process changed its inputs
+    # during the operation. Each new Vigilia process starts with an empty map.
+    if (defined $key && (_request_key(%request) // '') eq $key)
+    {
+        $build_results{$key} = dclone($result);
+    }
+    return $result;
+}
+
+sub _build
 {
     my ($class, %request) = @_;
     my $docker = $request{docker} // 'docker';

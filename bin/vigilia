@@ -49,6 +49,7 @@ my $option_images_clean;
 my $option_docker_build_cache = $ENV{VIGILIA_DOCKER_BUILD_CACHE} // 'normal';
 my $option_docker_build_recovery = $ENV{VIGILIA_DOCKER_BUILD_RECOVERY} // 'apt';
 my $option_docker_build_pull = $ENV{VIGILIA_DOCKER_BUILD_PULL} // 0;
+my $option_docker_build_reuse = $ENV{VIGILIA_DOCKER_BUILD_REUSE} // 1;
 my $option_input_command_tests = [];
 my $option_input_commands= [];
 my $option_input_modules = [];
@@ -137,6 +138,7 @@ options:
     --docker-build-cache        Docker build cache policy: normal or no-cache (default normal).
     --docker-build-recovery     Docker build recovery: apt or none (default apt).
     --docker-build-pull         Always check for a newer base image (default disabled).
+    --docker-build-reuse        Reuse equivalent image build results within this invocation (default enabled).
     --dump-json                  Dump test specifications to json files (by default in '$default_specification_dump_directory').
     --dump-perl                  Dump test specifications to perl files (by default in '$default_specification_dump_directory').
     --dump-yaml                  Dump test specifications to yaml files (by default in '$default_specification_dump_directory').
@@ -193,6 +195,7 @@ options:
                                             "docker-build-cache=s" => \$option_docker_build_cache,
                                             "docker-build-recovery=s" => \$option_docker_build_recovery,
                                             "docker-build-pull!" => \$option_docker_build_pull,
+                                            "docker-build-reuse!" => \$option_docker_build_reuse,
 					    "dump-json!" => \$option_dump_json,
 					    "dump-perl!" => \$option_dump_perl,
 					    "dump-yaml!" => \$option_dump_yaml,
@@ -618,6 +621,9 @@ sub parse_options
     die "$0: VIGILIA_DOCKER_BUILD_PULL must be 0 or 1\n"
         unless $option_docker_build_pull =~ /\A[01]\z/;
 
+    die "$0: VIGILIA_DOCKER_BUILD_REUSE must be 0 or 1\n"
+        unless $option_docker_build_reuse =~ /\A[01]\z/;
+
     # Exact module paths are alternatives to regex selection. Keep the
     # specification's native order and never interpolate user input in regex.
     if (@$option_module_paths) {
@@ -728,6 +734,7 @@ sub parse_options
            docker_build_cache => $option_docker_build_cache,
            docker_build_recovery => $option_docker_build_recovery,
            docker_build_pull => $option_docker_build_pull,
+           docker_build_reuse => $option_docker_build_reuse,
 	   dump_json => $option_dump_json,
 	   dump_perl => $option_dump_perl,
 	   dump_yaml => $option_dump_yaml,
@@ -7698,7 +7705,8 @@ package Heterarch::Test::ExecutionContext::Harness;
 # The object is identified by the harnessing_identifier which is
 # externally generated and here given as an argument.
 #
-# It is fetched from a cache or created if it does not exist yet.
+# Instantiate the current specification, not a stale object from a previous
+# module that happened to use the same identifier. Only image builds are cached.
 #
 
 sub create_or_fetch
@@ -7725,9 +7733,12 @@ sub create_or_fetch
 				   );
     }
 
-    # if this harnessing_identifier was not yet created
+    # The identifier can be reused by sequential modules (even for
+    # different images/containers), but must not overwrite an active parent.
+    die "$0: harness identifier ($harnessing_identifier) is already active\n"
+        if grep { defined $_ && $_ eq $harnessing_identifier }
+            @$global_active_harness_identifiers;
 
-    if (not exists $global_harnessing_identifiers->{$harnessing_identifier})
     {
 	my $harnessing_type = $harnessing_class->{type};
 
@@ -7758,7 +7769,7 @@ sub create_or_fetch
 	}
     }
 
-    # the harnessing identifier already existed or has now been created
+    # This object corresponds to the current specification.
 
     $result = $global_harnessing_identifiers->{$harnessing_identifier};
 
@@ -8123,6 +8134,7 @@ sub _docker_build_image
         cache => $option_docker_build_cache,
         recovery => $option_docker_build_recovery,
         pull => $option_docker_build_pull,
+        reuse => $option_docker_build_reuse,
         on_output => sub { print $_[0] },
     );
 }

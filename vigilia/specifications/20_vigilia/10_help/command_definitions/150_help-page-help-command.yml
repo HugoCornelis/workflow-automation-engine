@@ -35,6 +35,7 @@ command_tests:
           --docker-build-cache        Docker build cache policy: normal or no-cache (default normal).
           --docker-build-recovery     Docker build recovery: apt or none (default apt).
           --docker-build-pull         Always check for a newer base image (default disabled).
+          --docker-build-reuse        Reuse equivalent image build results within this invocation (default enabled).
           --dump-json                  Dump test specifications to json files (by default in '/tmp').
           --dump-perl                  Dump test specifications to perl files (by default in '/tmp').
           --dump-yaml                  Dump test specifications to yaml files (by default in '/tmp').
