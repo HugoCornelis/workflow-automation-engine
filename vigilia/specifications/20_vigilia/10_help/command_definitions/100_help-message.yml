@@ -34,6 +34,9 @@ command_tests:
           --config-filename            The name of the file with the configuration (default is: ./vigilia.config).
           --console-type               The type of the console output (one of linear, multiplexer, status).
           --debugging                  Enable specific debugging options.
+          --docker-build-cache        Docker build cache policy: normal or no-cache (default normal).
+          --docker-build-recovery     Docker build recovery: apt or none (default apt).
+          --docker-build-pull         Always check for a newer base image (default disabled).
           --dump-json                  Dump test specifications to json files (by default in '/tmp').
           --dump-perl                  Dump test specifications to perl files (by default in '/tmp').
           --dump-yaml                  Dump test specifications to yaml files (by default in '/tmp').

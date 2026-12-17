@@ -26,6 +26,7 @@ use Neurospaces::Tester;
 use Neurospaces::Tester::ResultRecorder;
 use Neurospaces::Tester::JUnit;
 use Neurospaces::Tester::DockerProvenance ();
+use Neurospaces::Tester::DockerBuild ();
 use Time::HiRes ();
 
 use POSIX qw( strftime );
@@ -45,6 +46,9 @@ my $option_dump_file_structured_yaml;
 my $option_email = defined $ENV{NEUROSPACES_HARNESS_OPTION_EMAIL} ? $ENV{NEUROSPACES_HARNESS_OPTION_EMAIL} : 0 ;
 my $option_help;
 my $option_images_clean;
+my $option_docker_build_cache = $ENV{VIGILIA_DOCKER_BUILD_CACHE} // 'normal';
+my $option_docker_build_recovery = $ENV{VIGILIA_DOCKER_BUILD_RECOVERY} // 'apt';
+my $option_docker_build_pull = $ENV{VIGILIA_DOCKER_BUILD_PULL} // 0;
 my $option_input_command_tests = [];
 my $option_input_commands= [];
 my $option_input_modules = [];
@@ -130,6 +134,9 @@ options:
     --config-filename            The name of the file with the configuration (default is: $config_filename_default).
     --console-type               The type of the console output (one of " . (join ", ", sort keys %$global_reporter_classes) . ").
     --debugging                  Enable specific debugging options.
+    --docker-build-cache        Docker build cache policy: normal or no-cache (default normal).
+    --docker-build-recovery     Docker build recovery: apt or none (default apt).
+    --docker-build-pull         Always check for a newer base image (default disabled).
     --dump-json                  Dump test specifications to json files (by default in '$default_specification_dump_directory').
     --dump-perl                  Dump test specifications to perl files (by default in '$default_specification_dump_directory').
     --dump-yaml                  Dump test specifications to yaml files (by default in '$default_specification_dump_directory').
@@ -183,6 +190,9 @@ options:
 					    "config-filename=s" => \$option_config_filename,
 					    "console-type=s" => \$option_console_type,
 					    "debugging=s" => \$option_debugging,
+                                            "docker-build-cache=s" => \$option_docker_build_cache,
+                                            "docker-build-recovery=s" => \$option_docker_build_recovery,
+                                            "docker-build-pull!" => \$option_docker_build_pull,
 					    "dump-json!" => \$option_dump_json,
 					    "dump-perl!" => \$option_dump_perl,
 					    "dump-yaml!" => \$option_dump_yaml,
@@ -601,6 +611,13 @@ sub parse_options
 	die "$0: Error in option processing";
     }
 
+    die "$0: --docker-build-cache must be normal or no-cache\n"
+        unless $option_docker_build_cache =~ /\A(?:normal|no-cache)\z/;
+    die "$0: --docker-build-recovery must be apt or none\n"
+        unless $option_docker_build_recovery =~ /\A(?:apt|none)\z/;
+    die "$0: VIGILIA_DOCKER_BUILD_PULL must be 0 or 1\n"
+        unless $option_docker_build_pull =~ /\A[01]\z/;
+
     # Exact module paths are alternatives to regex selection. Keep the
     # specification's native order and never interpolate user input in regex.
     if (@$option_module_paths) {
@@ -708,6 +725,9 @@ sub parse_options
 	   config_filename => $option_config_filename,
 	   console_type => $option_console_type,
 	   debugging => $option_debugging,
+           docker_build_cache => $option_docker_build_cache,
+           docker_build_recovery => $option_docker_build_recovery,
+           docker_build_pull => $option_docker_build_pull,
 	   dump_json => $option_dump_json,
 	   dump_perl => $option_dump_perl,
 	   dump_yaml => $option_dump_yaml,
@@ -8092,6 +8112,22 @@ sub _docker_shared_socket_options
 }
 
 
+sub _docker_build_image
+{
+    my ($self) = @_;
+    my $docker = $self->{class}->{docker};
+    return Neurospaces::Tester::DockerBuild->build(
+        docker => $docker_command_no_redirect,
+        dockerfile => $docker->{dockerfile},
+        image => $docker->{name_image},
+        cache => $option_docker_build_cache,
+        recovery => $option_docker_build_recovery,
+        pull => $option_docker_build_pull,
+        on_output => sub { print $_[0] },
+    );
+}
+
+
 sub _docker_preparer
 {
     my $self = shift;
@@ -8103,6 +8139,7 @@ sub _docker_preparer
     # build the container
 
     my $harness_class = $self->{class};
+    my $built_image_id;
 
     if (exists $harness_class->{build})
     {
@@ -8119,46 +8156,9 @@ sub _docker_preparer
 	   and exists $harness_class->{docker}->{dockerfile}
 	   and exists $harness_class->{docker}->{name_image})
     {
-	my $dockerfile = $harness_class->{docker}->{dockerfile};
-
-	my $name_image = $harness_class->{docker}->{name_image};
-
-	system "$docker_command_selected image prune -f";
-
-	if ($?)
-	{
-	    return \ '_docker_preparer image prune failed';
-	}
-
-	# Preserve Docker build diagnostics in all console modes.
-	local $ENV{BUILDKIT_PROGRESS} = 'plain';
-	my $build_command = "$docker_command_no_redirect build --tag $name_image --file $dockerfile .";
-	my $build_output = `$build_command 2>&1`;
-	my $build_status = $?;
-	my $build_errno = "$!";
-
-	if (!$build_status && $docker_command_selected eq $docker_command_no_redirect)
-	{
-	    print $build_output if defined $build_output;
-	}
-
-	if ($build_status)
-	{
-	    my $status = $build_status == -1
-	        ? "could not execute: $build_errno"
-	        : ($build_status & 127 ? "signal " . ($build_status & 127) : "exit status " . ($build_status >> 8));
-
-	    my $error = "_docker_preparer ($build_command) build and tag ($name_image), based on dockerfile ($dockerfile), failed ($status)\n";
-	    $error .= defined $build_output && length $build_output ? $build_output : "(no Docker build output)\n";
-
-	    return \ $error;
-
-	    #t *** Preparing the Docker Container module '20_vigilia/15_docker_creator.t' (create the Docker image (vigilia_test_image) and start it as a container (vigilia_test_container) with identifier (docker_harness_2) for running the tests)
-
-	    #t docker container prune
-	    #t docker image prune
-	    #t docker image rm workflow_feature_testing_image workflow_automation_image_errors workflow_automation_image testing-developer-package neurospaces-developer-image neurospaces_harness_test_image buildroot-latex debian:bookworm
-	}
+        my $result = $self->_docker_build_image();
+        return \ $result->{error} unless $result->{ok};
+        $built_image_id = $result->{image_id};
     }
     else
     {
@@ -8232,14 +8232,14 @@ sub _docker_preparer
 
     if ($harness_class->{docker}->{docker_in_docker}->{shared})
     {
-        my $socket_options = $self->_docker_shared_socket_options($harness_class->{docker}->{name_image});
+        my $socket_options = $self->_docker_shared_socket_options($built_image_id // $harness_class->{docker}->{name_image});
         return $socket_options if ref($socket_options) eq 'SCALAR';
         $shared_volumes_option .= $socket_options;
     }
 
     # start the built container
 
-    my $name_image = $harness_class->{docker}->{name_image};
+    my $name_image = $built_image_id // $harness_class->{docker}->{name_image};
 
     my $run_command = "$docker_command_no_redirect run --net $network_name -d -t $shared_volumes_option --name $name_container $name_image";
     my $run_output = `$run_command 2>&1`;
