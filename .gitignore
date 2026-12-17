@@ -26,6 +26,7 @@ testing/
 html/
 
 report_workflow-automation-engine/
+report_workflow-automation-engine-images-build/
 /ci-results/
 
 configured-workflows/automation-commands-data/cache/
