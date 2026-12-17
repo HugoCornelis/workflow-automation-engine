@@ -161,7 +161,8 @@ def validate_docker_provenance(metadata, require_complete=False):
 
 
 def validate_docker_builds(metadata, directory):
-    builds = metadata.get("environment", {}).get("docker", {}).get("builds", [])
+    docker = (metadata.get("environment") or {}).get("docker") or {}
+    builds = docker.get("builds", [])
     require(isinstance(builds, list), "Docker builds must be an array")
     if builds and metadata.get("executor", {}).get("status") == "recorded":
         require("docker_build" in metadata["executor"]["modules"],
@@ -330,6 +331,9 @@ def validate(filename, require_docker=False, require_source_executor=False):
             f"run.json counts disagree with journal: {result_counts} != {dict(counts)}")
     require(exit_code != 0 or (counts["failed"] == 0 and counts["error"] == 0),
             "exit_code 0 cannot describe failed or erroneous results")
+    docker = (metadata.get("environment") or {}).get("docker") or {}
+    require(exit_code != 0 or all(build["ok"] for build in docker.get("builds", [])),
+            "exit_code 0 cannot describe a failed Docker build")
     return {"status": status, "exit_code": exit_code,
             "run_id": run_id, "journal_records": counts["journal_records"]}
 

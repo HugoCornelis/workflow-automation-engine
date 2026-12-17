@@ -128,6 +128,10 @@ sub finish
         if !$exit_code && ($self->{result_counts}->{failed}
                           || $self->{result_counts}->{error});
 
+    die "zero exit code cannot describe a failed Docker build\n"
+        if !$exit_code && grep { !$_->{ok} }
+            @{$self->{run_metadata}->{environment}->{docker}->{builds} // []};
+
     my %artifacts = %{$self->{run_metadata}->{artifacts}};
     $artifacts{report_yml} = 'report.yml'
         if -f "$self->{directory}/report.yml";
