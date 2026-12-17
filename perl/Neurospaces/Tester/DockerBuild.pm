@@ -10,6 +10,7 @@ use File::Path qw(make_path);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
 use Errno qw(EINTR);
 use IO::Select;
+use IO::Handle ();
 use Storable qw(dclone);
 use POSIX ();
 use Time::HiRes qw(time);
@@ -129,11 +130,11 @@ sub _file_digest
     return $ok ? $sha->hexdigest : undef;
 }
 
-sub _context_fingerprint
+# Recognize only ignore patterns that can be shown to exclude a path.
+# Share this conservative rule set between reuse and live-log safety.
+sub _context_ignore_matcher
 {
-    my ($context, $file) = @_;
-    my $root = abs_path($context);
-    return undef unless defined $root && -d $root;
+    my ($root, $file) = @_;
     my $ignore = -f "$file.dockerignore" ? "$file.dockerignore" : "$root/.dockerignore";
     my @patterns;
     if (-f $ignore)
@@ -164,6 +165,44 @@ sub _context_fingerprint
         }
     }
 
+    return (sub {
+        my ($relative) = @_;
+        my ($leaf) = $relative =~ m{([^/]+)\z};
+        return length($relative) && ($literal{$relative}
+            || $recursive{$leaf}
+            || ($report_glob && $relative =~ /\Areport_[^\/]*\z/));
+    }, $ignore);
+}
+
+sub _live_log_directory_safe
+{
+    my ($context, $file, $directory) = @_;
+    return 1 unless defined $directory;
+    my $root = abs_path($context);
+    my $path = abs_path($directory);
+    return 0 unless defined $root && defined $path;
+    return 0 if $path eq $root;
+    my $prefix = $root eq '/' ? '/' : "$root/";
+    return 1 unless index($path, $prefix) == 0;
+    my ($ignored) = _context_ignore_matcher($root, $file);
+    return 0 unless $ignored;
+    my $relative = '';
+    for my $component (split m{/}, substr($path, length($prefix)))
+    {
+        $relative .= (length($relative) ? '/' : '') . $component;
+        return 1 if $ignored->($relative);
+    }
+    return 0;
+}
+
+sub _context_fingerprint
+{
+    my ($context, $file) = @_;
+    my $root = abs_path($context);
+    return undef unless defined $root && -d $root;
+    my ($ignored, $ignore) = _context_ignore_matcher($root, $file);
+    return undef unless $ignored;
+
     my $sha = Digest::SHA->new(256);
     my @pending = ('');
     while (@pending)
@@ -172,10 +211,7 @@ sub _context_fingerprint
         my $path = length($relative) ? "$root/$relative" : $root;
         my @stat = lstat($path);
         return undef unless @stat;
-        my ($leaf) = $relative =~ m{([^/]+)\z};
-        next if length($relative) && ($literal{$relative}
-            || $recursive{$leaf}
-            || ($report_glob && $relative =~ /\Areport_[^\/]*\z/));
+        next if $ignored->($relative);
 
         # NUL-delimited names and fixed-width hashes keep records unambiguous.
         $sha->add($relative, "\0", $stat[2], "\0", $stat[4], "\0", $stat[5], "\0");
@@ -257,9 +293,11 @@ sub _event
 sub build
 {
     my ($class, %request) = @_;
-    _event(\%request, 'phase', 'Calculating Docker build context fingerprint')
-        if $request{reuse} // 1;
-    my $key = ($request{reuse} // 1) ? _request_key(%request) : undef;
+    my $safe_logs = _live_log_directory_safe($request{context} // '.',
+        $request{dockerfile} // '', $request{evidence_directory});
+    my $reuse = $safe_logs && ($request{reuse} // 1);
+    _event(\%request, 'phase', 'Calculating Docker build context fingerprint') if $reuse;
+    my $key = $reuse ? _request_key(%request) : undef;
     if (defined $key && exists $build_results{$key})
     {
         _event(\%request, 'phase', 'Checking reusable Docker build result');
@@ -280,9 +318,10 @@ sub build
     }
 
     my $digest = _file_digest($request{dockerfile} // '');
-    my $result = $class->_build(%request);
+    my $build_id = ++$build_sequence;
+    my $result = $class->_build(%request, build_id => $build_id, safe_logs => $safe_logs);
     $result->{dockerfile_sha256} = $digest if defined $digest;
-    $result->{build_id} = ++$build_sequence;
+    $result->{build_id} = $build_id;
     $result->{reused} = 0;
 
     # Do not reuse a result if a build or another process changed its inputs
@@ -322,6 +361,13 @@ sub _build
         return $result;
     }
 
+    unless ($request{safe_logs})
+    {
+        $result->{error} = "Live Docker build logs would enter the build context, or exclusion cannot be proven; "
+            . "use --reporting-directory outside the build context or exclude the report directory in .dockerignore";
+        return $result;
+    }
+
     local $ENV{BUILDKIT_PROGRESS} = 'plain';
     my $temporary = tempdir('vigilia-docker-build-XXXXXXXX', TMPDIR => 1, CLEANUP => 1);
     my $no_cache = $cache eq 'no-cache';
@@ -334,6 +380,18 @@ sub _build
         push @command, '--pull' if $pull;
         push @command, $context;
 
+        my $live_log;
+        if (defined $request{evidence_directory})
+        {
+            my $directory = $request{evidence_directory};
+            make_path("$directory/docker-builds");
+            my $path = "$directory/" . _attempt_log_path($request{build_id}, $number) . '.partial';
+            sysopen $live_log, $path, O_WRONLY | O_CREAT | O_EXCL, 0600
+                or die "cannot create live Docker build log $path: $!\n";
+            binmode $live_log, ':raw';
+            $live_log->autoflush(1);
+        }
+
         my $started = time();
         my $possible_attempts = !$no_cache && $recovery eq 'apt' && $number == 1 ? 2 : $number;
         _event(\%request, 'attempt',
@@ -341,7 +399,14 @@ sub _build
                 . ($no_cache ? 'no-cache' : 'normal') . ')',
             attempt => $number);
         my ($output, $status) = _capture({
-            on_output => $request{on_output},
+            on_output => sub {
+                my ($chunk) = @_;
+                if ($live_log)
+                {
+                    print {$live_log} $chunk or die "cannot write live Docker build log: $!\n";
+                }
+                $request{on_output}->($chunk) if $request{on_output};
+            },
             on_idle => $request{on_event} ? sub {
                 _event(\%request, 'idle', sprintf(
                     'Docker build still running (attempt %d, elapsed %.0f seconds)',
@@ -349,6 +414,7 @@ sub _build
             } : undef,
             idle_interval => $request{idle_interval},
         }, @command);
+        close $live_log or die "cannot close live Docker build log: $!\n" if $live_log;
         _event(\%request, 'attempt_end', sprintf(
             'Docker build attempt %d finished (%s, %.1f seconds)',
             $number, _status($status), time() - $started));
@@ -357,6 +423,7 @@ sub _build
             raw_status => $status, status => _status($status),
             started_at => POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($started)),
             duration_seconds => time() - $started, output => $output,
+            ($live_log ? (streamed_log => 1) : ()),
         };
         push @{$result->{attempts}}, $attempt;
 
@@ -406,6 +473,12 @@ sub _build
     return $result;
 }
 
+sub _attempt_log_path
+{
+    my ($id, $number) = @_;
+    return sprintf('docker-builds/build-%06d-attempt-%02d.log', $id, $number);
+}
+
 # Publish a compact, independent provenance record. The full combined Docker
 # streams are retained as immutable-named files and hashed; a reused build
 # references its earlier build_id and does not invent another attempt.
@@ -428,17 +501,32 @@ sub evidence_record
         my %metadata = %$attempt;
         my $output = delete $metadata{output};
         make_path("$directory/docker-builds");
-        my $relative = sprintf('docker-builds/build-%06d-attempt-%02d.log',
-            $result->{build_id}, $attempt->{number});
+        my $relative = _attempt_log_path($result->{build_id}, $attempt->{number});
         my $path = "$directory/$relative";
-        sysopen my $fh, $path, O_WRONLY | O_CREAT | O_EXCL, 0600
-            or die "cannot create Docker build log $path: $!\n";
-        binmode $fh, ':raw';
-        print {$fh} $output or die "cannot write Docker build log $path: $!\n";
-        close $fh or die "cannot close Docker build log $path: $!\n";
+        my $digest = Digest::SHA::sha256_hex($output);
+        my $size = length($output);
+        if (delete $metadata{streamed_log})
+        {
+            my $partial = "$path.partial";
+            die "live Docker build log $partial differs from captured output\n"
+                unless -f $partial && -s $partial == $size
+                    && (_file_digest($partial) // '') eq $digest;
+            # Publish without replacing a pre-existing attempt log. The
+            # .partial name denotes not yet finalized evidence, even if the
+            # Docker process exited just before the run was interrupted.
+            link $partial, $path or die "cannot publish Docker build log $path: $!\n";
+            unlink $partial or die "cannot remove partial Docker build log $partial: $!\n";
+        }
+        else
+        {
+            sysopen my $fh, $path, O_WRONLY | O_CREAT | O_EXCL, 0600
+                or die "cannot create Docker build log $path: $!\n";
+            binmode $fh, ':raw';
+            print {$fh} $output or die "cannot write Docker build log $path: $!\n";
+            close $fh or die "cannot close Docker build log $path: $!\n";
+        }
         $metadata{log} = {
-            path => $relative, sha256 => Digest::SHA::sha256_hex($output),
-            size => length($output),
+            path => $relative, sha256 => $digest, size => $size,
         };
         push @{$record{attempts}}, \%metadata;
     }

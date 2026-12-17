@@ -3165,6 +3165,12 @@ sub record_docker_harness_provenance
         Neurospaces::Tester::DockerProvenance::inspect_container(%options));
 }
 
+sub docker_build_evidence_directory
+{
+    return $global_config->{reporting_directory};
+}
+
+
 sub record_docker_build_result
 {
     my ($result, %scope) = @_;
@@ -8399,6 +8405,7 @@ sub _docker_build_image
         recovery => $option_docker_build_recovery,
         pull => $option_docker_build_pull,
         reuse => $option_docker_build_reuse,
+        evidence_directory => $reporter ? main::docker_build_evidence_directory() : undef,
         on_event => $reporter ? sub {
             my ($event) = @_;
             $reporter->report_process_output_end() if $event->{kind} eq 'attempt_end';
