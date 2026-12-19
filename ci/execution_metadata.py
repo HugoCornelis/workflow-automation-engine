@@ -136,6 +136,7 @@ def validate(data, revision=None):
         unmet = [dep for dep in deps if not dependency_satisfied(dep, prior)]
         require(status not in COMPLETED | {'running', 'cancelled'} or not unmet, 'executed stage has unmet dependency')
         require(status != 'blocked' or bool(unmet), 'blocked stage has no unmet dependency')
+        require(status != 'not-run' or not unmet, 'not-run stage has unmet dependency')
         started = status in COMPLETED | {'running', 'cancelled'}
         validate_timing(stage, started, status in COMPLETED)
         if started:
@@ -205,10 +206,37 @@ REPORT = ('make-check', 'validate-report', 'validate-junit', 'validate-run-metad
 
 
 def stage_plan(build, focused):
-    return ([(name, not focused, 'focused mode' if focused else 'selected', []) for name in PRELIMINARY] +
-            [(name, build, 'selected' if build else 'test-only', []) for name in BUILD] +
-            [(name, not focused, 'focused mode' if focused else 'selected', []) for name in SELECTION_CHECKS] +
-            [(name, True, 'selected', []) for name in REPORT])
+    """Ordered graph; external installation is not an observed success."""
+    plan = []
+
+    def add(name, selected=True, reason='selected', passed=(), finished=()):
+        deps = ([{'stage': stage, 'condition': 'passed'} for stage in passed] +
+                [{'stage': stage, 'condition': 'finished'} for stage in finished])
+        plan.append((name, selected, reason, deps if selected else []))
+
+    for name in PRELIMINARY:
+        add(name, not focused, 'focused mode' if focused else 'selected')
+    gate = () if focused else PRELIMINARY
+    for name in BUILD:
+        add(name, build, 'selected' if build else 'test-only', passed=gate)
+        if build:
+            gate = (name,)
+    for name in SELECTION_CHECKS:
+        add(name, not focused, 'focused mode' if focused else 'selected', passed=gate)
+    if not focused:
+        gate = SELECTION_CHECKS
+    add('make-check', passed=gate)
+    for name in ('validate-report', 'validate-junit', 'validate-run-metadata'):
+        add(name, finished=('make-check',))
+    add('requirements-generate', passed=('validate-run-metadata',))
+    add('requirements-verify', passed=('requirements-generate',))
+    add('assurance-generate', passed=('requirements-verify',))
+    add('assurance-verify', passed=('assurance-generate',))
+    # Seal whatever native evidence exists, even after unsuccessful tests
+    # or policy validation. This is not a successful assurance decision.
+    add('evidence-seal', finished=('make-check',))
+    add('evidence-verify', passed=('evidence-seal',))
+    return plan
 
 
 def start(data, name):

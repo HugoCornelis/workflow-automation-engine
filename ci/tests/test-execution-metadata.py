@@ -68,6 +68,36 @@ class ExecutionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.validate(damaged)
 
+    def test_dependencies_distinguish_failure_and_completion(self):
+        data = m.new_record(SHA, 'local', 'explicit', fixture()['selection'], m.stage_plan(False, True))
+        m.start(data, 'make-check')
+        m.finish(data, 'make-check', 2)
+        for name, rc in [('validate-report', 255), ('validate-junit', 0), ('validate-run-metadata', 1)]:
+            m.start(data, name)
+            m.finish(data, name, rc)
+        with self.assertRaisesRegex(ValueError, 'unmet stage dependency'):
+            m.start(data, 'assurance-generate')
+        m.start(data, 'evidence-seal')
+        m.finish(data, 'evidence-seal', 0)
+        m.start(data, 'evidence-verify')
+        m.finish(data, 'evidence-verify', 0)
+        m.finalize(data, 2)
+        by_name = {s['stage']: s for s in data['stages']}
+        self.assertEqual(by_name['requirements-generate']['status'], 'blocked')
+        self.assertEqual(by_name['assurance-generate']['status'], 'blocked')
+        self.assertEqual(by_name['evidence-verify']['status'], 'passed')
+        self.assertEqual(by_name['build']['status'], 'skipped')
+
+    def test_failed_preliminary_gate_blocks_main_run(self):
+        data = m.new_record(SHA, 'local', 'full', fixture()['selection'], m.stage_plan(True, False))
+        m.start(data, 'cpan-regression')
+        m.finish(data, 'cpan-regression', 7)
+        m.finalize(data, 7)
+        states = {s['stage']: s['status'] for s in data['stages']}
+        self.assertEqual(states['artifact-regression'], 'not-run')
+        self.assertEqual(states['sudo-check'], 'blocked')
+        self.assertEqual(states['make-check'], 'blocked')
+
     def test_plan_matches_harness(self):
         import re
         script = (SCRIPT.parent / 'test.sh').read_text()

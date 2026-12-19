@@ -206,7 +206,7 @@ fi
 # Policy evaluation is descriptive by default: a filtered smoke job is not an
 # approved assurance claim. Explicit assurance jobs may enforce completeness.
 assurance_rc=0
-if (( requirements_rc == 0 )); then
+if (( metadata_rc == 0 && requirements_rc == 0 )); then
     run_step assurance-generate python3 ci/assurance-policy.py generate \
         "$VIGILIA_REPORT_DIR" --policy ci/requirements/assurance-policy.json \
         --catalog ci/requirements/catalog.json || assurance_rc=$?
