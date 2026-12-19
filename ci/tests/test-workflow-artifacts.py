@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline test of the configured workflow command adapter."""
 from pathlib import Path
+import subprocess
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'configured-workflows/automation-commands-ci.py'
@@ -210,6 +211,55 @@ class WorkflowAdapterTests(unittest.TestCase):
         self.ns['_completor_generic_expander'] = lambda obj: obj
         result = self.ns['ci_artifacts_inventory_completor']('ci artifacts_inventory', [], {})
         self.assertEqual(result['operation_path'], ['ci', 'artifacts_inventory'])
+
+
+class WorkflowConfigurationTests(unittest.TestCase):
+    """The shipped configuration must work with CI's YAML::PP dependency."""
+
+    def perl(self, code):
+        # Reject the legacy module even on developer machines where it is
+        # installed, rather than relying on a particular runner image.
+        guard = r"""
+BEGIN {
+    die "YAML.pm was already loaded" if exists $INC{'YAML.pm'};
+    unshift @INC, sub {
+        die "legacy YAML.pm is unavailable in this fixture\n"
+            if $_[1] eq 'YAML.pm';
+        return;
+    };
+}
+"""
+        result = subprocess.run(['perl', '-e', guard + code],
+                                cwd=SCRIPT.parent, capture_output=True,
+                                text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_configuration_loads_ci_target_without_legacy_yaml(self):
+        self.perl(r"""
+local $0 = '/fixture/automation-workflow';
+my $configuration = do './automation-configuration';
+die $@ if $@;
+die "configuration did not return a hash" unless ref($configuration) eq 'HASH';
+die "missing ci target" unless exists $configuration->{targets}->{ci};
+die "missing CI command adapter" unless grep { $_ eq 'automation-commands-ci.py' }
+    @{$configuration->{workflow_filenames}};
+""")
+
+    def test_perl_commands_and_container_completion_without_legacy_yaml(self):
+        self.perl(r"""
+local $main::global_field_project_configuration = {sources_configuration_directory => '.'};
+my $loaded = do './automation-commands';
+die $@ if $@;
+die "command file failed to load" unless $loaded;
+# Supply deterministic data instead of starting Vigilia or Docker.
+no warnings 'redefine';
+local *Command::_test_read_known_containers = sub {
+    return "selected:\n  fixture:\n    name_container: fixture-container\n";
+};
+my $completions = Command::test_enter_completions();
+die "missing completion" unless exists $completions->{'fixture-container'};
+""")
 
 
 if __name__ == '__main__':

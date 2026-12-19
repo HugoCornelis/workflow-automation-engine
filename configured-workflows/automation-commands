@@ -194,9 +194,9 @@ sub test_enter_completions
 {
     my $selected_images_yaml = _test_read_known_containers();
 
-    use YAML;
+    use YAML::PP;
 
-    my $selected_images = Load($selected_images_yaml);
+    my $selected_images = YAML::PP::Load($selected_images_yaml);
 
     my $images = $selected_images->{selected};
 

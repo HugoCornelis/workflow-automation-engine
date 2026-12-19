@@ -24,19 +24,19 @@ if (!caller && !$ENV{WORKFLOW_CONFIGURATION_BROWSER_RAW} && $0 =~ /-configuratio
     # Old or uninstalled projects remain usable without native colouring.
 }
 
-require YAML;
+require YAML::PP;
 
-my $build_servers = YAML::LoadFile('automation-configuration-data/build_servers.yml');
+my $build_servers = YAML::PP::LoadFile('automation-configuration-data/build_servers.yml');
 
-my $ci_artifacts = YAML::LoadFile('automation-configuration-data/ci_artifacts.yml');
+my $ci_artifacts = YAML::PP::LoadFile('automation-configuration-data/ci_artifacts.yml');
 
-my $workflow_filenames = YAML::LoadFile('automation-configuration-data/workflow_filenames.yml');
+my $workflow_filenames = YAML::PP::LoadFile('automation-configuration-data/workflow_filenames.yml');
 
-my $node_configuration = YAML::LoadFile('automation-configuration-data/node_configuration.yml');
+my $node_configuration = YAML::PP::LoadFile('automation-configuration-data/node_configuration.yml');
 
-my $target_servers = YAML::LoadFile('automation-configuration-data/target_servers.yml');
+my $target_servers = YAML::PP::LoadFile('automation-configuration-data/target_servers.yml');
 
-my $targets = YAML::LoadFile('automation-configuration-data/targets.yml');
+my $targets = YAML::PP::LoadFile('automation-configuration-data/targets.yml');
 
 my $configuration = {
 		      %$build_servers,
@@ -262,9 +262,9 @@ if ($program_name =~ m(configuration$))
 
     if ($output_format eq "yaml")
     {
-	require YAML;
+	require YAML::PP;
 
-	print YAML::Dump($configuration);
+	print YAML::PP::Dump($configuration);
     }
     elsif ($output_format eq "json")
     {
