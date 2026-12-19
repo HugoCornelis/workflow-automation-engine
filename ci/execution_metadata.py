@@ -189,6 +189,58 @@ def load(path):
         return validate(decode(stream.read(MAX_BYTES + 1)))
 
 
+def validate_evidence(data, names, read, *, revision=None, provider=None):
+    """Cross-check a run-local record against independently retained sidecars.
+
+    names are run-local file basenames; read(name, limit) must enforce a size
+    bound. Missing metadata is handled by callers as a legacy artifact.
+    """
+    validate(data, revision)
+    require(provider is None or provider == 'local' or data['provider'] == provider,
+            'provider mismatch')
+    names = set(names)
+    require('environment.txt' in names, 'missing run environment')
+    environment = read('environment.txt', 256 * 1024).splitlines()
+    require(bool(environment) and environment[0] == data['revision'].encode('ascii'),
+            'environment revision mismatch')
+
+    def read_code(name):
+        raw = read(name, 32).strip()
+        require(bool(re.fullmatch(rb'[0-9]{1,3}', raw)) and int(raw) <= 255,
+                'malformed exit sidecar: ' + name)
+        return int(raw)
+
+    expected = set()
+    for stage in data['stages']:
+        name = stage['stage'] + '.exit-code.txt'
+        if stage['status'] in COMPLETED:
+            expected.add(name)
+            require(name in names and read_code(name) == stage['exit_code'],
+                    'stage exit sidecar mismatch: ' + name)
+            require(stage['log'] in names, 'missing stage log: ' + stage['log'])
+    require({n for n in names if n.endswith('.exit-code.txt')} == expected,
+            'unexpected stage exit sidecar')
+    if data['finalized']:
+        require('exit-code.txt' in names and read_code('exit-code.txt') == data['exit_code'],
+                'overall exit sidecar mismatch')
+    else:
+        require('exit-code.txt' not in names, 'unfinalized record has overall exit sidecar')
+    return data
+
+
+def verify_records(names, read, *, revision=None, provider=None):
+    """Validate all present run records in a directory or normalized ZIP."""
+    names = set(names)
+    for path in sorted(names):
+        if not path.endswith('/' + NAME):
+            continue
+        prefix = path[:-len(NAME)]
+        require(prefix.rstrip('/').rsplit('/', 1)[-1].startswith('run.'), 'record outside run directory')
+        leaves = {n[len(prefix):] for n in names if n.startswith(prefix) and '/' not in n[len(prefix):]}
+        validate_evidence(decode(read(path, MAX_BYTES)), leaves,
+                          lambda name, limit: read(prefix + name, limit), revision=revision, provider=provider)
+
+
 PRELIMINARY = (
     'cpan-regression', 'execution-metadata-regression', 'artifact-regression',
     'artifact-workflow', 'workflow-native-colour-regression', 'workflow-python-cache-regression',

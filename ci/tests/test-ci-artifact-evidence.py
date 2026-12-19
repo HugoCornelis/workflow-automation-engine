@@ -92,6 +92,40 @@ class CIInventoryTests(ArtifactFixture):
         self.assertIn("UNSIGNED", self.invoke("verify").stdout)
         self.invoke("seal", succeeds=False)
 
+    def test_structured_execution_is_sealed_and_semantically_checked(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('execution_metadata', ROOT / 'ci/execution_metadata.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        run = self.results / 'run.ABC123'
+        (run / 'environment.txt').write_text(revision + '\nLinux\n')
+        data = m.new_record(revision, 'local', 'explicit', dict(regex='.*', exact_module='',
+                            build=False, focused=True, continue_independent=False),
+                            [('make-check', True, 'selected', [])])
+        m.start(data, 'make-check')
+        m.finish(data, 'make-check', 0)
+        m.finalize(data, 0)
+        m.atomic_write(run / m.NAME, data)
+        (run / 'make-check.exit-code.txt').write_text('2\n')
+        self.assertIn('stage exit sidecar mismatch', self.invoke('seal', succeeds=False).stderr)
+        (run / 'make-check.exit-code.txt').write_text('0\n')
+        self.invoke('seal')
+        self.invoke('verify')
+        manifest_path = self.results / 'ci-evidence-manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        self.assertIn('run.ABC123/' + m.NAME, [entry['path'] for entry in manifest['files']])
+        self.verify_zip(self.archive())
+        self.verify_zip(self.archive('ci-results/'))
+        # Even with a recomputed unsigned inventory, contradictory metadata
+        # must not be accepted as a valid execution record.
+        sidecar = run / 'make-check.exit-code.txt'
+        sidecar.write_text('1\n')
+        entry = next(e for e in manifest['files'] if e['path'] == 'run.ABC123/make-check.exit-code.txt')
+        entry.update(sha256=hashlib.sha256(sidecar.read_bytes()).hexdigest(), size=sidecar.stat().st_size)
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, separators=(',', ':')) + '\n')
+        self.assertIn('stage exit sidecar mismatch', self.verify_zip(self.archive(), succeeds=False).stderr)
+
     def test_mutated_missing_new_file_and_nested_symlink_rejected(self):
         self.invoke("seal")
         log = self.results / "deps.log"
