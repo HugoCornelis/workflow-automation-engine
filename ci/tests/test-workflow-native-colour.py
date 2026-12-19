@@ -222,7 +222,8 @@ class RealWorkflowTests(unittest.TestCase):
         self.assertEqual(list(directory.iterdir()), [output])
 
         # Preserve the historical normalization for automatically generated names.
-        result = self.cli('--export-sh', 'builtin', 'configuration_fetch')
+        # Put the optional string option last so it cannot consume the target.
+        result = self.cli('builtin', 'configuration_fetch', '--export-sh')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / 'builtin-configuration-fetch.sh').is_file())
 
