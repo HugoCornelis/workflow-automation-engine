@@ -175,3 +175,5 @@ operations; use an isolated, disposable runner and a dedicated Docker daemon,
 never a shared workstation. See
 [CI/CD architecture](../docs/ci-cd-architecture.md) and
 [execution prerequisites](../docs/test-specification-prerequisites.md).
+
+See [structured execution metadata](EXECUTION.md) for the shared harness record.
