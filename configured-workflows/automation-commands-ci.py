@@ -424,17 +424,17 @@ def ci_timings_completor(command, argv, analysis):
 
 
 def ci_results_help(command, argv):
-    return (f'{command}: Summarize native Vigilia counters from verified downloaded artifacts.\n'
+    return (f'{command}: Summarize native Vigilia counters and stage outcomes from verified downloaded artifacts.\n'
             '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
 
 
 def ci_failures_help(command, argv):
-    return (f'{command}: Show failed assertions and affected modules from verified report.yml files.\n'
+    return (f'{command}: Show failed stages, archived log paths and native assertion failures from verified artifacts.\n'
             '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
 
 
 def ci_compare_help(command, argv):
-    return (f'{command}: Compare GitHub and GitLab counts, failures and durations at one revision.\n'
+    return (f'{command}: Compare GitHub and GitLab counts, failed stages and durations at one revision.\n'
             '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
 
 
