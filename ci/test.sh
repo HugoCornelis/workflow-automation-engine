@@ -3,16 +3,22 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: VIGILIA_TEST_PROFILE=smoke|regression|full %s [--test-only] [--focused]\n' "$0" >&2
-    printf '   or: VIGILIA_REGEX_SELECTOR=REGEX %s [--test-only]\n' "$0" >&2
+    printf 'Usage: VIGILIA_TEST_PROFILE=smoke|regression|full %s [--test-only] [--focused] [--continue-independent]\n' "$0" >&2
+    printf '   or: VIGILIA_REGEX_SELECTOR=REGEX %s [--test-only] [--focused] [--continue-independent]\n' "$0" >&2
 }
 
 build=1
 focused=0
+continue_independent=${VIGILIA_CONTINUE_INDEPENDENT:-0}
+if [[ $continue_independent != 0 && $continue_independent != 1 ]]; then
+    echo 'VIGILIA_CONTINUE_INDEPENDENT must be 0 or 1' >&2
+    exit 2
+fi
 while (( $# )); do
     case $1 in
         --test-only) build=0 ;;
         --focused) focused=1 ;;
+        --continue-independent) continue_independent=1 ;;
         *) usage; exit 2 ;;
     esac
     shift
@@ -72,6 +78,11 @@ run_dir=$(mktemp -d "$results_root/run.XXXXXX")
 export VIGILIA_REPORT_DIR="$run_dir/report"
 mkdir -- "$VIGILIA_REPORT_DIR"
 check_started=0
+execution_ready=0
+execution_record_failed=0
+execution_metadata() {
+    python3 ci/execution_metadata.py "$run_dir" "$@"
+}
 
 collect() {
     local rc=$? f
@@ -88,10 +99,19 @@ collect() {
         done
     fi
     printf '%s\n' "$rc" > "$run_dir/exit-code.txt" || { (( rc != 0 )) || rc=1; }
+    if (( execution_ready )); then
+        if ! execution_metadata finalize "$rc"; then
+            (( rc != 0 )) || rc=1
+            printf '%s\n' "$rc" > "$run_dir/exit-code.txt"
+            printf 'Cannot finalize CI execution metadata\n' >&2
+        fi
+    fi
     printf 'CI result: %s; evidence: %s\n' "$rc" "$run_dir"
     exit "$rc"
 }
 trap collect EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 printf 'CI evidence: %s\n' "$run_dir"
 {
@@ -101,15 +121,32 @@ printf 'CI evidence: %s\n' "$run_dir"
     printf 'Profile: %s\nSelector: %s\nBuild and install: %s\n' \
         "${VIGILIA_TEST_PROFILE:-<explicit regex>}" "$VIGILIA_REGEX_SELECTOR" "$build"
 } > "$run_dir/environment.txt"
+execution_options=()
+if (( continue_independent )); then
+    execution_options+=(--continue-independent)
+fi
+execution_metadata init --build "$build" --focused "$focused" "${execution_options[@]}"
+execution_ready=1
 
 run_step() {
     local stage=$1 rc=0
     shift
+    if ! execution_metadata start "$stage"; then
+        execution_record_failed=1
+        return 125
+    fi
     printf 'CI stage: %s\n' "$stage"
     "$@" > "$run_dir/$stage.log" 2>&1 || rc=$?
     if ! printf '%s\n' "$rc" > "$run_dir/$stage.exit-code.txt"; then
-        (( rc != 0 )) || rc=1
+        execution_record_failed=1
+        (( rc != 0 )) || rc=125
         printf 'Cannot record status for stage: %s\n' "$stage" >&2
+        return "$rc"
+    fi
+    if ! execution_metadata finish "$stage" "$rc"; then
+        execution_record_failed=1
+        (( rc != 0 )) || rc=125
+        printf 'Cannot record execution metadata for stage: %s\n' "$stage" >&2
     fi
     if (( rc != 0 )); then
         printf 'CI stage failed: %s (exit %s); see %s/%s.log\n' \
@@ -118,28 +155,47 @@ run_step() {
     return "$rc"
 }
 
+# Only the preliminary regression group may continue after an independent
+# failure. Do not cross the quality gate, and stop on recording failures.
+preliminary_rc=0
+run_preliminary() {
+    local rc=0
+    run_step "$@" || rc=$?
+    if (( rc != 0 )); then
+        if (( preliminary_rc == 0 )); then preliminary_rc=$rc; fi
+        if (( ! continue_independent || execution_record_failed )); then
+            exit "$preliminary_rc"
+        fi
+    fi
+    return 0
+}
+
 # The full CI quality gate runs these regression stages once. Focused module
 # investigations are intentionally narrower: each still builds (unless
 # --test-only), executes make check and validates its own native report.
 if (( ! focused )); then
-    run_step cpan-regression bash ci/tests/test-cpan-install-strict.sh
-    run_step artifact-regression python3 ci/tests/test-download-artifacts.py
-    run_step artifact-workflow python3 ci/tests/test-workflow-artifacts.py
-    run_step workflow-native-colour-regression python3 ci/tests/test-workflow-native-colour.py
-    run_step workflow-python-cache-regression python3 ci/tests/test-workflow-python-cache.py
-    run_step docker-build-regression python3 ci/tests/test-docker-build.py
-    run_step docker-network-regression python3 ci/tests/test-docker-network.py
-    run_step docker-suite-regression python3 ci/tests/test-docker-suite.py
-    run_step report-analysis-regression python3 ci/tests/test-report-analysis.py
-    run_step junit-regression python3 ci/tests/test-junit-report.py
-    run_step run-metadata-regression python3 ci/tests/test-run-metadata.py
-    run_step evidence-integrity-regression python3 ci/tests/test-evidence-integrity.py
-    run_step ci-artifact-evidence-regression python3 ci/tests/test-ci-artifact-evidence.py
-    run_step evidence-keys-regression python3 ci/tests/test-evidence-keys.py
-    run_step requirements-trace-regression python3 ci/tests/test-requirements-trace.py
-    run_step assurance-policy-regression python3 ci/tests/test-assurance-policy.py
-    run_step assurance-orchestration-regression python3 ci/tests/test-assurance-orchestration.py
-    run_step docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
+    run_preliminary cpan-regression bash ci/tests/test-cpan-install-strict.sh
+    run_preliminary execution-metadata-regression python3 ci/tests/test-execution-metadata.py
+    run_preliminary artifact-regression python3 ci/tests/test-download-artifacts.py
+    run_preliminary artifact-workflow python3 ci/tests/test-workflow-artifacts.py
+    run_preliminary workflow-native-colour-regression python3 ci/tests/test-workflow-native-colour.py
+    run_preliminary workflow-python-cache-regression python3 ci/tests/test-workflow-python-cache.py
+    run_preliminary docker-build-regression python3 ci/tests/test-docker-build.py
+    run_preliminary docker-network-regression python3 ci/tests/test-docker-network.py
+    run_preliminary docker-suite-regression python3 ci/tests/test-docker-suite.py
+    run_preliminary report-analysis-regression python3 ci/tests/test-report-analysis.py
+    run_preliminary junit-regression python3 ci/tests/test-junit-report.py
+    run_preliminary run-metadata-regression python3 ci/tests/test-run-metadata.py
+    run_preliminary evidence-integrity-regression python3 ci/tests/test-evidence-integrity.py
+    run_preliminary ci-artifact-evidence-regression python3 ci/tests/test-ci-artifact-evidence.py
+    run_preliminary evidence-keys-regression python3 ci/tests/test-evidence-keys.py
+    run_preliminary requirements-trace-regression python3 ci/tests/test-requirements-trace.py
+    run_preliminary assurance-policy-regression python3 ci/tests/test-assurance-policy.py
+    run_preliminary assurance-orchestration-regression python3 ci/tests/test-assurance-orchestration.py
+    run_preliminary docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
+    if (( preliminary_rc != 0 )); then
+        exit "$preliminary_rc"
+    fi
 fi
 
 if (( build )); then
@@ -185,7 +241,7 @@ fi
 # Policy evaluation is descriptive by default: a filtered smoke job is not an
 # approved assurance claim. Explicit assurance jobs may enforce completeness.
 assurance_rc=0
-if (( requirements_rc == 0 )); then
+if (( metadata_rc == 0 && requirements_rc == 0 )); then
     run_step assurance-generate python3 ci/assurance-policy.py generate \
         "$VIGILIA_REPORT_DIR" --policy ci/requirements/assurance-policy.json \
         --catalog ci/requirements/catalog.json || assurance_rc=$?

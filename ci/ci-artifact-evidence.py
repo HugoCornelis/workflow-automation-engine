@@ -27,6 +27,11 @@ _module_spec = importlib.util.spec_from_file_location(
 ev = importlib.util.module_from_spec(_module_spec)
 _module_spec.loader.exec_module(ev)
 
+_execution_spec = importlib.util.spec_from_file_location(
+    "vigilia_execution_metadata", Path(__file__).with_name("execution_metadata.py"))
+execution = importlib.util.module_from_spec(_execution_spec)
+_execution_spec.loader.exec_module(execution)
+
 MANIFEST = "ci-evidence-manifest.json"
 SIGNATURE = "ci-evidence-manifest.sig"
 DESCRIPTOR = "ci-evidence-signature.json"
@@ -152,13 +157,25 @@ def verify_nested(directory):
             ev.verify_integrity(directory / name.rsplit("/", 1)[0])
 
 
+def verify_execution_records(directory, metadata):
+    def read(name, limit):
+        with (directory / name).open('rb') as stream:
+            raw = stream.read(limit + 1)
+        require(len(raw) <= limit, f"oversized execution evidence: {name}")
+        return raw
+    execution.verify_records(walk(directory), read,
+                             revision=metadata['source_revision'], provider=metadata['provider'])
+
+
 def seal(directory):
     require(not any((directory / name).exists() or (directory / name).is_symlink()
                     for name in EXCLUDED | {CONTEXT}),
             "CI evidence already sealed or context exists; use a fresh CI_RESULTS_DIR")
     # Inspect before writing the context, rejecting untracked symlinks/special files.
     walk(directory)
-    ev.atomic_write(directory / CONTEXT, ev.canonical_json(context()))
+    metadata = context()
+    verify_execution_records(directory, metadata)
+    ev.atomic_write(directory / CONTEXT, ev.canonical_json(metadata))
     files = entries(directory)
     require([entry["path"] for entry in files] == walk(directory),
             "CI evidence inventory changed while sealing")
@@ -184,7 +201,8 @@ def verify(directory):
                 f"CI evidence SHA-256/size mismatch: {name}")
     require((directory / MANIFEST).read_bytes() == ev.canonical_json(manifest),
             "CI evidence manifest must be canonically serialized")
-    validate_context(ev.read_json(directory / CONTEXT))
+    metadata = validate_context(ev.read_json(directory / CONTEXT))
+    verify_execution_records(directory, metadata)
     verify_nested(directory)
     return len(indexed)
 
@@ -309,7 +327,14 @@ def verify_zip(path, public_key=None, require_signature=False):
                         f"CI ZIP SHA-256/size mismatch: {name}")
             require(members[CONTEXT].file_size <= 256 * 1024,
                     "CI ZIP context too large")
-            validate_context(json.loads(archive.read(members[CONTEXT])))
+            metadata = validate_context(json.loads(archive.read(members[CONTEXT])))
+
+            def read(name, limit):
+                require(members[name].file_size <= limit, f"oversized execution evidence: {name}")
+                return archive.read(members[name])
+
+            execution.verify_records(indexed, read, revision=metadata['source_revision'],
+                                     provider=metadata['provider'])
             if public_key:
                 require(signed, "missing CI ZIP detached signature")
                 require(members[SIGNATURE].file_size == 64 and

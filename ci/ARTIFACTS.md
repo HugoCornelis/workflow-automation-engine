@@ -460,3 +460,22 @@ to umask), outside the downloaded artifact directory, and existing paths are
 not overwritten. Text output escapes control characters except newlines and
 tabs; logs remain untrusted and may contain sensitive material. JSON remains
 suitable for machine consumption. No evidence or selection is modified.
+
+### Structured stage timing and outcomes
+
+New shared harness runs include `ci-execution.json` in the outer evidence
+inventory. `ci results` exposes the recorded stage plan, outcomes, dependency
+conditions and timings. `ci failures` and `ci failure_logs` separate failed
+stages from blocked, not-run, cancelled and live/unfinalized stages.
+`ci diagnose -- --format text --summary` includes state counts. Historical
+archives without the record expose `stage_source: legacy-exit-codes` and do
+not infer unobserved stages or timing values.
+
+`ci timings -- --top 10` reports both the slowest native modules (assertion
+seconds) and the slowest completed shared harness stages (monotonic seconds).
+`ci compare` adds cross-provider stage timings; `ci diagnose` compares stage
+measurements with its chosen baseline. Stage timing deltas require equal,
+fully timed run and selection coverage; missing timing is null, not zero. Selection, runner
+hardware, Docker cache state and other environment differences can affect
+these observations. Neither duration is the provider's end-to-end job time.
+See [execution metadata](EXECUTION.md) for the scope of the record.

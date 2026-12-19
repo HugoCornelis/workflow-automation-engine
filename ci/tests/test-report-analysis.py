@@ -152,6 +152,126 @@ class ReportAnalysisTests(unittest.TestCase):
         item['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
         manifest_file.write_text(json.dumps(manifest))
 
+    def structured_fixture(self, provider='github', rc=0, finalize=True):
+        m = mod.execution
+        run = 'run.fixture/'
+        data = m.new_record(SHA, provider, 'full', dict(regex='.*', exact_module='',
+                            build=False, focused=False, continue_independent=False),
+                            [('build', False, 'test-only', []), ('make-check', True, 'selected', [])])
+        m.start(data, 'make-check')
+        m.finish(data, 'make-check', rc)
+        if finalize:
+            m.finalize(data, rc)
+        entries = {run + 'environment.txt': SHA + '\n',
+                   run + 'report/report.yml': 'global: {status: Finished, error_count: 0}\n',
+                   run + 'make-check.log': 'test command output\n',
+                   run + 'make-check.exit-code.txt': str(rc) + '\n',
+                   run + m.NAME: json.dumps(data)}
+        if finalize:
+            entries[run + 'exit-code.txt'] = str(rc) + '\n'
+        self.replace_archive(provider, entries)
+        return data, entries
+
+    def test_structured_execution_and_legacy_coexist(self):
+        self.structured_fixture()
+        records = self.invoke('results')['records']
+        self.assertEqual(records[0]['stage_source'], 'structured')
+        self.assertEqual(records[1]['stage_source'], 'legacy-exit-codes')
+        self.assertIsNone(records[1]['execution_metadata'])
+        stages = records[0]['stages']
+        self.assertEqual([s['status'] for s in stages], ['skipped', 'passed'])
+        self.assertIsNone(stages[0]['log_path'])
+        self.assertEqual(self.invoke('failure_logs', '--provider', 'github')['failures'], [])
+
+    def test_unfinalized_structured_run_is_incomplete_in_all_diagnostics(self):
+        self.structured_fixture(finalize=False)
+        failures = self.invoke('failures', '--provider', 'github')['failures']
+        self.assertEqual(len(failures), 1)
+        self.assertFalse(failures[0]['execution_metadata']['finalized'])
+        self.assertEqual(failures[0]['failed_stages'], [])
+        diagnosis = self.invoke('diagnose', '--provider', 'github', '--no-baseline', '--summary')
+        self.assertEqual(diagnosis['assessment'], 'failed-or-incomplete')
+        self.assertEqual(diagnosis['records'][0]['stage_counts'], {'skipped': 1, 'passed': 1})
+
+    def test_cancelled_stage_is_not_an_assertion_failure_or_pass(self):
+        m = mod.execution
+        data, entries = self.structured_fixture(finalize=False)
+        # Construct a live interrupted record with no completed exit sidecar.
+        data = m.new_record(SHA, 'github', 'full', data['selection'],
+                            [('make-check', True, 'selected', []), ('validate-report', True, 'selected',
+                              [{'stage': 'make-check', 'condition': 'finished'}])])
+        m.start(data, 'make-check')
+        m.finalize(data, 143)
+        entries.pop('run.fixture/make-check.exit-code.txt')
+        entries['run.fixture/exit-code.txt'] = '143\n'
+        entries['run.fixture/ci-execution.json'] = json.dumps(data)
+        self.replace_archive('github', entries)
+        failure = self.invoke('failure_logs', '--provider', 'github')['failures'][0]
+        self.assertEqual(failure['failed_stages'], [])
+        self.assertEqual([s['status'] for s in failure['incomplete_stages']], ['cancelled', 'blocked'])
+        self.assertEqual(failure['logs'][0]['reason'], 'interrupted-stage-context')
+
+    def test_stage_timings_and_coverage(self):
+        self.structured_fixture('github')
+        timing = self.invoke('timings', '--top', '1')['runs'][0]['providers']
+        self.assertEqual(timing[0]['slowest_stages'][0]['stage'], 'make-check')
+        self.assertIsNotNone(timing[0]['harness_duration_seconds'])
+        self.assertIsNone(timing[1]['slowest_stages'])
+        comparison = self.invoke('compare')['stage_timing_comparison']
+        self.assertIsNone(comparison['gitlab_minus_github'])
+        self.structured_fixture('gitlab', rc=2)
+        comparison = self.invoke('compare')['stage_timing_comparison']
+        self.assertIsNotNone(comparison['gitlab_minus_github']['make-check']['delta_seconds'])
+        self.assertIsNone(comparison['gitlab_minus_github']['build']['delta_seconds'])
+        self.assertEqual(comparison['gitlab']['make-check']['states'], {'failed': 1})
+        # Missing or unequal coverage must not be converted to zero time.
+        current = {'make-check': {'observed_seconds': 5, 'timed_runs': 1, 'runs': 2}}
+        baseline = {'make-check': {'observed_seconds': 4, 'timed_runs': 1, 'runs': 1}}
+        self.assertIsNone(mod.stage_timing_delta(current, baseline)['make-check']['delta_seconds'])
+        current['make-check'].update(runs=1, timed_selections=[{'profile': 'full'}])
+        baseline['make-check']['timed_selections'] = [{'profile': 'smoke'}]
+        self.assertIsNone(mod.stage_timing_delta(current, baseline)['make-check']['delta_seconds'])
+
+    def test_historical_structured_timing_delta(self):
+        data, _ = self.structured_fixture('github')
+        sha, manifest_path = self.successful_baseline()
+        manifest = json.loads(manifest_path.read_text())
+        item = manifest['artifacts'][0]
+        archive = manifest_path.parent / item['file']
+        m = mod.execution
+        baseline = m.new_record(sha, 'github', 'full', data['selection'],
+                                [('build', False, 'test-only', []), ('make-check', True, 'selected', [])])
+        m.start(baseline, 'make-check')
+        m.finish(baseline, 'make-check', 0)
+        m.finalize(baseline, 0)
+        with zipfile.ZipFile(archive, 'a') as bundle:
+            bundle.writestr('run.baseline/ci-execution.json', json.dumps(baseline))
+            bundle.writestr('run.baseline/make-check.log', 'ok\n')
+            bundle.writestr('run.baseline/make-check.exit-code.txt', '0\n')
+        item['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest))
+        diagnosis = self.invoke('diagnose', '--provider', 'github', '--baseline-manifest', str(manifest_path))
+        comparison = diagnosis['comparison']['github']
+        delta = comparison['stage_timing_deltas']['make-check']
+        self.assertIsNotNone(delta['delta_seconds'])
+        self.assertEqual(delta['delta_seconds'], round(delta['current']['observed_seconds'] -
+                                                       delta['baseline']['observed_seconds'], 6))
+        summary = self.invoke('diagnose', '--provider', 'github', '--baseline-manifest', str(manifest_path), '--summary')
+        self.assertNotIn('stage_timing_deltas', summary['comparison']['github'])
+
+    def test_structured_metadata_contradiction_does_not_fall_back(self):
+        data, entries = self.structured_fixture()
+        entries['run.fixture/make-check.exit-code.txt'] = '1\n'
+        self.replace_archive('github', entries)
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'stage exit sidecar mismatch'):
+            self.invoke('results')
+        data, entries = self.structured_fixture()
+        data['revision'] = 'b' * 40
+        entries['run.fixture/ci-execution.json'] = json.dumps(data)
+        self.replace_archive('github', entries)
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'revision mismatch'):
+            self.invoke('results')
+
     def test_missing_native_report_exposes_failed_preliminary_stage(self):
         for provider, prefix in [('github', ''), ('gitlab', 'ci-results/')]:
             run = prefix + 'run.fixture/'

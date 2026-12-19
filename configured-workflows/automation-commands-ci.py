@@ -409,7 +409,7 @@ def _ci_analysis_completor(operation, argv, analysis):
             **({'--baseline-manifest': 'Verified successful historical manifest',
                 '--no-baseline': 'Disable baseline lookup'} if operation == 'diagnose' else {}),
             **({'--last': 'Number of recent revisions (1..50)',
-                '--top': 'Number of slowest modules (1..100)'} if operation == 'timings' else {}),
+                '--top': 'Number of slowest modules and stages (1..100)'} if operation == 'timings' else {}),
     }
     positional = [{'completions': options}]
     return _ci_complete(['ci', operation], argv, analysis, options, positional)
@@ -447,7 +447,7 @@ def ci_compare_help(command, argv):
 
 
 def ci_timings_help(command, argv):
-    return (f'{command}: Show elapsed test duration and slowest assertion groups.\n'
+    return (f'{command}: Show elapsed test duration, slowest assertion groups and measured shared harness stages.\n'
             '  Options: --last N (up to 50 distinct revisions), --top N (up to 100);\n'
             '  --manifest PATH selects one stored manifest instead of --last.\n')
 
