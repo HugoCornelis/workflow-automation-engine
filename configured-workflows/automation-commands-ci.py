@@ -447,7 +447,7 @@ def ci_compare_help(command, argv):
 
 
 def ci_timings_help(command, argv):
-    return (f'{command}: Show elapsed test duration and slowest assertion groups.\n'
+    return (f'{command}: Show elapsed test duration, slowest assertion groups and measured shared harness stages.\n'
             '  Options: --last N (up to 50 distinct revisions), --top N (up to 100);\n'
             '  --manifest PATH selects one stored manifest instead of --last.\n')
 

@@ -122,6 +122,13 @@ def read_selection(directory, manifest_file, *, manifest=None, include_sources=F
             # A negative probe is deliberately rejected; do not confuse its
             # expected failures with the selected test execution.
             members = [n for n in bundle.namelist() if 'negative-probe' not in n.split('/')]
+            if any(n == execution.NAME or n.endswith('/' + execution.NAME) for n in members):
+                # Legacy unsealed ZIPs did not all undergo the outer inventory
+                # safety checks. A structured record must be unambiguous.
+                log_inventory(bundle)
+                if any(n == execution.NAME or (n.endswith('/' + execution.NAME) and
+                       not n.rsplit('/', 2)[-2].startswith('run.')) for n in members):
+                    raise artifacts.ArtifactError('CI execution record outside run directory')
             names = [n for n in members if n.endswith('/report/report.yml')]
             report_runs = {n[:-len('/report/report.yml')] for n in names}
             recorded_runs = {n.rsplit('/', 1)[0] for n in members
@@ -607,13 +614,17 @@ def stage_timing_totals(records):
     grouped = {}
     for r in records:
         for stage in r['stages']:
-            grouped.setdefault(stage['stage'], []).append(stage)
+            grouped.setdefault(stage['stage'], []).append((stage, r['execution_metadata']))
     totals = {}
-    for name, stages in sorted(grouped.items()):
+    for name, entries in sorted(grouped.items()):
+        stages = [stage for stage, _ in entries]
         times = [s['duration_ns'] for s in stages if s['duration_ns'] is not None]
+        selectors = sorted(json.dumps({'profile': metadata['profile'], 'selection': metadata['selection']},
+                                      sort_keys=True) for stage, metadata in entries if stage['duration_ns'] is not None)
         totals[name] = {'observed_seconds': seconds(sum(times)) if times else None,
                         'timed_runs': len(times), 'runs': len(records),
-                        'states': dict(Counter(s['status'] for s in stages))}
+                        'states': dict(Counter(s['status'] for s in stages)),
+                        'timed_selections': [json.loads(selector) for selector in selectors]}
     return totals
 
 
@@ -625,7 +636,8 @@ def stage_timing_delta(current, baseline):
         now, before = current[name], baseline[name]
         # Compare only equal, fully timed coverage. Timing a subset of a
         # serial Docker suite is not equivalent to timing the whole suite.
-        comparable = (now['timed_runs'] == now['runs'] == before['timed_runs'] == before['runs'])
+        comparable = (now['timed_runs'] == now['runs'] == before['timed_runs'] == before['runs'] and
+                      now.get('timed_selections') == before.get('timed_selections'))
         delta = round(now['observed_seconds'] - before['observed_seconds'], 6) if comparable else None
         result[name] = {'delta_seconds': delta, 'current': now, 'baseline': before,
                         'change_percent': round(100 * delta / before['observed_seconds'], 2)
@@ -679,7 +691,7 @@ def diagnose(directory, manifest_file, manifest, records, args):
             'baseline_selection': method, 'rejected_baselines': rejected,
             'notes': ['Archive integrity and report availability do not establish completeness of testing or approval.',
                       'Native report elapsed time and monotonic shared harness stage timings are distinct; neither is provider job wall time.',
-                      'Stage timing deltas require equal fully timed run coverage; durations alone do not prove a performance regression.',
+                      'Stage timing deltas require equal fully timed run and selection coverage; durations alone do not prove a performance regression.',
                       'Structured stage states are validated against sidecars. Legacy artifacts expose observed exit codes only; missing stages are not inferred as passed or blocked.']}
 
 
@@ -741,7 +753,7 @@ def render_text(command, answer, summary=False):
             counts = record.get('stage_counts')
             if counts is not None:
                 emit(record['provider'], 'stage states:', ', '.join(f'{key}={value}' for key, value in sorted(counts.items())),
-                     '| finalized:', record['execution_metadata']['finalized'])
+                     '| finalized:', record['execution_metadata']['finalized'], '| harness seconds:', harness_seconds(record))
             else:
                 emit(record['provider'], 'stage metadata:', record['stage_source'])
         if not summary:
@@ -753,6 +765,9 @@ def render_text(command, answer, summary=False):
                          'seconds:', seconds(stage.get('duration_ns')))
                 for timing in record['module_timings']:
                     emit('  Timing:', timing['module'], timing['assertion_seconds'], 'assertion seconds')
+            for provider, comparison in answer['comparison'].items():
+                for stage, delta in (comparison.get('stage_timing_deltas') or {}).items():
+                    emit('Stage delta:', provider, stage, 'seconds:', delta['delta_seconds'])
             for rejected in answer['rejected_baselines']:
                 emit('Rejected baseline:', rejected['manifest'], rejected['reason'])
     emit(f"Failed/incomplete runs: {len(answer['failures'])}")
@@ -781,6 +796,11 @@ def emit_answer(command, answer, args, directory):
         for record in answer.get('records', []):
             record.pop('module_timings', None)
             record.pop('stages', None)
+        for comparison in answer.get('comparison', {}).values():
+            comparison['current'].pop('stage_timings', None)
+            if 'baseline' in comparison:
+                comparison['baseline'].pop('stage_timings', None)
+            comparison.pop('stage_timing_deltas', None)
         answer['summary'] = True
     payload = (render_text(command, answer, args.summary) if args.format == 'text'
                else json.dumps(answer, indent=2, sort_keys=True) + '\n')
@@ -909,7 +929,8 @@ def main(argv=None):
         if len(records) != len(answer['providers']):
             answer['runs'] = [{k: r[k] for k in ('provider', 'run_path', 'status',
                                                 'exit_code', 'error_count')}
-                              | {'failed_stages': failed_stages(r)} for r in records]
+                              | {'failed_stages': failed_stages(r), 'stage_source': r['stage_source'],
+                                 'harness_duration_seconds': harness_seconds(r), 'stage_timings': stage_timings(r)} for r in records]
         if len(answer['providers']) != 2:
             answer['note'] = 'Comparison requires both GitHub and GitLab in the selected bundle'
     else:

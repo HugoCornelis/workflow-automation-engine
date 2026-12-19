@@ -475,7 +475,7 @@ not infer unobserved stages or timing values.
 seconds) and the slowest completed shared harness stages (monotonic seconds).
 `ci compare` adds cross-provider stage timings; `ci diagnose` compares stage
 measurements with its chosen baseline. Stage timing deltas require equal,
-fully timed run coverage; missing timing is null, not zero. Selection, runner
+fully timed run and selection coverage; missing timing is null, not zero. Selection, runner
 hardware, Docker cache state and other environment differences can affect
 these observations. Neither duration is the provider's end-to-end job time.
 See [execution metadata](EXECUTION.md) for the scope of the record.

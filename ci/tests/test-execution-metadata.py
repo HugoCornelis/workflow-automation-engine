@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Validate the CI execution state model without provider or Perl dependencies."""
 import copy
+import os
+import shutil
+import subprocess
+import sys
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -101,7 +105,7 @@ class ExecutionTests(unittest.TestCase):
     def test_plan_matches_harness(self):
         import re
         script = (SCRIPT.parent / 'test.sh').read_text()
-        actual = re.findall(r'^\s*run_step ([a-z0-9-]+) ', script, re.M)
+        actual = re.findall(r'^\s*run_(?:step|preliminary) ([a-z0-9-]+) ', script, re.M)
         planned = [s[0] for s in m.stage_plan(True, False)]
         self.assertEqual(actual, planned)
         self.assertEqual(len(planned), len(set(planned)))
@@ -123,6 +127,127 @@ class ExecutionTests(unittest.TestCase):
             m.decode(b'{"a":1,"a":2}')
         with self.assertRaises(ValueError):
             m.validate(fixture(), 'b' * 40)
+
+
+# Use the actual Bash entry point and recorder, but substitute every tested
+# command. No installation, Docker daemon or real Vigilia execution occurs.
+@unittest.skipIf(os.geteuid() == 0, 'ci/test.sh requires a non-root caller')
+class HarnessTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='execution-harness-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / 'ci').mkdir()
+        (self.root / 'bin').mkdir()
+        shutil.copyfile(SCRIPT, self.root / 'ci' / SCRIPT.name)
+        shutil.copyfile(SCRIPT.parent / 'test.sh', self.root / 'ci/test.sh')
+        stub = """#!/bin/sh
+name=${0##*/}
+if [ "$name" = python3 ] && [ "$1" = ci/execution_metadata.py ]; then
+    exec "$REAL_PYTHON" "$@"
+fi
+if [ "$name" = git ]; then
+    printf '%s\\n' "$FAKE_SHA"
+    exit 0
+fi
+if [ "$name" = make ] && [ "${1:-}" = check ]; then
+    : > run_harness.sh.log
+    : > run_harness.sh.trs
+    : > test-suite.log
+fi
+key=${1##*/}
+if [ -n "$CANCEL_KEY" ] && [ "$key" = "$CANCEL_KEY" ]; then
+    kill -TERM "$PPID"
+    exit 143
+fi
+printf '%s\\n' "$name:$key" >> "$FAKE_COMMANDS"
+case "$key" in
+    test-cpan-install-strict.sh) exit "$CPAN_RC" ;;
+    test-download-artifacts.py) exit "$ARTIFACT_RC" ;;
+    check) exit "$CHECK_RC" ;;
+    ci/validate-run-metadata.py|validate-run-metadata.py) exit "$METADATA_RC" ;;
+esac
+exit 0
+"""
+        for name in ('python3', 'git', 'bash', 'make', 'perl', 'sudo'):
+            path = self.root / 'bin' / name
+            path.write_text(stub)
+            path.chmod(0o755)
+        for name in ('autogen.sh', 'configure'):
+            path = self.root / name
+            path.write_text('#!/bin/sh\nexit 0\n')
+            path.chmod(0o755)
+        self.env = os.environ.copy()
+        for key in ('VIGILIA_EXACT_MODULE', 'VIGILIA_REGEX_SELECTOR', 'VIGILIA_TEST_PROFILE',
+                    'VIGILIA_CONTINUE_INDEPENDENT', 'VIGILIA_ASSURANCE_REQUIRE_SATISFIED'):
+            self.env.pop(key, None)
+        self.env.update(PATH=str(self.root / 'bin') + ':' + self.env['PATH'],
+                        REAL_PYTHON=sys.executable, FAKE_SHA=SHA, FAKE_COMMANDS=str(self.root / 'commands'),
+                        CI_RESULTS_DIR=str(self.root / 'results'), VIGILIA_REGEX_SELECTOR='.*',
+                        VIGILIA_EXECUTION_PROVIDER='local', CPAN_RC='0', ARTIFACT_RC='0', CHECK_RC='0', METADATA_RC='0', CANCEL_KEY='')
+        self.bash = shutil.which('bash')
+
+    def invoke(self, *args, **changes):
+        result = subprocess.run([self.bash, 'ci/test.sh', *args], cwd=self.root,
+                                env=dict(self.env, **changes), capture_output=True, text=True, timeout=120)
+        runs = list((self.root / 'results').glob('run.*'))
+        self.assertEqual(len(runs), 1, result.stdout + result.stderr)
+        run = runs[0]
+        data = m.load(run / m.NAME)
+        m.validate_evidence(data, [p.name for p in run.iterdir() if p.is_file()],
+                            lambda name, limit: (run / name).read_bytes(), revision=SHA, provider='local')
+        self.assertEqual(data['exit_code'], result.returncode, result.stdout + result.stderr)
+        return result, {s['stage']: s for s in data['stages']}, data
+
+    def test_default_fail_fast(self):
+        result, stages, data = self.invoke(CPAN_RC='7', ARTIFACT_RC='9')
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(stages['cpan-regression']['status'], 'failed')
+        self.assertEqual(stages['artifact-regression']['status'], 'not-run')
+        self.assertEqual(stages['make-check']['status'], 'blocked')
+        self.assertFalse(data['selection']['continue_independent'])
+
+    def test_continuation_retains_first_failure_and_blocks_build(self):
+        result, stages, data = self.invoke('--continue-independent', CPAN_RC='7', ARTIFACT_RC='9')
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(stages['cpan-regression']['exit_code'], 7)
+        self.assertEqual(stages['artifact-regression']['exit_code'], 9)
+        self.assertEqual(stages['docker-file-content-regression']['status'], 'passed')
+        self.assertEqual(stages['sudo-check']['status'], 'blocked')
+        self.assertEqual(stages['make-check']['status'], 'blocked')
+        self.assertTrue(data['selection']['continue_independent'])
+
+    def test_focused_success_and_evidence_collection(self):
+        result, stages, data = self.invoke('--focused', '--test-only')
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(data['finalized'])
+        self.assertEqual(stages['cpan-regression']['status'], 'skipped')
+        self.assertEqual(stages['install']['status'], 'skipped')
+        self.assertEqual(stages['make-check']['status'], 'passed')
+        self.assertEqual(stages['evidence-verify']['status'], 'passed')
+
+    def test_native_failure_preserves_exit_and_blocks_assurance(self):
+        result, stages, data = self.invoke('--focused', '--test-only', CHECK_RC='2', METADATA_RC='3')
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(stages['make-check']['exit_code'], 2)
+        self.assertEqual(stages['validate-report']['status'], 'passed')
+        self.assertEqual(stages['validate-run-metadata']['exit_code'], 3)
+        self.assertEqual(stages['requirements-generate']['status'], 'blocked')
+        self.assertEqual(stages['assurance-generate']['status'], 'blocked')
+        self.assertEqual(stages['evidence-verify']['status'], 'passed')
+
+    def test_term_records_interrupted_stage_without_fabricated_duration(self):
+        result, stages, data = self.invoke('--focused', '--test-only', CANCEL_KEY='check')
+        self.assertEqual(result.returncode, 143)
+        self.assertTrue(data['finalized'])
+        self.assertEqual(stages['make-check']['status'], 'cancelled')
+        self.assertIsNone(stages['make-check']['duration_ns'])
+        self.assertEqual(stages['validate-report']['status'], 'blocked')
+
+    def test_successful_full_gate_with_continuation(self):
+        result, stages, data = self.invoke('--continue-independent')
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(all(s['status'] == 'passed' for s in stages.values()))
 
 
 if __name__ == '__main__':

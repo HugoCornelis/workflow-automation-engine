@@ -79,9 +79,9 @@ def validate_timing(record, started, finished):
     require(timestamp(record['finished_at']) if finished else record['finished_at'] is None,
             'invalid finish timestamp')
     start, end, duration = (record[k] for k in ('monotonic_start_ns', 'monotonic_end_ns', 'duration_ns'))
-    require(type(start) is int and start >= 0 if started else start is None, 'invalid monotonic start')
+    require(type(start) is int and 0 <= start <= 2**63 - 1 if started else start is None, 'invalid monotonic start')
     if finished:
-        require(type(end) is int and end >= start and type(duration) is int and duration == end - start,
+        require(type(end) is int and start <= end <= 2**63 - 1 and type(duration) is int and duration == end - start,
                 'invalid monotonic duration')
     else:
         require(end is None and duration is None, 'unfinished record has duration')
@@ -119,6 +119,7 @@ def validate(data, revision=None):
         require(isinstance(status, str) and status in STATES, 'invalid stage status')
         require((status == 'skipped') == (not stage['selected']), 'stage selection/status mismatch')
         require(not data['finalized'] or status in TERMINAL, 'nonterminal finalized stage')
+        require(data['finalized'] or status not in ('blocked', 'not-run', 'cancelled'), 'finalization state in live record')
         require(isinstance(stage['reason'], str) and bool(stage['reason']), 'missing stage reason')
         rc = stage['exit_code']
         require(code(rc) if status in COMPLETED else rc is None, 'invalid stage exit code')
@@ -231,6 +232,7 @@ def validate_evidence(data, names, read, *, revision=None, provider=None):
 def verify_records(names, read, *, revision=None, provider=None):
     """Validate all present run records in a directory or normalized ZIP."""
     names = set(names)
+    require(NAME not in names, 'record outside run directory')
     for path in sorted(names):
         if not path.endswith('/' + NAME):
             continue
@@ -360,9 +362,18 @@ def main(argv=None):
         data = new_record(revision, provider, os.environ.get('VIGILIA_TEST_PROFILE') or 'explicit',
                           selection, stage_plan(args.build == 1, args.focused == 1))
     else:
+        require(not path.is_symlink(), 'unsafe execution record')
         data = load(path)
         if args.action == 'validate':
-            print('Valid CI execution metadata:', path)
+            def read(name, limit):
+                with (args.run_directory / name).open('rb') as stream:
+                    raw = stream.read(limit + 1)
+                require(len(raw) <= limit, 'oversized run evidence: ' + name)
+                return raw
+            names = [entry.name for entry in args.run_directory.iterdir()
+                     if entry.is_file() and not entry.is_symlink()]
+            validate_evidence(data, names, read)
+            print('Valid CI execution metadata and sidecars:', path)
             return 0
         if args.action == 'start':
             start(data, args.stage)

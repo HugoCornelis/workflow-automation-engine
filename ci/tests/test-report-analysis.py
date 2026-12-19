@@ -228,6 +228,36 @@ class ReportAnalysisTests(unittest.TestCase):
         current = {'make-check': {'observed_seconds': 5, 'timed_runs': 1, 'runs': 2}}
         baseline = {'make-check': {'observed_seconds': 4, 'timed_runs': 1, 'runs': 1}}
         self.assertIsNone(mod.stage_timing_delta(current, baseline)['make-check']['delta_seconds'])
+        current['make-check'].update(runs=1, timed_selections=[{'profile': 'full'}])
+        baseline['make-check']['timed_selections'] = [{'profile': 'smoke'}]
+        self.assertIsNone(mod.stage_timing_delta(current, baseline)['make-check']['delta_seconds'])
+
+    def test_historical_structured_timing_delta(self):
+        data, _ = self.structured_fixture('github')
+        sha, manifest_path = self.successful_baseline()
+        manifest = json.loads(manifest_path.read_text())
+        item = manifest['artifacts'][0]
+        archive = manifest_path.parent / item['file']
+        m = mod.execution
+        baseline = m.new_record(sha, 'github', 'full', data['selection'],
+                                [('build', False, 'test-only', []), ('make-check', True, 'selected', [])])
+        m.start(baseline, 'make-check')
+        m.finish(baseline, 'make-check', 0)
+        m.finalize(baseline, 0)
+        with zipfile.ZipFile(archive, 'a') as bundle:
+            bundle.writestr('run.baseline/ci-execution.json', json.dumps(baseline))
+            bundle.writestr('run.baseline/make-check.log', 'ok\n')
+            bundle.writestr('run.baseline/make-check.exit-code.txt', '0\n')
+        item['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest))
+        diagnosis = self.invoke('diagnose', '--provider', 'github', '--baseline-manifest', str(manifest_path))
+        comparison = diagnosis['comparison']['github']
+        delta = comparison['stage_timing_deltas']['make-check']
+        self.assertIsNotNone(delta['delta_seconds'])
+        self.assertEqual(delta['delta_seconds'], round(delta['current']['observed_seconds'] -
+                                                       delta['baseline']['observed_seconds'], 6))
+        summary = self.invoke('diagnose', '--provider', 'github', '--baseline-manifest', str(manifest_path), '--summary')
+        self.assertNotIn('stage_timing_deltas', summary['comparison']['github'])
 
     def test_structured_metadata_contradiction_does_not_fall_back(self):
         data, entries = self.structured_fixture()

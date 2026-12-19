@@ -61,3 +61,13 @@ sidecars are also checked when present. Old archives remain valid. A seal
 is integrity evidence, not proof of execution completeness or independent
 approval. Analysis validates the metadata against the selected revision and
 sidecars and does not silently fall back when a present record is invalid.
+
+## Opt-in continuation
+
+`ci/test.sh --continue-independent` (or `VIGILIA_CONTINUE_INDEPENDENT=1`)
+continues the independent preliminary regression group serially. The default
+remains fail-fast. A failure prevents crossing the quality gate into build or
+main Vigilia execution; the first nonzero exit code remains the overall result.
+An execution-recording failure stops the group immediately. Post-test evidence
+collection and the existing make-check/report-validation exit priorities remain
+unchanged. This option does not run blocked stages or relax assurance policy.
