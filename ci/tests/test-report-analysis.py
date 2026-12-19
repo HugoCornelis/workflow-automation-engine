@@ -238,6 +238,24 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual(result['logs'][0]['text'], 'error: real failure\n')
         self.assertEqual(result['logs'][0]['matched_fragments'], 1)
 
+    def test_logs_accept_interleaved_options_and_positionals(self):
+        self.replace_archive('github', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/build.log': 'first\nlast\n',
+        })
+        directory = ['--directory', str(self.root)]
+        for argv in (
+            ['logs', *directory, 'github', 'build', '--tail', '1'],
+            ['logs', 'github', 'build', *directory, '--tail', '1'],
+            ['logs', 'github', *directory, 'build', '--tail', '1'],
+            [*directory, 'logs', 'github', '--tail', '1', 'build'],
+        ):
+            with self.subTest(argv=argv), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(mod.main(argv), 0)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result['logs'][0]['provider'], 'github')
+                self.assertEqual(result['logs'][0]['text'], 'last\n')
+
     def test_logs_bound_large_fragments_and_refuse_missing_log(self):
         self.replace_archive('github', {'run.fixture/environment.txt': SHA + '\n',
                                         'run.fixture/build.log': 'x' * (2 * mod.MAX_EXCERPT_BYTES)})

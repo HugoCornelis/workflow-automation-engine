@@ -502,7 +502,9 @@ def main(argv=None):
     baseline = parser.add_mutually_exclusive_group()
     baseline.add_argument('--baseline-manifest', type=Path, help='Explicit verified successful comparison baseline')
     baseline.add_argument('--no-baseline', action='store_true', help='Do not search local history for a baseline')
-    args = parser.parse_args(argv)
+    # Python 3.10's parse_args can reject optional positionals following
+    # named options. Support both CLI argument orders (including adapter calls).
+    args = parser.parse_intermixed_args(argv)
     if args.command != 'diagnose' and (args.baseline_manifest or args.no_baseline):
         parser.error('Baseline options are for diagnose')
     if not 1 <= args.tail <= 2000:
