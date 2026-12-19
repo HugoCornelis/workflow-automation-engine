@@ -49,6 +49,44 @@ def dependency_satisfied(dep, prior):
     return status == 'passed' if dep['condition'] == 'passed' else status in COMPLETED
 
 
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def start_timing(record):
+    record.update(started_at=utc_now(), monotonic_start_ns=time.monotonic_ns())
+
+
+def finish_timing(record):
+    end = time.monotonic_ns()
+    record.update(finished_at=utc_now(), monotonic_end_ns=end,
+                  duration_ns=end - record['monotonic_start_ns'])
+
+
+def timestamp(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed.utcoffset() is not None and parsed.utcoffset().total_seconds() == 0
+    except (ValueError, OverflowError):
+        return False
+
+
+def validate_timing(record, started, finished):
+    require(timestamp(record['started_at']) if started else record['started_at'] is None,
+            'invalid start timestamp')
+    require(timestamp(record['finished_at']) if finished else record['finished_at'] is None,
+            'invalid finish timestamp')
+    start, end, duration = (record[k] for k in ('monotonic_start_ns', 'monotonic_end_ns', 'duration_ns'))
+    require(type(start) is int and start >= 0 if started else start is None, 'invalid monotonic start')
+    if finished:
+        require(type(end) is int and end >= start and type(duration) is int and duration == end - start,
+                'invalid monotonic duration')
+    else:
+        require(end is None and duration is None, 'unfinished record has duration')
+
+
 def validate(data, revision=None):
     shape(data, ('schema_version', 'revision', 'provider', 'profile', 'selection',
                  'finalized', 'exit_code', 'stages', *TIMING), 'record')
@@ -64,8 +102,10 @@ def validate(data, revision=None):
     require(type(data['finalized']) is bool, 'invalid finalized flag')
     require(code(data['exit_code']) if data['finalized'] else data['exit_code'] is None, 'invalid overall exit code')
     require(isinstance(data['stages'], list) and 0 < len(data['stages']) <= 256, 'invalid stage count')
+    validate_timing(data, True, data['finalized'])
     prior = {}
     running = 0
+    last_end = data['monotonic_start_ns']
     for stage in data['stages']:
         shape(stage, ('stage', 'selected', 'selection_reason', 'dependencies', 'status', 'reason',
                       'exit_code', 'log', *TIMING), 'stage')
@@ -96,6 +136,12 @@ def validate(data, revision=None):
         unmet = [dep for dep in deps if not dependency_satisfied(dep, prior)]
         require(status not in COMPLETED | {'running', 'cancelled'} or not unmet, 'executed stage has unmet dependency')
         require(status != 'blocked' or bool(unmet), 'blocked stage has no unmet dependency')
+        started = status in COMPLETED | {'running', 'cancelled'}
+        validate_timing(stage, started, status in COMPLETED)
+        if started:
+            require(stage['monotonic_start_ns'] >= last_end, 'overlapping or out-of-order stage timings')
+            last_end = (stage['monotonic_end_ns'] if status in COMPLETED else stage['monotonic_start_ns'])
+            require(not data['finalized'] or last_end <= data['monotonic_end_ns'], 'stage outside run timing')
         running += status == 'running'
         prior[name] = stage
     require(running <= 1, 'multiple running stages')
@@ -115,9 +161,11 @@ def new_record(revision, provider, profile, selection, plan):
                        'dependencies': deps, 'status': 'pending' if selected else 'skipped',
                        'reason': 'awaiting execution' if selected else reason,
                        'exit_code': None, 'log': name + '.log', **blank_timing()})
-    return validate({'schema_version': 1, 'revision': revision, 'provider': provider,
+    data = {'schema_version': 1, 'revision': revision, 'provider': provider,
                      'profile': profile, 'selection': selection, 'finalized': False,
-                     'exit_code': None, 'stages': stages, **blank_timing()})
+                     'exit_code': None, 'stages': stages, **blank_timing()}
+    start_timing(data)
+    return validate(data)
 
 
 def atomic_write(path, data):
@@ -172,6 +220,7 @@ def start(data, name):
     require(not any(s['status'] == 'running' for s in prior.values()), 'another stage is running')
     require(all(dependency_satisfied(dep, prior) for dep in stage['dependencies']), 'unmet stage dependency: ' + name)
     stage.update(status='running', reason='execution started')
+    start_timing(stage)
     return validate(data)
 
 
@@ -180,6 +229,7 @@ def finish(data, name, rc):
     stage = next((s for s in data['stages'] if s['stage'] == name), None)
     require(stage is not None and stage['status'] == 'running', 'stage is not running: ' + name)
     stage.update(status='passed' if rc == 0 else 'failed', reason='command exited', exit_code=rc)
+    finish_timing(stage)
     return validate(data)
 
 
@@ -197,6 +247,7 @@ def finalize(data, rc):
                 stage.update(status='not-run', reason='execution stopped before stage')
         prior[stage['stage']] = stage
     data.update(finalized=True, exit_code=rc)
+    finish_timing(data)
     return validate(data)
 
 

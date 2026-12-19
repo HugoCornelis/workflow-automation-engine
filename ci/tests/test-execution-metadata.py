@@ -50,6 +50,24 @@ class ExecutionTests(unittest.TestCase):
         m.finalize(data, 1)
         self.assertEqual(data['stages'][1]['status'], 'not-run')
 
+    def test_monotonic_timings(self):
+        from unittest.mock import patch
+        with patch.object(m.time, 'monotonic_ns', side_effect=[100, 120, 180, 200]):
+            data = fixture()
+            m.start(data, 'check')
+            m.finish(data, 'check', 0)
+            m.finalize(data, 0)
+        self.assertEqual(data['duration_ns'], 100)
+        self.assertEqual(data['stages'][1]['duration_ns'], 60)
+        self.assertIsNone(data['stages'][0]['duration_ns'])
+        for change in (lambda d: d.update(duration_ns=-1),
+                       lambda d: d['stages'][1].update(started_at='not a date'),
+                       lambda d: d['stages'][1].update(monotonic_end_ns=300, duration_ns=180)):
+            damaged = copy.deepcopy(data)
+            change(damaged)
+            with self.assertRaises(ValueError):
+                m.validate(damaged)
+
     def test_plan_matches_harness(self):
         import re
         script = (SCRIPT.parent / 'test.sh').read_text()
