@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Validate the CI execution state model without provider or Perl dependencies."""
+import copy
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'execution_metadata.py'
+spec = importlib.util.spec_from_file_location('execution_metadata', SCRIPT)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+SHA = 'a' * 40
+
+
+def fixture():
+    return m.new_record(SHA, 'local', 'explicit', dict(regex='.*', exact_module='',
+                        build=False, focused=True, continue_independent=False),
+                        [('build', False, 'test-only', []), ('check', True, 'selected', [])])
+
+
+class ExecutionTests(unittest.TestCase):
+    def test_roundtrip(self):
+        data = fixture()
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / m.NAME
+            m.atomic_write(path, data)
+            self.assertEqual(m.load(path), data)
+            self.assertEqual(list(Path(root).iterdir()), [path])
+
+    def test_invalid_records(self):
+        for change in (lambda d: d.update(schema_version=True),
+                       lambda d: d.update(revision='wrong'),
+                       lambda d: d.update(finalized=True, exit_code=0),
+                       lambda d: d['stages'][1].update(log='../outside.log'),
+                       lambda d: d['stages'][1].update(stage='build'),
+                       lambda d: d['stages'][1].update(status='passed', exit_code=1),
+                       lambda d: d['stages'][1].update(status='skipped'),
+                       lambda d: d['stages'][1].update(dependencies=[{'stage':'check','condition':'passed'}])):
+            data = fixture()
+            change(data)
+            with self.assertRaises(ValueError):
+                m.validate(data)
+        with self.assertRaises(ValueError):
+            m.decode(b'{"a":1,"a":2}')
+        with self.assertRaises(ValueError):
+            m.validate(fixture(), 'b' * 40)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

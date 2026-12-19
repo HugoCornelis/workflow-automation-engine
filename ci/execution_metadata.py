@@ -1,0 +1,140 @@
+"""Versioned shared CI harness execution records (standard library only)."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+NAME = 'ci-execution.json'
+MAX_BYTES = 1024 * 1024
+TIMING = ('started_at', 'finished_at', 'monotonic_start_ns', 'monotonic_end_ns', 'duration_ns')
+STATES = {'pending', 'running', 'passed', 'failed', 'skipped', 'blocked', 'not-run', 'cancelled'}
+COMPLETED = {'passed', 'failed'}
+TERMINAL = STATES - {'pending', 'running'}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError('CI execution metadata: ' + message)
+
+
+def unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        require(key not in obj, 'duplicate JSON key: ' + key)
+        obj[key] = value
+    return obj
+
+
+def decode(raw):
+    require(len(raw) <= MAX_BYTES, 'record exceeds size limit')
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
+def code(value):
+    return type(value) is int and 0 <= value <= 255
+
+
+def shape(obj, fields, label):
+    require(isinstance(obj, dict) and set(obj) == set(fields), 'invalid ' + label + ' fields')
+
+
+def dependency_satisfied(dep, prior):
+    status = prior[dep['stage']]['status']
+    return status == 'passed' if dep['condition'] == 'passed' else status in COMPLETED
+
+
+def validate(data, revision=None):
+    shape(data, ('schema_version', 'revision', 'provider', 'profile', 'selection',
+                 'finalized', 'exit_code', 'stages', *TIMING), 'record')
+    require(type(data['schema_version']) is int and data['schema_version'] == 1, 'unsupported schema')
+    require(isinstance(data['revision'], str) and re.fullmatch(r'[0-9a-f]{40}', data['revision']), 'invalid revision')
+    require(revision is None or revision == data['revision'], 'revision mismatch')
+    require(data['provider'] in ('github', 'gitlab', 'local'), 'invalid provider')
+    require(data['profile'] in ('full', 'regression', 'smoke', 'explicit'), 'invalid profile')
+    sel = data['selection']
+    shape(sel, ('regex', 'exact_module', 'build', 'focused', 'continue_independent'), 'selection')
+    require(all(isinstance(sel[k], str) for k in ('regex', 'exact_module')), 'invalid selector')
+    require(all(type(sel[k]) is bool for k in ('build', 'focused', 'continue_independent')), 'invalid selection flag')
+    require(type(data['finalized']) is bool, 'invalid finalized flag')
+    require(code(data['exit_code']) if data['finalized'] else data['exit_code'] is None, 'invalid overall exit code')
+    require(isinstance(data['stages'], list) and 0 < len(data['stages']) <= 256, 'invalid stage count')
+    prior = {}
+    running = 0
+    for stage in data['stages']:
+        shape(stage, ('stage', 'selected', 'selection_reason', 'dependencies', 'status', 'reason',
+                      'exit_code', 'log', *TIMING), 'stage')
+        name = stage['stage']
+        require(isinstance(name, str) and re.fullmatch(r'[a-z][a-z0-9-]{0,79}', name) and name not in prior,
+                'invalid or duplicate stage ID')
+        require(stage['log'] == name + '.log', 'invalid stage log path')
+        require(type(stage['selected']) is bool and isinstance(stage['selection_reason'], str)
+                and bool(stage['selection_reason']), 'invalid stage selection')
+        status = stage['status']
+        require(isinstance(status, str) and status in STATES, 'invalid stage status')
+        require((status == 'skipped') == (not stage['selected']), 'stage selection/status mismatch')
+        require(not data['finalized'] or status in TERMINAL, 'nonterminal finalized stage')
+        require(isinstance(stage['reason'], str) and bool(stage['reason']), 'missing stage reason')
+        rc = stage['exit_code']
+        require(code(rc) if status in COMPLETED else rc is None, 'invalid stage exit code')
+        require(status not in COMPLETED or (status == 'passed') == (rc == 0), 'stage status/exit mismatch')
+        deps = stage['dependencies']
+        require(isinstance(deps, list), 'invalid dependencies')
+        seen = set()
+        for dep in deps:
+            shape(dep, ('stage', 'condition'), 'dependency')
+            require(isinstance(dep['stage'], str) and dep['stage'] in prior and dep['stage'] not in seen,
+                    'dependency must be unique and precede stage')
+            require(dep['condition'] in ('passed', 'finished'), 'invalid dependency condition')
+            require(not stage['selected'] or prior[dep['stage']]['selected'], 'selected stage depends on excluded stage')
+            seen.add(dep['stage'])
+        unmet = [dep for dep in deps if not dependency_satisfied(dep, prior)]
+        require(status not in COMPLETED | {'running', 'cancelled'} or not unmet, 'executed stage has unmet dependency')
+        require(status != 'blocked' or bool(unmet), 'blocked stage has no unmet dependency')
+        running += status == 'running'
+        prior[name] = stage
+    require(running <= 1, 'multiple running stages')
+    if data['exit_code'] == 0:
+        require(all(s['status'] in ('passed', 'skipped') for s in data['stages']), 'successful run has unsuccessful stages')
+    return data
+
+
+def blank_timing():
+    return dict.fromkeys(TIMING)
+
+
+def new_record(revision, provider, profile, selection, plan):
+    stages = []
+    for name, selected, reason, deps in plan:
+        stages.append({'stage': name, 'selected': selected, 'selection_reason': reason,
+                       'dependencies': deps, 'status': 'pending' if selected else 'skipped',
+                       'reason': 'awaiting execution' if selected else reason,
+                       'exit_code': None, 'log': name + '.log', **blank_timing()})
+    return validate({'schema_version': 1, 'revision': revision, 'provider': provider,
+                     'profile': profile, 'selection': selection, 'finalized': False,
+                     'exit_code': None, 'stages': stages, **blank_timing()})
+
+
+def atomic_write(path, data):
+    raw = (json.dumps(validate(data), indent=2, sort_keys=True) + '\n').encode('utf-8')
+    require(len(raw) <= MAX_BYTES, 'record exceeds size limit')
+    fd, temp = tempfile.mkstemp(prefix='.ci-execution-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def load(path):
+    with path.open('rb') as stream:
+        return validate(decode(stream.read(MAX_BYTES + 1)))
