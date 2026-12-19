@@ -5,7 +5,7 @@ The native YAML report remains authoritative. This interface emits bounded JSON
 summaries from the artifact bundles already downloaded with automation-workflow.
 """
 import argparse
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime
 import importlib.util
 import json
@@ -50,7 +50,9 @@ def structured_diagnostics(bundle, run_path, revision, provider):
     stages = [stage | {'log_path': prefix + stage['log'] if stage['log'] in names else None}
               for stage in data['stages']]
     return {'run_path': run_path, 'exit_code': data['exit_code'], 'stages': stages,
-            'stage_source': 'structured', 'execution_metadata': {k: v for k, v in data.items() if k != 'stages'}}
+            'stage_source': 'structured', 'execution_metadata': {k: v for k, v in data.items() if k != 'stages'},
+            'stage_counts': dict(Counter(stage['status'] for stage in stages)),
+            'incomplete_stages': [stage for stage in stages if stage['status'] not in ('passed', 'failed', 'skipped')]}
 
 
 def run_diagnostics(bundle, run_path, revision=None, provider=None):
@@ -89,6 +91,10 @@ def run_diagnostics(bundle, run_path, revision=None, provider=None):
 
 def failed_stages(record):
     return [stage for stage in record['stages'] if stage['exit_code'] not in (None, 0)]
+
+
+def stage_details(record):
+    return {key: record.get(key) for key in ('stage_source', 'execution_metadata', 'stage_counts', 'incomplete_stages')}
 
 
 def verified_manifest(directory, manifest_file, *, require_ci_seal=False, ci_public_key=None):
@@ -449,7 +455,15 @@ def failure_log_records(manifest_file, manifest, records, args):
                         missing.append(stage['stage'])
                     else:
                         wanted[name] = ('failed-stage', args.contains)
-                if record['error_count'] or any(s['stage'] == 'make-check' for s in stages):
+                interrupted = [s for s in record.get('incomplete_stages', [])
+                               if s['status'] in ('running', 'cancelled')]
+                for stage in interrupted:
+                    name = stage['log_path']
+                    if name is None or name not in inventory:
+                        missing.append(stage['stage'])
+                    else:
+                        wanted[name] = ('interrupted-stage-context', args.contains)
+                if record['error_count'] or any(s['stage'] == 'make-check' for s in stages + interrupted):
                     for leaf in ('run_harness.sh.log', 'test-suite.log'):
                         name = prefix + leaf
                         if name in inventory:
@@ -483,7 +497,7 @@ def failure_log_records(manifest_file, manifest, records, args):
                 failures.append({k: record[k] for k in ('provider', 'profile', 'archive_file',
                                  'run_path', 'run_status', 'job_status', 'status', 'exit_code',
                                  'error_count', 'errors')} | {'failed_stages': stages,
-                                 'missing_logs': missing, 'logs': deduplicate_harness_excerpts(logs)})
+                                 'missing_logs': missing, 'logs': deduplicate_harness_excerpts(logs)} | stage_details(record))
     return failures
 
 
@@ -610,7 +624,7 @@ def diagnose(directory, manifest_file, manifest, records, args):
             'baseline_selection': method, 'rejected_baselines': rejected,
             'notes': ['Archive integrity and report availability do not establish completeness of testing or approval.',
                       'Timing comparison uses summed native report elapsed durations, not provider job wall time.',
-                      'Stage execution outcomes are observed exit codes; missing stages are not inferred as passed or blocked.']}
+                      'Structured stage states are validated against sidecars. Legacy artifacts expose observed exit codes only; missing stages are not inferred as passed or blocked.']}
 
 
 def text_value(value):
@@ -667,12 +681,19 @@ def render_text(command, answer, summary=False):
                  '| report seconds:', now['report_duration_seconds'])
             if 'deltas' in comparison:
                 emit('  Delta (current minus baseline):', ', '.join(f'{k}={text_value(v)}' for k, v in comparison['deltas'].items()))
+        for record in answer['records']:
+            counts = record.get('stage_counts')
+            if counts is not None:
+                emit(record['provider'], 'stage states:', ', '.join(f'{key}={value}' for key, value in sorted(counts.items())),
+                     '| finalized:', record['execution_metadata']['finalized'])
+            else:
+                emit(record['provider'], 'stage metadata:', record['stage_source'])
         if not summary:
             for record in answer['records']:
                 emit(record['provider'], 'run:', record['run_path'], 'status:', record['status'],
                      'exit:', record['exit_code'])
                 for stage in record['stages']:
-                    emit('  Stage:', stage['stage'], 'exit:', stage['exit_code'])
+                    emit('  Stage:', stage['stage'], 'status:', stage.get('status', 'observed-exit-code'), 'exit:', stage['exit_code'])
                 for timing in record['module_timings']:
                     emit('  Timing:', timing['module'], timing['assertion_seconds'], 'assertion seconds')
             for rejected in answer['rejected_baselines']:
@@ -683,6 +704,8 @@ def render_text(command, answer, summary=False):
              'status:', failure['status'], 'exit:', failure['exit_code'], 'assertion errors:', failure['error_count'])
         for stage in failure['failed_stages']:
             emit('  Failed stage:', stage['stage'], 'exit:', stage['exit_code'])
+        for stage in failure.get('incomplete_stages') or []:
+            emit('  Incomplete stage:', stage['stage'], stage['status'], '|', stage['reason'])
         for error in failure['errors']:
             emit('  Assertion:', error['id'], error['module'], error['description'], '|', error['error'])
         if failure['missing_logs']:
@@ -809,11 +832,8 @@ def main(argv=None):
              'run_status': r['run_status'], 'job_status': r['job_status'],
              'status': r['status'], 'error_count': r['error_count'],
              'errors': r.get('errors', []), 'run_path': r['run_path'],
-             'exit_code': r['exit_code'], 'failed_stages': failed_stages(r)}
-            for r in results[0]['records']
-            if r['error_count'] or r['status'] == 'missing-report' or failed_stages(r)
-            or r['exit_code'] not in (None, 0) or r['run_status'] != 'success'
-            or r['job_status'] not in ('success', 'available')]}
+             'exit_code': r['exit_code'], 'failed_stages': failed_stages(r)} | stage_details(r)
+            for r in results[0]['records'] if record_failed(r)]}
     elif args.command == 'compare':
         records = results[0]['records']
         answer = {'revision': results[0]['revision'], 'providers': {r['provider']: {

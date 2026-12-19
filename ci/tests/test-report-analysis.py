@@ -183,6 +183,34 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertIsNone(stages[0]['log_path'])
         self.assertEqual(self.invoke('failure_logs', '--provider', 'github')['failures'], [])
 
+    def test_unfinalized_structured_run_is_incomplete_in_all_diagnostics(self):
+        self.structured_fixture(finalize=False)
+        failures = self.invoke('failures', '--provider', 'github')['failures']
+        self.assertEqual(len(failures), 1)
+        self.assertFalse(failures[0]['execution_metadata']['finalized'])
+        self.assertEqual(failures[0]['failed_stages'], [])
+        diagnosis = self.invoke('diagnose', '--provider', 'github', '--no-baseline', '--summary')
+        self.assertEqual(diagnosis['assessment'], 'failed-or-incomplete')
+        self.assertEqual(diagnosis['records'][0]['stage_counts'], {'skipped': 1, 'passed': 1})
+
+    def test_cancelled_stage_is_not_an_assertion_failure_or_pass(self):
+        m = mod.execution
+        data, entries = self.structured_fixture(finalize=False)
+        # Construct a live interrupted record with no completed exit sidecar.
+        data = m.new_record(SHA, 'github', 'full', data['selection'],
+                            [('make-check', True, 'selected', []), ('validate-report', True, 'selected',
+                              [{'stage': 'make-check', 'condition': 'finished'}])])
+        m.start(data, 'make-check')
+        m.finalize(data, 143)
+        entries.pop('run.fixture/make-check.exit-code.txt')
+        entries['run.fixture/exit-code.txt'] = '143\n'
+        entries['run.fixture/ci-execution.json'] = json.dumps(data)
+        self.replace_archive('github', entries)
+        failure = self.invoke('failure_logs', '--provider', 'github')['failures'][0]
+        self.assertEqual(failure['failed_stages'], [])
+        self.assertEqual([s['status'] for s in failure['incomplete_stages']], ['cancelled', 'blocked'])
+        self.assertEqual(failure['logs'][0]['reason'], 'interrupted-stage-context')
+
     def test_structured_metadata_contradiction_does_not_fall_back(self):
         data, entries = self.structured_fixture()
         entries['run.fixture/make-check.exit-code.txt'] = '1\n'
