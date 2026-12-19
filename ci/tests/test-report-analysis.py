@@ -372,6 +372,40 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual(result['missing_providers'], ['gitlab'])
         self.assertEqual(result['assessment'], 'incomplete-selection')
 
+    def test_native_anchors_exclude_later_expected_error_messages(self):
+        report = {'global': {'status': 'Finished', 'error_count': 2},
+                  'errors': {'error_reports': {
+                      '1': {'error': 'actual failure', 'module_name': 'a.t'},
+                      '2': {'error': 'other failure', 'module_name': 'b.t'},
+                  }}}
+        run = 'run.fixture/'
+        log = ('prelude\nactual root cause\n*** Error 1: actual failure (a.t)\nassertion details\n'
+               + 'unrelated\n' * 40 + 'workflow: *** Error: expected negative test\n' * 100)
+        self.replace_archive('gitlab', {
+            run + 'environment.txt': SHA + '\n',
+            run + 'report/report.yml': yaml.safe_dump(report),
+            run + 'make-check.exit-code.txt': '2\n',
+            run + 'run_harness.sh.log': log,
+        })
+        excerpt = self.invoke('failure_logs', '--tail', '30')['failures'][0]['logs'][0]
+        self.assertEqual(excerpt['selection'], 'native-assertion-anchors')
+        self.assertEqual(excerpt['matched_assertion_ids'], ['1'])
+        self.assertEqual(excerpt['unmatched_assertion_ids'], ['2'])
+        self.assertIn('actual root cause', excerpt['text'])
+        self.assertNotIn('expected negative test', excerpt['text'])
+        explicit = self.invoke('failure_logs', '--contains', 'negative test', '--tail', '1')['failures'][0]['logs'][0]
+        self.assertEqual(explicit['selection'], 'explicit-literal')
+        self.assertIn('expected negative test', explicit['text'])
+        self.replace_archive('gitlab', {
+            run + 'environment.txt': SHA + '\n',
+            run + 'report/report.yml': yaml.safe_dump(report),
+            run + 'run_harness.sh.log': 'workflow: *** Error: old format\n',
+        })
+        fallback = self.invoke('failure_logs')['failures'][0]['logs'][0]
+        self.assertEqual(fallback['selection'], 'unattributed-harness-context')
+        self.assertEqual(fallback['unmatched_assertion_ids'], ['1', '2'])
+        self.assertIn('old format', fallback['text'])
+
     def test_context_merges_windows_and_preserves_bounds(self):
         self.replace_archive('github', {
             'run.fixture/environment.txt': SHA + '\n',

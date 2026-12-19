@@ -332,6 +332,46 @@ def record_failed(record):
                 record['job_status'] not in ('success', 'available'))
 
 
+def native_failure_excerpt(bundle, info, record, args):
+    """Use native report error IDs and messages to locate failure anchors.
+
+    This is correlation with the harness diagnostic, not authentication of
+    the text or a claim that adjacent lines caused the assertion failure.
+    Older/unrecognizable logs fall back to explicitly unattributed matching.
+    """
+    if args.contains is not None:
+        return log_excerpt(bundle, info, args.tail, args.contains, args.context or 0) | {
+            'selection': 'explicit-literal'}
+    anchors = {}
+    for error in record['errors']:
+        if error['id'] is not None and error['error']:
+            anchors[str(error['id'])] = f"*** Error {error['id']}: {error['error']}"
+    matched_ids = set()
+
+    def matches(line):
+        line = line.rstrip('\r\n')
+        for identifier, anchor in anchors.items():
+            if line == anchor or line.startswith(anchor + ' ('):
+                matched_ids.add(identifier)
+                return True
+        return False
+
+    if anchors:
+        # Failure output can precede the assertion banner. Include nearby
+        # command diagnostics without scanning generic expected-error tests.
+        context = 10 if args.context is None else args.context
+        result = log_excerpt(bundle, info, args.tail, context=context, matcher=matches)
+        if matched_ids:
+            return result | {'selection': 'native-assertion-anchors',
+                             'matched_assertion_ids': sorted(matched_ids),
+                             'unmatched_assertion_ids': sorted(set(anchors) - matched_ids)}
+    result = log_excerpt(bundle, info, args.tail, '*** Error', args.context or 0)
+    if not result['text']:
+        result = log_excerpt(bundle, info, args.tail)
+    return result | {'selection': 'unattributed-harness-context',
+                     'matched_assertion_ids': [], 'unmatched_assertion_ids': sorted(anchors)}
+
+
 def failure_log_records(manifest_file, manifest, records, args):
     """Associate stage failures with actual archive members, not guessed paths."""
     failures = []
@@ -379,9 +419,10 @@ def failure_log_records(manifest_file, manifest, records, args):
                         raise artifacts.ArtifactError('Too many failure logs; narrow provider/profile selection')
                     excerpt_count += 1
                     info = inventory[name]
-                    result = log_excerpt(bundle, info, args.tail, contains, args.context or 0)
-                    if not result['text'] and contains == '*** Error' and args.contains is None:
-                        result = log_excerpt(bundle, info, args.tail)
+                    if reason == 'native-harness':
+                        result = native_failure_excerpt(bundle, info, record, args)
+                    else:
+                        result = log_excerpt(bundle, info, args.tail, contains, args.context or 0)
                     logs.append(log_record(item, name, info) | {'reason': reason} | result)
                 failures.append({k: record[k] for k in ('provider', 'profile', 'archive_file',
                                  'run_path', 'run_status', 'job_status', 'status', 'exit_code',
@@ -537,6 +578,11 @@ def render_text(command, answer, summary=False):
             if not summary and 'text' in entry:
                 if entry.get('truncated'):
                     emit('    [excerpt truncated]')
+                if entry.get('selection'):
+                    emit('    Selection:', entry['selection'])
+                if 'matched_assertion_ids' in entry:
+                    emit('    Assertion IDs matched in source:', ', '.join(entry['matched_assertion_ids']) or 'none',
+                         '| unmatched:', ', '.join(entry['unmatched_assertion_ids']) or 'none')
                 if entry.get('contains') is not None:
                     emit('    Filter:', entry['contains'], f"({entry['matched_fragments']} matching fragments)")
                 emit(entry['text'].rstrip('\n') or '[no matching text]')
