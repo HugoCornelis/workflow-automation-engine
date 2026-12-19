@@ -218,6 +218,46 @@ class ReportAnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Malformed stage exit code'):
             self.invoke('failures')
 
+    def test_logs_list_and_select_without_native_report(self):
+        self.replace_archive('github', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/build.log': 'first\nerror: real failure\nlast\n',
+            'run.fixture/report/report.yml': 'malformed: [',
+            'deps.log': 'bootstrap\n',
+            'negative-probe/run.fake/build.log': 'expected failure\n',
+        })
+        listing = self.invoke('logs')
+        self.assertEqual([x['log_path'] for x in listing['logs']],
+                         ['deps.log', 'run.fixture/build.log'])
+        self.assertNotIn('text', listing['logs'][0])
+        result = self.invoke('logs', 'github', 'build', '--tail', '1')
+        self.assertEqual(result['logs'][0]['text'], 'last\n')
+        self.assertTrue(result['logs'][0]['truncated'])
+        result = self.invoke('logs', 'github', 'run.fixture/build.log', '--contains', 'real failure')
+        self.assertEqual(result['logs'][0]['text'], 'error: real failure\n')
+        self.assertEqual(result['logs'][0]['matched_fragments'], 1)
+
+    def test_logs_bound_large_fragments_and_refuse_missing_log(self):
+        self.replace_archive('github', {'run.fixture/environment.txt': SHA + '\n',
+                                        'run.fixture/build.log': 'x' * (2 * mod.MAX_EXCERPT_BYTES)})
+        result = self.invoke('logs', 'github', 'build')['logs'][0]
+        self.assertTrue(result['truncated'])
+        self.assertLessEqual(len(result['text'].encode()), mod.MAX_EXCERPT_BYTES)
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'No archived log matches'):
+            self.invoke('logs', 'github', 'not-here')
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'lacks outer evidence seal'):
+            self.invoke('logs', '--require-ci-seal')
+
+    def test_logs_reject_unsafe_members_and_tampered_archives(self):
+        self.replace_archive('github', {'run.fixture/environment.txt': SHA + '\n',
+                                        '../outside.log': 'bad'})
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Unsafe or duplicate ZIP member'):
+            self.invoke('logs')
+        archive = self.root / SHA / 'gitlab/full/artifact-100.zip'
+        archive.write_bytes(archive.read_bytes() + b'modified')
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Missing or modified artifact'):
+            self.invoke('logs')
+
     def test_modified_archive_is_rejected(self):
         path = self.root / SHA / 'github/full/artifact-100.zip'
         path.write_bytes(path.read_bytes() + b'corrupt')

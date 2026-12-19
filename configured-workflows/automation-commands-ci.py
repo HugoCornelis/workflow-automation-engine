@@ -401,6 +401,11 @@ def _ci_analysis_completor(operation, argv, analysis):
             '--manifest': 'Previously downloaded manifest JSON; overrides latest.json',
             '--profile': 'full, docker, smoke, or regression',
             '--provider': 'github or gitlab',
+            **({'github': 'GitHub logs', 'gitlab': 'GitLab logs',
+                '--tail': 'Maximum returned log fragments (1..2000)',
+                '--contains': 'Literal text filter',
+                '--require-ci-seal': 'Require outer CI evidence seal',
+                '--ci-public-key': 'Trusted CI public key'} if operation == 'logs' else {}),
             **({'--last': 'Number of recent revisions (1..50)',
                 '--top': 'Number of slowest modules (1..100)'} if operation == 'timings' else {}),
         }}],
@@ -442,6 +447,21 @@ def ci_timings_help(command, argv):
     return (f'{command}: Show elapsed test duration and slowest assertion groups.\n'
             '  Options: --last N (up to 50 distinct revisions), --top N (up to 100);\n'
             '  --manifest PATH selects one stored manifest instead of --last.\n')
+
+
+def ci_logs(argv):
+    _ci_analysis_schedule('logs', argv)
+
+
+def ci_logs_completor(command, argv, analysis):
+    return _ci_analysis_completor('logs', argv, analysis)
+
+
+def ci_logs_help(command, argv):
+    return (f'{command}: List verified archived logs or read a selected log as JSON.\n'
+            '  Usage: ci logs [github|gitlab [stage-or-log-path]] -- [options]\n'
+            '  --manifest PATH, --profile PROFILE, --tail N, --contains TEXT,\n'
+            '  --require-ci-seal, --ci-public-key PATH.\n')
 
 # Evidence assurance commands. These adapters schedule a *single* CLI
 # invocation, retaining the underlying command's exit status. Private keys

@@ -5,12 +5,14 @@ The native YAML report remains authoritative. This interface emits bounded JSON
 summaries from the artifact bundles already downloaded with automation-workflow.
 """
 import argparse
+from collections import deque
 from datetime import datetime
 import importlib.util
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
+import stat
 import zipfile
 
 import yaml
@@ -55,7 +57,7 @@ def failed_stages(record):
     return [stage for stage in record['stages'] if stage['exit_code'] != 0]
 
 
-def read_selection(directory, manifest_file):
+def verified_manifest(directory, manifest_file, *, require_ci_seal=False, ci_public_key=None):
     directory = directory.resolve()
     if not manifest_file.resolve().is_relative_to(directory):
         raise artifacts.ArtifactError('Manifest outside artifact directory')
@@ -65,10 +67,17 @@ def read_selection(directory, manifest_file):
         header = json.load(stream)
     if header.get('revision') != manifest_file.parent.name:
         raise artifacts.ArtifactError('Manifest revision does not match its directory')
-    manifest = artifacts.artifact_verify(manifest_file)
+    return artifacts.artifact_verify(manifest_file, require_ci_seal=require_ci_seal,
+                                     ci_public_key=ci_public_key)
+
+
+def read_selection(directory, manifest_file, *, manifest=None, include_sources=False):
+    if manifest is None:
+        manifest = verified_manifest(directory, manifest_file)
     records = []
     for item in manifest['artifacts']:
         archive = manifest_file.parent / item['file']
+        start_index = len(records)
         with zipfile.ZipFile(archive) as bundle:
             # A negative probe is deliberately rejected; do not confuse its
             # expected failures with the selected test execution.
@@ -139,6 +148,9 @@ def read_selection(directory, manifest_file):
                     'report_path': name,
                     **run_diagnostics(bundle, name[:-len('/report/report.yml')]),
                 })
+        if include_sources:
+            for record in records[start_index:]:
+                record['archive_file'] = item['file']
     return {'revision': manifest['revision'], 'records': records}
 
 
@@ -151,7 +163,7 @@ def latest_manifest(directory):
     manifest = directory / latest['manifest']
     if not manifest.resolve().is_relative_to((directory / sha).resolve()):
         raise artifacts.ArtifactError('Unsafe latest manifest path')
-    return manifest
+    return explicit_manifest(directory, manifest)
 
 
 def explicit_manifest(directory, argument):
@@ -193,9 +205,99 @@ def selections(directory, last, manifest=None):
     return chosen
 
 
+# Log output is data, never executed or extracted. JSON escapes control characters.
+MAX_EXCERPT_BYTES = 64 * 1024
+MAX_LOG_EXCERPTS = 100
+
+
+def selected_items(manifest, args):
+    return [item for item in manifest['artifacts']
+            if item['profile'] == args.profile and
+            (not args.provider or item['provider'] in args.provider)]
+
+
+def log_inventory(bundle):
+    """Return primary logs, including bootstrap and harness logs, not probes."""
+    names = set()
+    logs = {}
+    for info in bundle.infolist():
+        name = info.filename
+        path = PurePosixPath(name)
+        if (name in names or path.is_absolute() or '..' in path.parts or
+                '\\' in name or re.match(r'^[A-Za-z]:', name) or
+                stat.S_ISLNK(info.external_attr >> 16)):
+            raise artifacts.ArtifactError(f'Unsafe or duplicate ZIP member: {name}')
+        names.add(name)
+        if not info.is_dir() and name.endswith('.log') and 'negative-probe' not in path.parts:
+            logs[name] = info
+    return logs
+
+
+def log_excerpt(bundle, info, tail, contains=None):
+    """Bound returned bytes and lines; search the whole member if requested.
+
+    Long lines are read in bounded fragments. The last matching fragments are
+    retained; no regular expression or shell evaluation is performed.
+    """
+    kept = deque()
+    size = 0
+    dropped = False
+    matches = 0
+    with bundle.open(info) as stream:
+        if contains is None and info.file_size > MAX_EXCERPT_BYTES:
+            stream.seek(info.file_size - MAX_EXCERPT_BYTES)
+            dropped = True
+        while True:
+            line = stream.readline(MAX_EXCERPT_BYTES)
+            if not line:
+                break
+            if contains is not None and contains not in line.decode('utf-8', 'replace'):
+                continue
+            matches += 1
+            kept.append(line)
+            size += len(line)
+            while len(kept) > tail or size > MAX_EXCERPT_BYTES:
+                size -= len(kept.popleft())
+                dropped = True
+    return {'text': b''.join(kept).decode('utf-8', 'replace'),
+            'truncated': dropped, 'contains': contains,
+            'matched_fragments': matches if contains is not None else None}
+
+
+def log_record(item, name, info):
+    return {'provider': item['provider'], 'profile': item['profile'],
+            'archive_file': item['file'], 'log_path': name,
+            'size_bytes': info.file_size}
+
+
+def archived_logs(manifest_file, manifest, args):
+    logs = []
+    items = selected_items(manifest, args)
+    if not items:
+        raise artifacts.ArtifactError('No matching artifact in selected manifest')
+    for item in items:
+        with zipfile.ZipFile(manifest_file.parent / item['file']) as bundle:
+            for name, info in sorted(log_inventory(bundle).items()):
+                if args.log and args.log not in (name, PurePosixPath(name).name,
+                                                 PurePosixPath(name).stem):
+                    continue
+                record = log_record(item, name, info)
+                if args.log:
+                    if len(logs) >= MAX_LOG_EXCERPTS:
+                        raise artifacts.ArtifactError('Too many matching logs; narrow the selection')
+                    record.update(log_excerpt(bundle, info, args.tail, args.contains))
+                logs.append(record)
+    if args.log and not logs:
+        raise artifacts.ArtifactError(f'No archived log matches {args.log!r}')
+    return {'revision': manifest['revision'], 'logs': logs}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings'))
+    parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings', 'logs'))
+    parser.add_argument('log_provider', nargs='?', choices=('github', 'gitlab'),
+                        help='Optional positional provider for logs')
+    parser.add_argument('log', nargs='?', help='Exact log name, stem or archive path for logs')
     parser.add_argument('--directory', type=Path, default=ROOT / 'ci-artifacts')
     parser.add_argument('--manifest', type=Path,
                         help='Use a previously downloaded selection; do not change latest.json')
@@ -203,7 +305,22 @@ def main(argv=None):
     parser.add_argument('--provider', action='append', choices=('github', 'gitlab'))
     parser.add_argument('--last', type=int, default=1, help='Recent distinct revisions (timings only)')
     parser.add_argument('--top', type=int, default=10, help='Slowest modules to show (timings only)')
+    parser.add_argument('--tail', type=int, default=100, help='Maximum log fragments per excerpt (1..2000)')
+    parser.add_argument('--contains', help='Literal log text filter (requires log selection)')
+    parser.add_argument('--require-ci-seal', action='store_true', help='Reject archives without an outer evidence seal')
+    parser.add_argument('--ci-public-key', type=Path, help='Require CI signature verified with this trusted key')
     args = parser.parse_args(argv)
+    if not 1 <= args.tail <= 2000:
+        parser.error('--tail must be 1..2000')
+    if args.log_provider:
+        if args.command != 'logs' or args.provider:
+            parser.error('Positional provider is only for logs and cannot be combined with --provider')
+        args.provider = [args.log_provider]
+    if args.command != 'logs' and (args.log or args.tail != 100 or args.contains is not None
+                                   or args.require_ci_seal or args.ci_public_key):
+        parser.error('Log and evidence options are for logs')
+    if args.contains is not None and (not args.log or not args.contains):
+        parser.error('--contains requires a selected log and nonempty text')
     if not 1 <= args.last <= 50 or not 1 <= args.top <= 100:
         parser.error('--last must be 1..50; --top must be 1..100')
     if args.command != 'timings' and (args.last != 1 or args.top != 10):
@@ -211,6 +328,12 @@ def main(argv=None):
     if args.manifest is not None and args.last != 1:
         parser.error('--manifest cannot be combined with --last other than 1')
     directory = args.directory.resolve()
+    if args.command == 'logs':
+        manifest_file = selections(directory, 1, args.manifest)[0]
+        manifest = verified_manifest(directory, manifest_file, require_ci_seal=args.require_ci_seal,
+                                     ci_public_key=args.ci_public_key)
+        print(json.dumps(archived_logs(manifest_file, manifest, args), indent=2, sort_keys=True))
+        return 0
     results = []
     for manifest in selections(directory, args.last if args.command == 'timings' else 1,
                                args.manifest):

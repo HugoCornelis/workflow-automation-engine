@@ -339,3 +339,33 @@ The default download profiles **remain** smoke and regression. A full run can
 take longer than the downloader's default 30-minute polling timeout; set
 `--wait-timeout` accordingly. Both providers upload full-suite evidence on
 failure. Only the trusted integration branch runs the privileged full jobs.
+
+## Read archived CI logs
+
+`ci logs` is a read-only operation over locally downloaded artifacts. It
+verifies the selected manifest and archives before listing or reading logs;
+it does not require a valid native report and does not extract ZIP members.
+
+```sh
+automation-workflow ci logs
+automation-workflow ci logs github report-counters
+automation-workflow ci logs gitlab make-check
+automation-workflow ci logs github run_harness.sh.log -- --contains '*** Error' --tail 200
+```
+
+The first command lists archived log paths, sizes, provider, profile and
+archive identity. Select a provider and exact stage stem, basename or full
+archive member path to obtain JSON containing a text excerpt. All matching
+runs are retained (including serial Docker runs), rather than choosing an
+arbitrary log. The default is the last 100 lines/fragments; `--tail` accepts
+1..2000. `--contains` searches the entire log for literal text and returns
+matching fragments, not surrounding context. Each excerpt is bounded to
+64 KiB of original bytes, with a truncation flag; UTF-8 decoding replaces
+invalid bytes. Expected negative-probe logs are excluded. Archived log text
+is untrusted data and may contain sensitive information: review before sharing.
+
+Use `--manifest PATH` to pin a historical selection without modifying
+`latest.json`, `--profile docker` for Docker runs, `--require-ci-seal` to
+require an outer seal, or `--ci-public-key PATH` to require its signature
+against a trusted public key. An ordinary archive checksum is not proof of
+authenticity. The standalone command is `python3 ci/report-analysis.py logs`.
