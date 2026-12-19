@@ -138,3 +138,114 @@ def atomic_write(path, data):
 def load(path):
     with path.open('rb') as stream:
         return validate(decode(stream.read(MAX_BYTES + 1)))
+
+
+PRELIMINARY = (
+    'cpan-regression', 'execution-metadata-regression', 'artifact-regression',
+    'artifact-workflow', 'workflow-native-colour-regression', 'workflow-python-cache-regression',
+    'docker-build-regression', 'docker-network-regression', 'docker-suite-regression',
+    'report-analysis-regression', 'junit-regression', 'run-metadata-regression',
+    'evidence-integrity-regression', 'ci-artifact-evidence-regression', 'evidence-keys-regression',
+    'requirements-trace-regression', 'assurance-policy-regression', 'assurance-orchestration-regression',
+    'docker-file-content-regression',
+)
+BUILD = ('sudo-check', 'autogen', 'configure', 'build', 'install')
+SELECTION_CHECKS = ('module-selection-regression', 'report-counters')
+REPORT = ('make-check', 'validate-report', 'validate-junit', 'validate-run-metadata',
+          'requirements-generate', 'requirements-verify', 'assurance-generate',
+          'assurance-verify', 'evidence-seal', 'evidence-verify')
+
+
+def stage_plan(build, focused):
+    return ([(name, not focused, 'focused mode' if focused else 'selected', []) for name in PRELIMINARY] +
+            [(name, build, 'selected' if build else 'test-only', []) for name in BUILD] +
+            [(name, not focused, 'focused mode' if focused else 'selected', []) for name in SELECTION_CHECKS] +
+            [(name, True, 'selected', []) for name in REPORT])
+
+
+def start(data, name):
+    require(not data['finalized'], 'record already finalized')
+    prior = {s['stage']: s for s in data['stages']}
+    require(name in prior, 'unknown stage: ' + name)
+    stage = prior[name]
+    require(stage['status'] == 'pending', 'stage is not pending: ' + name)
+    require(not any(s['status'] == 'running' for s in prior.values()), 'another stage is running')
+    require(all(dependency_satisfied(dep, prior) for dep in stage['dependencies']), 'unmet stage dependency: ' + name)
+    stage.update(status='running', reason='execution started')
+    return validate(data)
+
+
+def finish(data, name, rc):
+    require(not data['finalized'] and code(rc), 'invalid stage completion')
+    stage = next((s for s in data['stages'] if s['stage'] == name), None)
+    require(stage is not None and stage['status'] == 'running', 'stage is not running: ' + name)
+    stage.update(status='passed' if rc == 0 else 'failed', reason='command exited', exit_code=rc)
+    return validate(data)
+
+
+def finalize(data, rc):
+    require(not data['finalized'] and code(rc), 'invalid finalization')
+    prior = {}
+    for stage in data['stages']:
+        if stage['status'] == 'running':
+            stage.update(status='cancelled', reason='no completed outcome recorded')
+        elif stage['status'] == 'pending':
+            unmet = [d['stage'] for d in stage['dependencies'] if not dependency_satisfied(d, prior)]
+            if unmet:
+                stage.update(status='blocked', reason='unmet prerequisites: ' + ', '.join(unmet))
+            else:
+                stage.update(status='not-run', reason='execution stopped before stage')
+        prior[stage['stage']] = stage
+    data.update(finalized=True, exit_code=rc)
+    return validate(data)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('run_directory', type=Path)
+    sub = parser.add_subparsers(dest='action', required=True)
+    init = sub.add_parser('init')
+    init.add_argument('--build', type=int, choices=(0, 1), required=True)
+    init.add_argument('--focused', type=int, choices=(0, 1), required=True)
+    init.add_argument('--continue-independent', action='store_true')
+    sub.add_parser('start').add_argument('stage')
+    end = sub.add_parser('finish')
+    end.add_argument('stage')
+    end.add_argument('exit_code', type=int)
+    sub.add_parser('finalize').add_argument('exit_code', type=int)
+    sub.add_parser('validate')
+    args = parser.parse_args(argv)
+    path = args.run_directory / NAME
+    if args.action == 'init':
+        require(not path.exists() and not path.is_symlink(), 'record already exists')
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+        provider = os.environ.get('VIGILIA_EXECUTION_PROVIDER') or (
+            'github' if os.environ.get('GITHUB_ACTIONS') == 'true' else
+            'gitlab' if os.environ.get('GITLAB_CI') == 'true' else 'local')
+        selection = dict(regex=os.environ.get('VIGILIA_REGEX_SELECTOR', ''),
+                         exact_module=os.environ.get('VIGILIA_EXACT_MODULE', ''),
+                         build=bool(args.build), focused=bool(args.focused),
+                         continue_independent=args.continue_independent)
+        data = new_record(revision, provider, os.environ.get('VIGILIA_TEST_PROFILE') or 'explicit',
+                          selection, stage_plan(args.build == 1, args.focused == 1))
+    else:
+        data = load(path)
+        if args.action == 'validate':
+            print('Valid CI execution metadata:', path)
+            return 0
+        if args.action == 'start':
+            start(data, args.stage)
+        elif args.action == 'finish':
+            finish(data, args.stage, args.exit_code)
+        else:
+            finalize(data, args.exit_code)
+    atomic_write(path, data)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)

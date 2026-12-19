@@ -28,6 +28,36 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(m.load(path), data)
             self.assertEqual(list(Path(root).iterdir()), [path])
 
+    def test_transitions_and_interruption(self):
+        data = fixture()
+        with self.assertRaises(ValueError):
+            m.start(data, 'build')
+        m.start(data, 'check')
+        with self.assertRaises(ValueError):
+            m.start(data, 'check')
+        m.finish(data, 'check', 17)
+        m.finalize(data, 17)
+        self.assertEqual(data['stages'][1]['status'], 'failed')
+        self.assertEqual(data['exit_code'], 17)
+        with self.assertRaises(ValueError):
+            m.finish(data, 'check', 0)
+        data = fixture()
+        m.start(data, 'check')
+        m.finalize(data, 143)
+        self.assertEqual(data['stages'][1]['status'], 'cancelled')
+        self.assertIsNone(data['stages'][1]['exit_code'])
+        data = fixture()
+        m.finalize(data, 1)
+        self.assertEqual(data['stages'][1]['status'], 'not-run')
+
+    def test_plan_matches_harness(self):
+        import re
+        script = (SCRIPT.parent / 'test.sh').read_text()
+        actual = re.findall(r'^\s*run_step ([a-z0-9-]+) ', script, re.M)
+        planned = [s[0] for s in m.stage_plan(True, False)]
+        self.assertEqual(actual, planned)
+        self.assertEqual(len(planned), len(set(planned)))
+
     def test_invalid_records(self):
         for change in (lambda d: d.update(schema_version=True),
                        lambda d: d.update(revision='wrong'),

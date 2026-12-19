@@ -72,6 +72,10 @@ run_dir=$(mktemp -d "$results_root/run.XXXXXX")
 export VIGILIA_REPORT_DIR="$run_dir/report"
 mkdir -- "$VIGILIA_REPORT_DIR"
 check_started=0
+execution_ready=0
+execution_metadata() {
+    python3 ci/execution_metadata.py "$run_dir" "$@"
+}
 
 collect() {
     local rc=$? f
@@ -88,10 +92,19 @@ collect() {
         done
     fi
     printf '%s\n' "$rc" > "$run_dir/exit-code.txt" || { (( rc != 0 )) || rc=1; }
+    if (( execution_ready )); then
+        if ! execution_metadata finalize "$rc"; then
+            (( rc != 0 )) || rc=1
+            printf '%s\n' "$rc" > "$run_dir/exit-code.txt"
+            printf 'Cannot finalize CI execution metadata\n' >&2
+        fi
+    fi
     printf 'CI result: %s; evidence: %s\n' "$rc" "$run_dir"
     exit "$rc"
 }
 trap collect EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 printf 'CI evidence: %s\n' "$run_dir"
 {
@@ -101,15 +114,22 @@ printf 'CI evidence: %s\n' "$run_dir"
     printf 'Profile: %s\nSelector: %s\nBuild and install: %s\n' \
         "${VIGILIA_TEST_PROFILE:-<explicit regex>}" "$VIGILIA_REGEX_SELECTOR" "$build"
 } > "$run_dir/environment.txt"
+execution_metadata init --build "$build" --focused "$focused"
+execution_ready=1
 
 run_step() {
     local stage=$1 rc=0
     shift
+    execution_metadata start "$stage" || return 125
     printf 'CI stage: %s\n' "$stage"
     "$@" > "$run_dir/$stage.log" 2>&1 || rc=$?
     if ! printf '%s\n' "$rc" > "$run_dir/$stage.exit-code.txt"; then
         (( rc != 0 )) || rc=1
         printf 'Cannot record status for stage: %s\n' "$stage" >&2
+    fi
+    if ! execution_metadata finish "$stage" "$rc"; then
+        (( rc != 0 )) || rc=125
+        printf 'Cannot record execution metadata for stage: %s\n' "$stage" >&2
     fi
     if (( rc != 0 )); then
         printf 'CI stage failed: %s (exit %s); see %s/%s.log\n' \
@@ -123,6 +143,7 @@ run_step() {
 # --test-only), executes make check and validates its own native report.
 if (( ! focused )); then
     run_step cpan-regression bash ci/tests/test-cpan-install-strict.sh
+    run_step execution-metadata-regression python3 ci/tests/test-execution-metadata.py
     run_step artifact-regression python3 ci/tests/test-download-artifacts.py
     run_step artifact-workflow python3 ci/tests/test-workflow-artifacts.py
     run_step workflow-native-colour-regression python3 ci/tests/test-workflow-native-colour.py

@@ -72,6 +72,7 @@ vigilia-regression:
         }
       sudo -H -u vigilia-ci env \
         CI_RESULTS_DIR="$CI_RESULTS_DIR" \
+        VIGILIA_EXECUTION_PROVIDER=gitlab \
         VIGILIA_TEST_PROFILE="$VIGILIA_TEST_PROFILE" \
         ./ci/test.sh
 
@@ -80,6 +81,7 @@ vigilia-regression:
       probe_root="$CI_RESULTS_DIR/negative-probe"
       if sudo -H -u vigilia-ci env \
          CI_RESULTS_DIR="$probe_root" \
+         VIGILIA_EXECUTION_PROVIDER=gitlab \
          VIGILIA_TEST_PROFILE="$VIGILIA_TEST_PROFILE" \
          VIGILIA_REGEX_SELECTOR='^__vigilia_ci_no_such_module__$' \
          ./ci/test.sh --test-only; then
@@ -246,6 +248,7 @@ vigilia-docker-pilot:
       if [[ ${VIGILIA_DOCKER_EXECUTION:-modules} == full ]]; then
         sudo -H -u vigilia-ci env \
           CI_RESULTS_DIR="$CI_RESULTS_DIR" \
+          VIGILIA_EXECUTION_PROVIDER=gitlab \
           VIGILIA_TEST_PROFILE=full VIGILIA_ALLOW_FULL=1 \
           VIGILIA_DOCKER_NETWORK_SUBNET="$VIGILIA_DOCKER_NETWORK_SUBNET" \
           DOCKER_HOST="$DOCKER_HOST" \
@@ -255,6 +258,7 @@ vigilia-docker-pilot:
       else
         sudo -H -u vigilia-ci env \
           CI_RESULTS_DIR="$CI_RESULTS_DIR" \
+          VIGILIA_EXECUTION_PROVIDER=gitlab \
           VIGILIA_DOCKER_NETWORK_SUBNET="$VIGILIA_DOCKER_NETWORK_SUBNET" \
           DOCKER_HOST="$DOCKER_HOST" \
           DOCKER_TLS_VERIFY="$DOCKER_TLS_VERIFY" \
