@@ -9,12 +9,14 @@ from collections import deque
 from datetime import datetime
 import importlib.util
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
 import stat
 import subprocess
 import zipfile
+import unicodedata
 
 import yaml
 
@@ -283,7 +285,7 @@ def archived_logs(manifest_file, manifest, args):
                                                  PurePosixPath(name).stem):
                     continue
                 record = log_record(item, name, info)
-                if args.log:
+                if args.log and not args.summary:
                     if len(logs) >= MAX_LOG_EXCERPTS:
                         raise artifacts.ArtifactError('Too many matching logs; narrow the selection')
                     record.update(log_excerpt(bundle, info, args.tail, args.contains))
@@ -341,6 +343,9 @@ def failure_log_records(manifest_file, manifest, records, args):
                             wanted[name] = ('unattributed-context', args.contains)
                 logs = []
                 for name, (reason, contains) in wanted.items():
+                    if args.summary:
+                        logs.append(log_record(item, name, inventory[name]) | {'reason': reason})
+                        continue
                     if excerpt_count >= MAX_LOG_EXCERPTS:
                         raise artifacts.ArtifactError('Too many failure logs; narrow provider/profile selection')
                     excerpt_count += 1
@@ -482,6 +487,101 @@ def diagnose(directory, manifest_file, manifest, records, args):
                       'Stage execution outcomes are observed exit codes; missing stages are not inferred as passed or blocked.']}
 
 
+def text_value(value):
+    """Display untrusted strings without allowing terminal control sequences."""
+    if value is None:
+        return 'unknown'
+    return ''.join(ch if ch in '\n\t' or unicodedata.category(ch)[0] != 'C'
+                   else ch.encode('unicode_escape').decode('ascii') for ch in str(value))
+
+
+def render_text(command, answer, summary=False):
+    lines = []
+
+    def emit(*parts):
+        lines.append(' '.join(text_value(part) for part in parts))
+
+    def logs(entries):
+        for entry in entries:
+            emit(f"  {entry['provider']}/{entry['profile']}", entry['log_path'],
+                 f"({entry['size_bytes']} bytes)", entry.get('reason', ''))
+            if not summary and 'text' in entry:
+                if entry.get('truncated'):
+                    emit('    [excerpt truncated]')
+                if entry.get('contains') is not None:
+                    emit('    Filter:', entry['contains'], f"({entry['matched_fragments']} matching fragments)")
+                emit(entry['text'].rstrip('\n') or '[no matching text]')
+
+    emit('Revision:', answer['revision'])
+    if command == 'logs':
+        emit(f"Archived logs: {len(answer['logs'])}")
+        logs(answer['logs'])
+        return '\n'.join(lines) + '\n'
+    if command == 'diagnose':
+        emit('Assessment:', answer['assessment'], '| Profile:', answer['profile'])
+        if answer['missing_providers']:
+            emit('Missing providers:', ', '.join(answer['missing_providers']))
+        for item in answer['artifacts']:
+            emit(item['provider'], 'run:', item['run_id'], 'status:', item['run_status'],
+                 '| archive:', item['archive_integrity'], '| seal:', item['outer_seal'],
+                 '| signature:', item['signature'], '| embedded revision:', item['embedded_revision_verified'])
+        emit('Baseline:', answer['baseline']['revision'] if answer['baseline'] else 'unavailable',
+             f"({answer['baseline_selection']})")
+        for provider, comparison in answer['comparison'].items():
+            now = comparison['current']
+            emit(provider, '| runs:', now['runs'], '| discovered:', now['discovered'],
+                 '| executed:', now['executed'], '| errors:', now['errors'],
+                 '| report seconds:', now['report_duration_seconds'])
+            if 'deltas' in comparison:
+                emit('  Delta (current minus baseline):', ', '.join(f'{k}={text_value(v)}' for k, v in comparison['deltas'].items()))
+        if not summary:
+            for record in answer['records']:
+                emit(record['provider'], 'run:', record['run_path'], 'status:', record['status'],
+                     'exit:', record['exit_code'])
+                for stage in record['stages']:
+                    emit('  Stage:', stage['stage'], 'exit:', stage['exit_code'])
+                for timing in record['module_timings']:
+                    emit('  Timing:', timing['module'], timing['assertion_seconds'], 'assertion seconds')
+            for rejected in answer['rejected_baselines']:
+                emit('Rejected baseline:', rejected['manifest'], rejected['reason'])
+    emit(f"Failed/incomplete runs: {len(answer['failures'])}")
+    for failure in answer['failures']:
+        emit(f"{failure['provider']}/{failure['profile']}", 'run:', failure['run_path'],
+             'status:', failure['status'], 'exit:', failure['exit_code'], 'assertion errors:', failure['error_count'])
+        for stage in failure['failed_stages']:
+            emit('  Failed stage:', stage['stage'], 'exit:', stage['exit_code'])
+        for error in failure['errors']:
+            emit('  Assertion:', error['id'], error['module'], error['description'], '|', error['error'])
+        if failure['missing_logs']:
+            emit('  Missing logs:', ', '.join(failure['missing_logs']))
+        if not summary:
+            logs(failure['logs'])
+    for note in answer.get('notes', []):
+        emit('Note:', note)
+    return '\n'.join(lines) + '\n'
+
+
+def emit_answer(command, answer, args, directory):
+    if args.summary:
+        # JSON remains structured. Omit only verbose detail, not evidence
+        # status, failed assertions, failed stages or comparison results.
+        for record in answer.get('records', []):
+            record.pop('module_timings', None)
+            record.pop('stages', None)
+        answer['summary'] = True
+    payload = (render_text(command, answer, args.summary) if args.format == 'text'
+               else json.dumps(answer, indent=2, sort_keys=True) + '\n')
+    if args.output is None:
+        print(payload, end='')
+        return
+    # Do not overwrite an existing report or mutate downloaded evidence.
+    output = args.output.expanduser()
+    if output.resolve().is_relative_to(directory):
+        raise artifacts.ArtifactError('Diagnostic output must be outside the artifact directory')
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as stream:
+        stream.write(payload)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings', 'logs', 'failure_logs', 'diagnose'))
@@ -499,12 +599,19 @@ def main(argv=None):
     parser.add_argument('--contains', help='Literal log text filter (requires log selection)')
     parser.add_argument('--require-ci-seal', action='store_true', help='Reject archives without an outer evidence seal')
     parser.add_argument('--ci-public-key', type=Path, help='Require CI signature verified with this trusted key')
+    parser.add_argument('--format', choices=('json', 'text'), default='json', help='Diagnostic output format')
+    parser.add_argument('--summary', action='store_true', help='Omit verbose log excerpts and stage/timing detail')
+    parser.add_argument('--output', type=Path, help='Write to a new file outside the artifact directory')
     baseline = parser.add_mutually_exclusive_group()
     baseline.add_argument('--baseline-manifest', type=Path, help='Explicit verified successful comparison baseline')
     baseline.add_argument('--no-baseline', action='store_true', help='Do not search local history for a baseline')
     # Python 3.10's parse_args can reject optional positionals following
     # named options. Support both CLI argument orders (including adapter calls).
     args = parser.parse_intermixed_args(argv)
+    if args.command not in ('logs', 'failure_logs', 'diagnose') and (args.format != 'json' or args.summary or args.output):
+        parser.error('Presentation options are for logs, failure_logs and diagnose')
+    if args.summary and args.contains is not None:
+        parser.error('--summary cannot be combined with --contains')
     if args.command != 'diagnose' and (args.baseline_manifest or args.no_baseline):
         parser.error('Baseline options are for diagnose')
     if not 1 <= args.tail <= 2000:
@@ -540,7 +647,7 @@ def main(argv=None):
             else:
                 answer = {'revision': manifest['revision'], 'failures':
                           failure_log_records(manifest_file, manifest, records, args)}
-        print(json.dumps(answer, indent=2, sort_keys=True))
+        emit_answer(args.command, answer, args, directory)
         return 0
     results = []
     for manifest in selections(directory, args.last if args.command == 'timings' else 1,

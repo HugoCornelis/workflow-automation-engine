@@ -142,6 +142,19 @@ class WorkflowAdapterTests(unittest.TestCase):
         self.assertIn("logs github make-check --contains 'error; echo UNSAFE'", self.commands[0][0])
         self.assertEqual(self.options, [{'propagate_exit_code': 1}])
 
+    def test_diagnostic_presentation_options(self):
+        self.ns['_completor_generic_expander'] = lambda obj: obj
+        for name in ('logs', 'failure_logs', 'diagnose'):
+            complete = self.ns['ci_' + name + '_completor']
+            options = complete('ci ' + name, ['ci', name, '--'],
+                               {'string_before_point': 'automation-workflow ci ' + name + ' -- '})
+            self.assertTrue({'--format', '--output', '--summary'} <= set(options['option_descriptions']))
+            values = complete('ci ' + name, ['ci', name, '--', '--format'],
+                              {'string_before_point': 'automation-workflow ci ' + name + ' -- --format '})
+            self.assertEqual(set(values['option_descriptions']), {'json', 'text'})
+            self.ns['ci_' + name](['--output', '/tmp/diagnosis file.json'])
+            self.assertIn("--output '/tmp/diagnosis file.json'", self.commands.pop()[0])
+
     def test_ci_completion_after_separator_and_values(self):
         self.ns['_completor_generic_expander'] = lambda obj: obj
         complete = self.ns['ci_status_completor']

@@ -372,6 +372,41 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual(result['missing_providers'], ['gitlab'])
         self.assertEqual(result['assessment'], 'incomplete-selection')
 
+    def test_text_summary_and_secure_output(self):
+        def raw(*args):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(mod.main([*args, '--directory', str(self.root)]), 0)
+            return output.getvalue()
+        self.replace_archive('gitlab', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/report/report.yml': 'global: {status: Finished, error_count: 1}\n',
+            'run.fixture/make-check.exit-code.txt': '2\n',
+            'run.fixture/make-check.log': 'first\nsecond\x1b[2J\n',
+        })
+        text = raw('logs', 'gitlab', 'make-check', '--format', 'text')
+        self.assertIn('first\nsecond', text)
+        self.assertNotIn('\x1b', text)
+        self.assertIn(r'\x1b[2J', text)
+        with patch.object(mod, 'log_excerpt', side_effect=AssertionError('summary read log')):
+            summary = self.invoke('diagnose', '--summary', '--no-baseline')
+            self.assertTrue(summary['summary'])
+            self.assertEqual(summary['assessment'], 'failed-or-incomplete')
+            self.assertEqual(summary['failures'][0]['failed_stages'][0]['exit_code'], 2)
+            self.assertNotIn('text', summary['failures'][0]['logs'][0])
+            self.assertNotIn('stages', summary['records'][0])
+            self.assertIn('Failed stage: make-check exit: 2', raw('diagnose', '--format', 'text', '--summary', '--no-baseline'))
+        with tempfile.TemporaryDirectory() as outside:
+            path = Path(outside) / 'diagnosis.json'
+            self.assertEqual(raw('diagnose', '--summary', '--output', str(path), '--no-baseline'), '')
+            self.assertEqual(json.loads(path.read_text())['revision'], SHA)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            before = path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                raw('diagnose', '--output', str(path), '--no-baseline')
+            self.assertEqual(path.read_bytes(), before)
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'outside the artifact directory'):
+            raw('logs', '--output', str(self.root / 'new.json'))
+
     def test_modified_archive_is_rejected(self):
         path = self.root / SHA / 'github/full/artifact-100.zip'
         path.write_bytes(path.read_bytes() + b'corrupt')

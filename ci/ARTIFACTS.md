@@ -426,3 +426,25 @@ and `--ci-public-key PATH` authenticates every selected manifest's archives
 against a supplied trusted key (including the baseline, if used). A signature
 without a trusted key is reported as present-unverified. None of these
 operations approves a safety claim or implies complete test coverage.
+
+### Interactive presentation and export
+
+JSON remains the default. The `logs`, `failure_logs` and `diagnose`
+operations also accept `--format text` for multiline terminal output,
+`--summary` to omit excerpts and verbose stage/timing details, and
+`--output FILE` to write the selected format to a new file without printing
+its contents. For example:
+
+```sh
+automation-workflow ci diagnose -- --format text --summary
+automation-workflow ci failure_logs -- --format text
+automation-workflow ci diagnose -- --output /tmp/diagnosis.json
+```
+
+Summary mode retains failure assertions, failed stages, evidence status and
+comparisons, but does not read log excerpts; it cannot be combined with
+`--contains`. Output files are created with owner-only permissions (subject
+to umask), outside the downloaded artifact directory, and existing paths are
+not overwritten. Text output escapes control characters except newlines and
+tabs; logs remain untrusted and may contain sensitive material. JSON remains
+suitable for machine consumption. No evidence or selection is modified.
