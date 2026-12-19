@@ -372,6 +372,28 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual(result['missing_providers'], ['gitlab'])
         self.assertEqual(result['assessment'], 'incomplete-selection')
 
+    def test_identical_harness_excerpts_preserve_alternate_source(self):
+        run = 'run.fixture/'
+        report = {'global': {'status': 'Finished', 'error_count': 1},
+                  'errors': {'error_reports': {'1': {'error': 'failure'}}}}
+        log = 'header\nroot cause\n*** Error 1: failure\n'
+        entries = {run + 'environment.txt': SHA + '\n',
+                   run + 'report/report.yml': yaml.safe_dump(report),
+                   run + 'run_harness.sh.log': log,
+                   run + 'test-suite.log': 'different header\n' + log}
+        self.replace_archive('gitlab', entries)
+        deduped = self.invoke('failure_logs', '--tail', '2')['failures'][0]['logs']
+        self.assertEqual(len(deduped), 1)
+        self.assertEqual(deduped[0]['log_path'], run + 'run_harness.sh.log')
+        self.assertEqual(deduped[0]['also_in'][0]['log_path'], run + 'test-suite.log')
+        self.assertNotEqual(deduped[0]['size_bytes'], deduped[0]['also_in'][0]['size_bytes'])
+        # Distinct text (and distinct truncation metadata) must remain visible.
+        entries[run + 'test-suite.log'] = 'another cause\n*** Error 1: failure\n'
+        self.replace_archive('gitlab', entries)
+        self.assertEqual(len(self.invoke('failure_logs')['failures'][0]['logs']), 2)
+        self.assertEqual(len(self.invoke('failure_logs', '--summary')['failures'][0]['logs']), 2)
+        self.assertEqual(len(self.invoke('logs', 'gitlab', 'test-suite')['logs']), 1)
+
     def test_native_anchors_exclude_later_expected_error_messages(self):
         report = {'global': {'status': 'Finished', 'error_count': 2},
                   'errors': {'error_reports': {

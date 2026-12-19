@@ -394,6 +394,11 @@ log text is contextual evidence, not proof of causal attribution. Missing expect
 no recorded failing stage, available bootstrap/run logs are labelled as
 unattributed context, not evidence of a particular cause. Expected negative
 probes are excluded. A successful selection returns an empty failure list.
+Within a run, identical nonempty native harness excerpts (including their
+selection and truncation metadata) are displayed once. `also_in` records the
+alternate log path and original byte size; this does not assert that the full
+logs are identical. Distinct excerpts are retained, and `ci logs` still lists
+and reads each original member independently.
 
 ## Consolidated offline diagnostics
 

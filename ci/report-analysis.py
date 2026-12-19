@@ -372,6 +372,30 @@ def native_failure_excerpt(bundle, info, record, args):
                      'matched_assertion_ids': [], 'unmatched_assertion_ids': sorted(anchors)}
 
 
+def deduplicate_harness_excerpts(logs):
+    """Coalesce equal returned harness excerpts within one run only.
+
+    This is not a claim that the complete archive members are equal. Keep
+    alternate member paths and sizes so users can retrieve either original.
+    Distinct diagnostics and empty/summary-only excerpts are never discarded.
+    """
+    retained = []
+    prior = {}
+    for entry in logs:
+        if entry['reason'] != 'native-harness' or not entry.get('text'):
+            retained.append(entry)
+            continue
+        key = json.dumps({k: v for k, v in entry.items() if k not in ('log_path', 'size_bytes')},
+                         sort_keys=True)
+        if key in prior:
+            prior[key].setdefault('also_in', []).append({
+                'log_path': entry['log_path'], 'size_bytes': entry['size_bytes']})
+        else:
+            prior[key] = entry
+            retained.append(entry)
+    return retained
+
+
 def failure_log_records(manifest_file, manifest, records, args):
     """Associate stage failures with actual archive members, not guessed paths."""
     failures = []
@@ -427,7 +451,7 @@ def failure_log_records(manifest_file, manifest, records, args):
                 failures.append({k: record[k] for k in ('provider', 'profile', 'archive_file',
                                  'run_path', 'run_status', 'job_status', 'status', 'exit_code',
                                  'error_count', 'errors')} | {'failed_stages': stages,
-                                 'missing_logs': missing, 'logs': logs})
+                                 'missing_logs': missing, 'logs': deduplicate_harness_excerpts(logs)})
     return failures
 
 
@@ -575,6 +599,8 @@ def render_text(command, answer, summary=False):
         for entry in entries:
             emit(f"  {entry['provider']}/{entry['profile']}", entry['log_path'],
                  f"({entry['size_bytes']} bytes)", entry.get('reason', ''))
+            for alternate in entry.get('also_in', []):
+                emit('    Same excerpt in:', alternate['log_path'], f"({alternate['size_bytes']} bytes)")
             if not summary and 'text' in entry:
                 if entry.get('truncated'):
                     emit('    [excerpt truncated]')
