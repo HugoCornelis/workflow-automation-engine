@@ -58,6 +58,7 @@ def ci_artifacts_report(argv):
 # Candidate values for options with a constrained vocabulary. Never contact
 # providers during completion: selection remains a normal REST operation.
 _CI_OPTION_VALUES = {
+    '--format': {'json': 'Structured JSON', 'text': 'Human-readable text'},
     '--provider': {'github': 'GitHub Actions', 'gitlab': 'GitLab CI'},
     '--mode': {'latest': 'Latest completed (including failures)',
                'latest-successful': 'Latest successful on both providers',
@@ -393,18 +394,25 @@ def ci_timings(argv):
 
 
 def _ci_analysis_completor(operation, argv, analysis):
-    return _completor_generic_expander({
-        'analysis': analysis, 'complete_arguments_array': argv,
-        'operation_path': ['ci', operation],
-        'positional_arguments': [{'completions': {
+    options = {
             '--directory': 'Downloaded artifact root',
             '--manifest': 'Previously downloaded manifest JSON; overrides latest.json',
             '--profile': 'full, docker, smoke, or regression',
             '--provider': 'github or gitlab',
+            **({'github': 'GitHub logs', 'gitlab': 'GitLab logs'} if operation == 'logs' else {}),
+            **({'--tail': 'Maximum returned log fragments (1..2000)',
+                '--contains': 'Literal text filter', '--context': 'Adjacent matching log context (0..100)',
+                '--format': 'json or text', '--summary': 'Omit verbose diagnostic details',
+                '--output': 'New output file outside artifact directory',
+                '--require-ci-seal': 'Require outer CI evidence seal',
+                '--ci-public-key': 'Trusted CI public key'} if operation in ('logs', 'failure_logs', 'diagnose') else {}),
+            **({'--baseline-manifest': 'Verified successful historical manifest',
+                '--no-baseline': 'Disable baseline lookup'} if operation == 'diagnose' else {}),
             **({'--last': 'Number of recent revisions (1..50)',
                 '--top': 'Number of slowest modules (1..100)'} if operation == 'timings' else {}),
-        }}],
-    })
+    }
+    positional = [{'completions': options}]
+    return _ci_complete(['ci', operation], argv, analysis, options, positional)
 
 
 def ci_results_completor(command, argv, analysis):
@@ -442,6 +450,53 @@ def ci_timings_help(command, argv):
     return (f'{command}: Show elapsed test duration and slowest assertion groups.\n'
             '  Options: --last N (up to 50 distinct revisions), --top N (up to 100);\n'
             '  --manifest PATH selects one stored manifest instead of --last.\n')
+
+
+def ci_logs(argv):
+    _ci_analysis_schedule('logs', argv)
+
+
+def ci_logs_completor(command, argv, analysis):
+    return _ci_analysis_completor('logs', argv, analysis)
+
+
+def ci_logs_help(command, argv):
+    return (f'{command}: List verified archived logs or read a selected log as JSON.\n'
+            '  Usage: ci logs [github|gitlab [stage-or-log-path]] -- [options]\n'
+            '  --manifest PATH, --profile PROFILE, --tail N, --contains TEXT, --context N,\n'
+            '  --require-ci-seal, --ci-public-key PATH, --format json|text, --summary, --output FILE.\n')
+
+
+def ci_failure_logs(argv):
+    _ci_analysis_schedule('failure_logs', argv)
+
+
+def ci_failure_logs_completor(command, argv, analysis):
+    return _ci_analysis_completor('failure_logs', argv, analysis)
+
+
+def ci_failure_logs_help(command, argv):
+    return (f'{command}: Read failed stage logs and native harness diagnostics from verified artifacts.\n'
+            '  --manifest PATH, --provider github|gitlab, --profile PROFILE,\n'
+            '  --tail N, --contains TEXT, --context N, --require-ci-seal, --ci-public-key PATH,\n'
+            '  --format json|text, --summary, --output FILE.\n')
+
+
+def ci_diagnose(argv):
+    _ci_analysis_schedule('diagnose', argv)
+
+
+def ci_diagnose_completor(command, argv, analysis):
+    return _ci_analysis_completor('diagnose', argv, analysis)
+
+
+def ci_diagnose_help(command, argv):
+    return (f'{command}: Combine verified CI stage outcomes, report failures, logs and historical comparison.\n'
+            '  --manifest PATH, --provider github|gitlab, --profile PROFILE, --tail N,\n'
+            '  --contains TEXT, --context N,\n'
+            '  --baseline-manifest PATH or --no-baseline, --require-ci-seal, --ci-public-key PATH.\n'
+            '  --format json|text, --summary, --output FILE.\n'
+            '  Offline analysis; exit zero means diagnosis succeeded, not that tests passed.\n')
 
 # Evidence assurance commands. These adapters schedule a *single* CLI
 # invocation, retaining the underlying command's exit status. Private keys

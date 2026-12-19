@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import yaml
@@ -217,6 +218,267 @@ class ReportAnalysisTests(unittest.TestCase):
         })
         with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Malformed stage exit code'):
             self.invoke('failures')
+
+    def test_logs_list_and_select_without_native_report(self):
+        self.replace_archive('github', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/build.log': 'first\nerror: real failure\nlast\n',
+            'run.fixture/report/report.yml': 'malformed: [',
+            'deps.log': 'bootstrap\n',
+            'negative-probe/run.fake/build.log': 'expected failure\n',
+        })
+        listing = self.invoke('logs')
+        self.assertEqual([x['log_path'] for x in listing['logs']],
+                         ['deps.log', 'run.fixture/build.log'])
+        self.assertNotIn('text', listing['logs'][0])
+        result = self.invoke('logs', 'github', 'build', '--tail', '1')
+        self.assertEqual(result['logs'][0]['text'], 'last\n')
+        self.assertTrue(result['logs'][0]['truncated'])
+        result = self.invoke('logs', 'github', 'run.fixture/build.log', '--contains', 'real failure')
+        self.assertEqual(result['logs'][0]['text'], 'error: real failure\n')
+        self.assertEqual(result['logs'][0]['matched_fragments'], 1)
+
+    def test_logs_accept_interleaved_options_and_positionals(self):
+        self.replace_archive('github', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/build.log': 'first\nlast\n',
+        })
+        directory = ['--directory', str(self.root)]
+        for argv in (
+            ['logs', *directory, 'github', 'build', '--tail', '1'],
+            ['logs', 'github', 'build', *directory, '--tail', '1'],
+            ['logs', 'github', *directory, 'build', '--tail', '1'],
+            [*directory, 'logs', 'github', '--tail', '1', 'build'],
+        ):
+            with self.subTest(argv=argv), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(mod.main(argv), 0)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result['logs'][0]['provider'], 'github')
+                self.assertEqual(result['logs'][0]['text'], 'last\n')
+
+    def test_logs_bound_large_fragments_and_refuse_missing_log(self):
+        self.replace_archive('github', {'run.fixture/environment.txt': SHA + '\n',
+                                        'run.fixture/build.log': 'x' * (2 * mod.MAX_EXCERPT_BYTES)})
+        result = self.invoke('logs', 'github', 'build')['logs'][0]
+        self.assertTrue(result['truncated'])
+        self.assertLessEqual(len(result['text'].encode()), mod.MAX_EXCERPT_BYTES)
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'No archived log matches'):
+            self.invoke('logs', 'github', 'not-here')
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'lacks outer evidence seal'):
+            self.invoke('logs', '--require-ci-seal')
+
+    def test_logs_reject_unsafe_members_and_tampered_archives(self):
+        self.replace_archive('github', {'run.fixture/environment.txt': SHA + '\n',
+                                        '../outside.log': 'bad'})
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Unsafe or duplicate ZIP member'):
+            self.invoke('logs')
+        archive = self.root / SHA / 'gitlab/full/artifact-100.zip'
+        archive.write_bytes(archive.read_bytes() + b'modified')
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Missing or modified artifact'):
+            self.invoke('logs')
+
+    def test_failure_logs_include_actual_harness_diagnostic(self):
+        run = 'run.fixture/'
+        self.replace_archive('gitlab', {
+            run + 'environment.txt': SHA + '\n',
+            run + 'report/report.yml': 'global: {status: Finished, error_count: 1}\n',
+            run + 'exit-code.txt': '2\n',
+            run + 'make-check.exit-code.txt': '2\n',
+            run + 'make-check.log': 'Automake failed\n',
+            run + 'run_harness.sh.log': 'automation-workflow: *** Error: target ci does not exist\n' + 'later\n' * 200,
+            run + 'validate-report.exit-code.txt': '255\n',
+            'negative-probe/run.fake/make-check.log': 'expected failure\n',
+        })
+        failures = self.invoke('failure_logs')['failures']
+        self.assertEqual(len(failures), 1)
+        failed = failures[0]
+        self.assertEqual(failed['provider'], 'gitlab')
+        self.assertIn('validate-report', failed['missing_logs'])
+        self.assertEqual([x['reason'] for x in failed['logs']], ['failed-stage', 'native-harness'])
+        self.assertIn('target ci does not exist', failed['logs'][1]['text'])
+        self.assertEqual(self.invoke('failure_logs', '--provider', 'github')['failures'], [])
+
+    def test_failure_logs_before_run_exists(self):
+        self.replace_archive('gitlab', {'ci-results/bootstrap.log': 'dependency failed\n'})
+        manifest = self.root / SHA / 'manifest.json'
+        data = json.loads(manifest.read_text())
+        data['artifacts'][1]['embedded_revision_verified'] = False
+        manifest.write_text(json.dumps(data))
+        failure = self.invoke('failure_logs')['failures'][0]
+        self.assertIsNone(failure['run_path'])
+        self.assertEqual(failure['logs'][0]['reason'], 'unattributed-context')
+        self.assertEqual(failure['logs'][0]['text'], 'dependency failed\n')
+
+    def successful_baseline(self):
+        sha = 'b' * 40
+        base = self.root / sha
+        manifest = {'revision': sha, 'artifacts': []}
+        for provider in ('github', 'gitlab'):
+            path = f'{provider}/full/artifact-1.zip'
+            archive = base / path
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            report = {'global': {'status': 'Finished', 'error_count': 0,
+                                'time_start': '2026-11-22T12:00:00',
+                                'time_end': '2026-11-22T12:01:00',
+                                'test_counters': {'executed_totals': {'command_test': 2},
+                                                  'discovered_totals': {'command_test': 3}}}}
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                bundle.writestr('run.baseline/environment.txt', sha + '\n')
+                bundle.writestr('run.baseline/report/report.yml', yaml.safe_dump(report))
+                bundle.writestr('run.baseline/exit-code.txt', '0\n')
+            manifest['artifacts'].append({'provider': provider, 'profile': 'full',
+                                         'run_status': 'success', 'job_status': 'success',
+                                         'file': path, 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+                                         'embedded_revision_verified': True})
+        path = base / 'manifest.json'
+        path.write_text(json.dumps(manifest))
+        return sha, path
+
+    def test_diagnose_explicit_baseline_and_evidence_status(self):
+        sha, path = self.successful_baseline()
+        before = (self.root / 'latest.json').read_bytes()
+        result = self.invoke('diagnose', '--baseline-manifest', str(path))
+        self.assertEqual(result['baseline']['revision'], sha)
+        self.assertEqual(result['baseline_selection'], 'explicit')
+        self.assertEqual(result['assessment'], 'failed-or-incomplete')
+        self.assertEqual(result['comparison']['gitlab']['deltas']['errors'], 1)
+        self.assertEqual(result['comparison']['github']['deltas']['report_duration_seconds'], 125)
+        self.assertEqual(result['artifacts'][0]['outer_seal'], 'missing')
+        self.assertEqual(result['artifacts'][0]['signature'], 'absent')
+        self.assertEqual((self.root / 'latest.json').read_bytes(), before)
+
+    def test_diagnose_uses_ancestry_not_download_order(self):
+        sha, path = self.successful_baseline()
+        with patch.object(mod, 'first_parent_ancestors', return_value=[sha]):
+            result = self.invoke('diagnose')
+        self.assertEqual(result['baseline']['revision'], sha)
+        self.assertEqual(result['baseline_selection'], 'first-parent-ancestor')
+        with patch.object(mod, 'first_parent_ancestors', return_value=[]):
+            self.assertIsNone(self.invoke('diagnose')['baseline'])
+        self.assertEqual(self.invoke('diagnose', '--no-baseline')['baseline_selection'], 'disabled')
+
+    def test_diagnose_refuses_invalid_explicit_baseline_and_marks_missing_provider(self):
+        sha, path = self.successful_baseline()
+        data = json.loads(path.read_text())
+        data['artifacts'].pop()
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Baseline lacks successful'):
+            self.invoke('diagnose', '--baseline-manifest', str(path))
+        current = self.root / SHA / 'manifest.json'
+        data = json.loads(current.read_text())
+        data['artifacts'].pop()
+        current.write_text(json.dumps(data))
+        result = self.invoke('diagnose', '--no-baseline')
+        self.assertEqual(result['missing_providers'], ['gitlab'])
+        self.assertEqual(result['assessment'], 'incomplete-selection')
+
+    def test_identical_harness_excerpts_preserve_alternate_source(self):
+        run = 'run.fixture/'
+        report = {'global': {'status': 'Finished', 'error_count': 1},
+                  'errors': {'error_reports': {'1': {'error': 'failure'}}}}
+        log = 'header\nroot cause\n*** Error 1: failure\n'
+        entries = {run + 'environment.txt': SHA + '\n',
+                   run + 'report/report.yml': yaml.safe_dump(report),
+                   run + 'run_harness.sh.log': log,
+                   run + 'test-suite.log': 'different header\n' + log}
+        self.replace_archive('gitlab', entries)
+        deduped = self.invoke('failure_logs', '--tail', '2')['failures'][0]['logs']
+        self.assertEqual(len(deduped), 1)
+        self.assertEqual(deduped[0]['log_path'], run + 'run_harness.sh.log')
+        self.assertEqual(deduped[0]['also_in'][0]['log_path'], run + 'test-suite.log')
+        self.assertNotEqual(deduped[0]['size_bytes'], deduped[0]['also_in'][0]['size_bytes'])
+        # Distinct text (and distinct truncation metadata) must remain visible.
+        entries[run + 'test-suite.log'] = 'another cause\n*** Error 1: failure\n'
+        self.replace_archive('gitlab', entries)
+        self.assertEqual(len(self.invoke('failure_logs')['failures'][0]['logs']), 2)
+        self.assertEqual(len(self.invoke('failure_logs', '--summary')['failures'][0]['logs']), 2)
+        self.assertEqual(len(self.invoke('logs', 'gitlab', 'test-suite')['logs']), 1)
+
+    def test_native_anchors_exclude_later_expected_error_messages(self):
+        report = {'global': {'status': 'Finished', 'error_count': 2},
+                  'errors': {'error_reports': {
+                      '1': {'error': 'actual failure', 'module_name': 'a.t'},
+                      '2': {'error': 'other failure', 'module_name': 'b.t'},
+                  }}}
+        run = 'run.fixture/'
+        log = ('prelude\nactual root cause\n*** Error 1: actual failure (a.t)\nassertion details\n'
+               + 'unrelated\n' * 40 + 'workflow: *** Error: expected negative test\n' * 100)
+        self.replace_archive('gitlab', {
+            run + 'environment.txt': SHA + '\n',
+            run + 'report/report.yml': yaml.safe_dump(report),
+            run + 'make-check.exit-code.txt': '2\n',
+            run + 'run_harness.sh.log': log,
+        })
+        excerpt = self.invoke('failure_logs', '--tail', '30')['failures'][0]['logs'][0]
+        self.assertEqual(excerpt['selection'], 'native-assertion-anchors')
+        self.assertEqual(excerpt['matched_assertion_ids'], ['1'])
+        self.assertEqual(excerpt['unmatched_assertion_ids'], ['2'])
+        self.assertIn('actual root cause', excerpt['text'])
+        self.assertNotIn('expected negative test', excerpt['text'])
+        explicit = self.invoke('failure_logs', '--contains', 'negative test', '--tail', '1')['failures'][0]['logs'][0]
+        self.assertEqual(explicit['selection'], 'explicit-literal')
+        self.assertIn('expected negative test', explicit['text'])
+        self.replace_archive('gitlab', {
+            run + 'environment.txt': SHA + '\n',
+            run + 'report/report.yml': yaml.safe_dump(report),
+            run + 'run_harness.sh.log': 'workflow: *** Error: old format\n',
+        })
+        fallback = self.invoke('failure_logs')['failures'][0]['logs'][0]
+        self.assertEqual(fallback['selection'], 'unattributed-harness-context')
+        self.assertEqual(fallback['unmatched_assertion_ids'], ['1', '2'])
+        self.assertIn('old format', fallback['text'])
+
+    def test_context_merges_windows_and_preserves_bounds(self):
+        self.replace_archive('github', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/build.log': 'outside\nbefore\nMATCH one\nbetween\nMATCH two\nafter\noutside\n',
+        })
+        result = self.invoke('logs', 'github', 'build', '--contains', 'MATCH', '--context', '1')['logs'][0]
+        self.assertEqual(result['text'], 'before\nMATCH one\nbetween\nMATCH two\nafter\n')
+        self.assertEqual(result['matched_fragments'], 2)
+        self.assertFalse(result['truncated'])
+        bounded = self.invoke('logs', 'github', 'build', '--contains', 'MATCH', '--context', '1', '--tail', '2')['logs'][0]
+        self.assertEqual(bounded['text'], 'MATCH two\nafter\n')
+        self.assertTrue(bounded['truncated'])
+        for args in (['logs', 'github', 'build', '--context', '2'],
+                     ['logs', 'github', 'build', '--contains', 'MATCH', '--context', '101']):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                mod.main([*args, '--directory', str(self.root)])
+
+    def test_text_summary_and_secure_output(self):
+        def raw(*args):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(mod.main([*args, '--directory', str(self.root)]), 0)
+            return output.getvalue()
+        self.replace_archive('gitlab', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/report/report.yml': 'global: {status: Finished, error_count: 1}\n',
+            'run.fixture/make-check.exit-code.txt': '2\n',
+            'run.fixture/make-check.log': 'first\nsecond\x1b[2J\n',
+        })
+        text = raw('logs', 'gitlab', 'make-check', '--format', 'text')
+        self.assertIn('first\nsecond', text)
+        self.assertNotIn('\x1b', text)
+        self.assertIn(r'\x1b[2J', text)
+        with patch.object(mod, 'log_excerpt', side_effect=AssertionError('summary read log')):
+            summary = self.invoke('diagnose', '--summary', '--no-baseline')
+            self.assertTrue(summary['summary'])
+            self.assertEqual(summary['assessment'], 'failed-or-incomplete')
+            self.assertEqual(summary['failures'][0]['failed_stages'][0]['exit_code'], 2)
+            self.assertNotIn('text', summary['failures'][0]['logs'][0])
+            self.assertNotIn('stages', summary['records'][0])
+            self.assertIn('Failed stage: make-check exit: 2', raw('diagnose', '--format', 'text', '--summary', '--no-baseline'))
+        with tempfile.TemporaryDirectory() as outside:
+            path = Path(outside) / 'diagnosis.json'
+            self.assertEqual(raw('diagnose', '--summary', '--output', str(path), '--no-baseline'), '')
+            self.assertEqual(json.loads(path.read_text())['revision'], SHA)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            before = path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                raw('diagnose', '--output', str(path), '--no-baseline')
+            self.assertEqual(path.read_bytes(), before)
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'outside the artifact directory'):
+            raw('logs', '--output', str(self.root / 'new.json'))
 
     def test_modified_archive_is_rejected(self):
         path = self.root / SHA / 'github/full/artifact-100.zip'

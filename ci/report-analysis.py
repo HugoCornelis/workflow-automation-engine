@@ -5,13 +5,18 @@ The native YAML report remains authoritative. This interface emits bounded JSON
 summaries from the artifact bundles already downloaded with automation-workflow.
 """
 import argparse
+from collections import deque
 from datetime import datetime
 import importlib.util
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import re
 import sys
+import stat
+import subprocess
 import zipfile
+import unicodedata
 
 import yaml
 
@@ -55,7 +60,7 @@ def failed_stages(record):
     return [stage for stage in record['stages'] if stage['exit_code'] != 0]
 
 
-def read_selection(directory, manifest_file):
+def verified_manifest(directory, manifest_file, *, require_ci_seal=False, ci_public_key=None):
     directory = directory.resolve()
     if not manifest_file.resolve().is_relative_to(directory):
         raise artifacts.ArtifactError('Manifest outside artifact directory')
@@ -65,10 +70,17 @@ def read_selection(directory, manifest_file):
         header = json.load(stream)
     if header.get('revision') != manifest_file.parent.name:
         raise artifacts.ArtifactError('Manifest revision does not match its directory')
-    manifest = artifacts.artifact_verify(manifest_file)
+    return artifacts.artifact_verify(manifest_file, require_ci_seal=require_ci_seal,
+                                     ci_public_key=ci_public_key)
+
+
+def read_selection(directory, manifest_file, *, manifest=None, include_sources=False):
+    if manifest is None:
+        manifest = verified_manifest(directory, manifest_file)
     records = []
     for item in manifest['artifacts']:
         archive = manifest_file.parent / item['file']
+        start_index = len(records)
         with zipfile.ZipFile(archive) as bundle:
             # A negative probe is deliberately rejected; do not confuse its
             # expected failures with the selected test execution.
@@ -139,6 +151,9 @@ def read_selection(directory, manifest_file):
                     'report_path': name,
                     **run_diagnostics(bundle, name[:-len('/report/report.yml')]),
                 })
+        if include_sources:
+            for record in records[start_index:]:
+                record['archive_file'] = item['file']
     return {'revision': manifest['revision'], 'records': records}
 
 
@@ -151,7 +166,7 @@ def latest_manifest(directory):
     manifest = directory / latest['manifest']
     if not manifest.resolve().is_relative_to((directory / sha).resolve()):
         raise artifacts.ArtifactError('Unsafe latest manifest path')
-    return manifest
+    return explicit_manifest(directory, manifest)
 
 
 def explicit_manifest(directory, argument):
@@ -193,9 +208,487 @@ def selections(directory, last, manifest=None):
     return chosen
 
 
+# Log output is data, never executed or extracted. JSON escapes control characters.
+MAX_EXCERPT_BYTES = 64 * 1024
+MAX_LOG_EXCERPTS = 100
+
+
+def selected_items(manifest, args):
+    return [item for item in manifest['artifacts']
+            if item['profile'] == args.profile and
+            (not args.provider or item['provider'] in args.provider)]
+
+
+def log_inventory(bundle):
+    """Return primary logs, including bootstrap and harness logs, not probes."""
+    names = set()
+    logs = {}
+    for info in bundle.infolist():
+        name = info.filename
+        path = PurePosixPath(name)
+        if (name in names or path.is_absolute() or '..' in path.parts or
+                '\\' in name or re.match(r'^[A-Za-z]:', name) or
+                stat.S_ISLNK(info.external_attr >> 16)):
+            raise artifacts.ArtifactError(f'Unsafe or duplicate ZIP member: {name}')
+        names.add(name)
+        if not info.is_dir() and name.endswith('.log') and 'negative-probe' not in path.parts:
+            logs[name] = info
+    return logs
+
+
+def log_excerpt(bundle, info, tail, contains=None, context=0, *, matcher=None):
+    """Search the whole member, keeping bounded, merged context windows.
+
+    ``tail`` bounds all returned fragments, including context. Long lines
+    are read in bounded fragments. The newest selected fragments are retained.
+    A matcher is internal (never a user-supplied regular expression).
+    """
+    kept = deque()
+    history = deque(maxlen=context)
+    size = 0
+    dropped = False
+    matches = 0
+    last_emitted = -1
+    after = 0
+    filtered = contains is not None or matcher is not None
+
+    def retain(index, line):
+        nonlocal size, dropped, last_emitted
+        if index <= last_emitted:
+            return
+        last_emitted = index
+        kept.append(line)
+        size += len(line)
+        while len(kept) > tail or size > MAX_EXCERPT_BYTES:
+            size -= len(kept.popleft())
+            dropped = True
+
+    with bundle.open(info) as stream:
+        if not filtered and info.file_size > MAX_EXCERPT_BYTES:
+            stream.seek(info.file_size - MAX_EXCERPT_BYTES)
+            dropped = True
+        index = 0
+        while True:
+            line = stream.readline(MAX_EXCERPT_BYTES)
+            if not line:
+                break
+            if not filtered:
+                retain(index, line)
+            else:
+                decoded = line.decode('utf-8', 'replace')
+                matched = matcher(decoded) if matcher is not None else contains in decoded
+                if matched:
+                    matches += 1
+                    for prior, fragment in history:
+                        retain(prior, fragment)
+                    retain(index, line)
+                    after = context
+                elif after:
+                    retain(index, line)
+                    after -= 1
+                history.append((index, line))
+            index += 1
+    result = {'text': b''.join(kept).decode('utf-8', 'replace'),
+              'truncated': dropped, 'contains': contains,
+              'matched_fragments': matches if filtered else None}
+    if context:
+        result['context'] = context
+    return result
+
+
+def log_record(item, name, info):
+    return {'provider': item['provider'], 'profile': item['profile'],
+            'archive_file': item['file'], 'log_path': name,
+            'size_bytes': info.file_size}
+
+
+def archived_logs(manifest_file, manifest, args):
+    logs = []
+    items = selected_items(manifest, args)
+    if not items:
+        raise artifacts.ArtifactError('No matching artifact in selected manifest')
+    for item in items:
+        with zipfile.ZipFile(manifest_file.parent / item['file']) as bundle:
+            for name, info in sorted(log_inventory(bundle).items()):
+                if args.log and args.log not in (name, PurePosixPath(name).name,
+                                                 PurePosixPath(name).stem):
+                    continue
+                record = log_record(item, name, info)
+                if args.log and not args.summary:
+                    if len(logs) >= MAX_LOG_EXCERPTS:
+                        raise artifacts.ArtifactError('Too many matching logs; narrow the selection')
+                    record.update(log_excerpt(bundle, info, args.tail, args.contains, args.context or 0))
+                logs.append(record)
+    if args.log and not logs:
+        raise artifacts.ArtifactError(f'No archived log matches {args.log!r}')
+    return {'revision': manifest['revision'], 'logs': logs}
+
+
+
+def record_failed(record):
+    return bool(record['error_count'] or record['status'] != 'Finished' or
+                failed_stages(record) or record['exit_code'] not in (None, 0) or
+                record['run_status'] != 'success' or
+                record['job_status'] not in ('success', 'available'))
+
+
+def native_failure_excerpt(bundle, info, record, args):
+    """Use native report error IDs and messages to locate failure anchors.
+
+    This is correlation with the harness diagnostic, not authentication of
+    the text or a claim that adjacent lines caused the assertion failure.
+    Older/unrecognizable logs fall back to explicitly unattributed matching.
+    """
+    if args.contains is not None:
+        return log_excerpt(bundle, info, args.tail, args.contains, args.context or 0) | {
+            'selection': 'explicit-literal'}
+    anchors = {}
+    for error in record['errors']:
+        if error['id'] is not None and error['error']:
+            anchors[str(error['id'])] = f"*** Error {error['id']}: {error['error']}"
+    matched_ids = set()
+
+    def matches(line):
+        line = line.rstrip('\r\n')
+        for identifier, anchor in anchors.items():
+            if line == anchor or line.startswith(anchor + ' ('):
+                matched_ids.add(identifier)
+                return True
+        return False
+
+    if anchors:
+        # Failure output can precede the assertion banner. Include nearby
+        # command diagnostics without scanning generic expected-error tests.
+        context = 10 if args.context is None else args.context
+        result = log_excerpt(bundle, info, args.tail, context=context, matcher=matches)
+        if matched_ids:
+            return result | {'selection': 'native-assertion-anchors',
+                             'matched_assertion_ids': sorted(matched_ids),
+                             'unmatched_assertion_ids': sorted(set(anchors) - matched_ids)}
+    result = log_excerpt(bundle, info, args.tail, '*** Error', args.context or 0)
+    if not result['text']:
+        result = log_excerpt(bundle, info, args.tail)
+    return result | {'selection': 'unattributed-harness-context',
+                     'matched_assertion_ids': [], 'unmatched_assertion_ids': sorted(anchors)}
+
+
+def deduplicate_harness_excerpts(logs):
+    """Coalesce equal returned harness excerpts within one run only.
+
+    This is not a claim that the complete archive members are equal. Keep
+    alternate member paths and sizes so users can retrieve either original.
+    Distinct diagnostics and empty/summary-only excerpts are never discarded.
+    """
+    retained = []
+    prior = {}
+    for entry in logs:
+        if entry['reason'] != 'native-harness' or not entry.get('text'):
+            retained.append(entry)
+            continue
+        key = json.dumps({k: v for k, v in entry.items() if k not in ('log_path', 'size_bytes')},
+                         sort_keys=True)
+        if key in prior:
+            prior[key].setdefault('also_in', []).append({
+                'log_path': entry['log_path'], 'size_bytes': entry['size_bytes']})
+        else:
+            prior[key] = entry
+            retained.append(entry)
+    return retained
+
+
+def failure_log_records(manifest_file, manifest, records, args):
+    """Associate stage failures with actual archive members, not guessed paths."""
+    failures = []
+    excerpt_count = 0
+    for item in selected_items(manifest, args):
+        with zipfile.ZipFile(manifest_file.parent / item['file']) as bundle:
+            inventory = log_inventory(bundle)
+            for record in records:
+                if record['archive_file'] != item['file'] or not record_failed(record):
+                    continue
+                run = record['run_path']
+                prefix = run + '/' if run else ''
+                wanted = {}
+                missing = []
+                stages = failed_stages(record)
+                for stage in stages:
+                    name = stage['log_path']
+                    if name is None or name not in inventory:
+                        missing.append(stage['stage'])
+                    else:
+                        wanted[name] = ('failed-stage', args.contains)
+                if record['error_count'] or any(s['stage'] == 'make-check' for s in stages):
+                    for leaf in ('run_harness.sh.log', 'test-suite.log'):
+                        name = prefix + leaf
+                        if name in inventory:
+                            # make-check.log often contains only Automake's summary.
+                            # The assertion diagnostic may occur thousands of lines
+                            # before the end of the actual harness log.
+                            wanted.setdefault(name, ('native-harness', args.contains or '*** Error'))
+                        else:
+                            missing.append(leaf)
+                if not wanted and not stages:
+                    # No stage evidence: expose bootstrap or run-local logs as
+                    # context, without claiming they identify the failed stage.
+                    for name in sorted(inventory):
+                        parent = str(PurePosixPath(name).parent)
+                        if parent in ('.', 'ci-results') or (run and parent == run):
+                            wanted[name] = ('unattributed-context', args.contains)
+                logs = []
+                for name, (reason, contains) in wanted.items():
+                    if args.summary:
+                        logs.append(log_record(item, name, inventory[name]) | {'reason': reason})
+                        continue
+                    if excerpt_count >= MAX_LOG_EXCERPTS:
+                        raise artifacts.ArtifactError('Too many failure logs; narrow provider/profile selection')
+                    excerpt_count += 1
+                    info = inventory[name]
+                    if reason == 'native-harness':
+                        result = native_failure_excerpt(bundle, info, record, args)
+                    else:
+                        result = log_excerpt(bundle, info, args.tail, contains, args.context or 0)
+                    logs.append(log_record(item, name, info) | {'reason': reason} | result)
+                failures.append({k: record[k] for k in ('provider', 'profile', 'archive_file',
+                                 'run_path', 'run_status', 'job_status', 'status', 'exit_code',
+                                 'error_count', 'errors')} | {'failed_stages': stages,
+                                 'missing_logs': missing, 'logs': deduplicate_harness_excerpts(logs)})
+    return failures
+
+
+
+def selected_records(directory, manifest_file, manifest, args):
+    selection = read_selection(directory, manifest_file, manifest=manifest, include_sources=True)
+    return [r for r in selection['records'] if r['profile'] == args.profile and
+            (not args.provider or r['provider'] in args.provider)]
+
+
+def evidence_status(manifest_file, manifest, args):
+    result = []
+    for item in selected_items(manifest, args):
+        with zipfile.ZipFile(manifest_file.parent / item['file']) as bundle:
+            log_inventory(bundle)  # reject ambiguous/unsafe archive paths
+            names = set(bundle.namelist())
+        seal = bool({'ci-evidence-manifest.json', 'ci-results/ci-evidence-manifest.json'} & names)
+        signature = bool({'ci-evidence-manifest.sig', 'ci-results/ci-evidence-manifest.sig'} & names)
+        result.append({'provider': item['provider'], 'profile': item['profile'],
+                       'archive_file': item['file'], 'run_id': item.get('run_id'),
+                       'artifact_id': item.get('artifact_id'), 'run_status': item['run_status'],
+                       'job_status': item['job_status'], 'archive_integrity': 'verified',
+                       'embedded_revision_verified': item.get('embedded_revision_verified', True),
+                       'outer_seal': 'verified' if seal else 'missing',
+                       'signature': ('verified' if args.ci_public_key else
+                                     'present-unverified' if signature else 'absent')})
+    return result
+
+
+def known_success(records, providers):
+    return (set(r['provider'] for r in records) == set(providers) and
+            all(not record_failed(r) and r['exit_code'] == 0 and
+                r['error_count'] == 0 and r['executed'] is not None for r in records))
+
+
+def first_parent_ancestors(revision):
+    # Download order is not commit order. Only infer a historical baseline
+    # from source history that is actually available in this checkout.
+    if not re.fullmatch(r'[0-9a-f]{40}', revision):
+        return []
+    try:
+        command = subprocess.run(['git', '-C', str(ROOT), 'rev-list', '--first-parent',
+                                  '--max-count=1001', revision], capture_output=True,
+                                 text=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return command.stdout.splitlines()[1:]
+
+
+def baseline_selection(directory, current, args, providers):
+    if args.no_baseline:
+        return None, [], 'disabled'
+    explicit = args.baseline_manifest is not None
+    if explicit:
+        candidates = [explicit_manifest(directory, args.baseline_manifest)]
+    else:
+        ancestors = first_parent_ancestors(current['revision'])
+        # At most 50 candidate manifests, most recent first-parent revision
+        # first. Multiple downloads of a revision may cover different profiles.
+        candidates = []
+        for sha in ancestors:
+            paths = sorted((directory / sha).glob('manifest*.json'),
+                           key=lambda p: p.stat().st_mtime, reverse=True)
+            candidates.extend(paths)
+            if len(candidates) >= 50:
+                break
+        candidates = candidates[:50]
+    rejected = []
+    for path in candidates:
+        try:
+            path = explicit_manifest(directory, path)
+            manifest = verified_manifest(directory, path, require_ci_seal=args.require_ci_seal,
+                                         ci_public_key=args.ci_public_key)
+            if manifest['revision'] == current['revision']:
+                raise artifacts.ArtifactError('Baseline must be a different revision')
+            records = selected_records(directory, path, manifest, args)
+            if not known_success(records, providers):
+                raise artifacts.ArtifactError('Baseline lacks successful complete reports for the requested providers/profile')
+            return {'revision': manifest['revision'], 'manifest': str(path.relative_to(directory)),
+                    'records': records}, rejected, 'explicit' if explicit else 'first-parent-ancestor'
+        except (artifacts.ArtifactError, OSError, ValueError, zipfile.BadZipFile, yaml.YAMLError) as exc:
+            if explicit:
+                raise
+            rejected.append({'manifest': str(path), 'reason': str(exc)})
+    return None, rejected, 'no verified successful local ancestor found'
+
+
+def aggregate(records):
+    def total(key):
+        values = [r[key] for r in records]
+        return round(sum(values), 3) if values and all(isinstance(v, (int, float)) for v in values) else None
+    return {'runs': len(records), 'discovered': total('discovered'), 'executed': total('executed'),
+            'errors': total('error_count'), 'report_duration_seconds': total('duration_seconds'),
+            'failed_stages': sorted({s['stage'] for r in records for s in failed_stages(r)})}
+
+
+def diagnose(directory, manifest_file, manifest, records, args):
+    providers = set(args.provider or ('github', 'gitlab'))
+    available = {r['provider'] for r in records}
+    baseline, rejected, method = baseline_selection(directory, manifest, args, providers)
+    comparison = {}
+    for provider in sorted(providers):
+        now = aggregate([r for r in records if r['provider'] == provider])
+        entry = {'current': now}
+        if baseline:
+            before = aggregate([r for r in baseline['records'] if r['provider'] == provider])
+            entry['baseline'] = before
+            entry['deltas'] = {key: round(now[key] - before[key], 3)
+                               if now[key] is not None and before[key] is not None else None
+                               for key in ('discovered', 'executed', 'errors', 'report_duration_seconds')}
+            duration = before['report_duration_seconds']
+            delta = entry['deltas']['report_duration_seconds']
+            entry['report_duration_change_percent'] = round(100 * delta / duration, 2) if duration and delta is not None else None
+        comparison[provider] = entry
+    failures = failure_log_records(manifest_file, manifest, records, args)
+    return {'revision': manifest['revision'], 'manifest': str(manifest_file.relative_to(directory)),
+            'profile': args.profile, 'missing_providers': sorted(providers - available),
+            'assessment': ('incomplete-selection' if providers - available else
+                           'passed' if known_success(records, providers) else 'failed-or-incomplete'),
+            'artifacts': evidence_status(manifest_file, manifest, args),
+            'records': [r | {'module_timings': r.get('module_timings', [])[:10]} for r in records],
+            'failures': failures, 'comparison': comparison,
+            'baseline': ({k: v for k, v in baseline.items() if k != 'records'} if baseline else None),
+            'baseline_selection': method, 'rejected_baselines': rejected,
+            'notes': ['Archive integrity and report availability do not establish completeness of testing or approval.',
+                      'Timing comparison uses summed native report elapsed durations, not provider job wall time.',
+                      'Stage execution outcomes are observed exit codes; missing stages are not inferred as passed or blocked.']}
+
+
+def text_value(value):
+    """Display untrusted strings without allowing terminal control sequences."""
+    if value is None:
+        return 'unknown'
+    return ''.join(ch if ch in '\n\t' or unicodedata.category(ch)[0] != 'C'
+                   else ch.encode('unicode_escape').decode('ascii') for ch in str(value))
+
+
+def render_text(command, answer, summary=False):
+    lines = []
+
+    def emit(*parts):
+        lines.append(' '.join(text_value(part) for part in parts))
+
+    def logs(entries):
+        for entry in entries:
+            emit(f"  {entry['provider']}/{entry['profile']}", entry['log_path'],
+                 f"({entry['size_bytes']} bytes)", entry.get('reason', ''))
+            for alternate in entry.get('also_in', []):
+                emit('    Same excerpt in:', alternate['log_path'], f"({alternate['size_bytes']} bytes)")
+            if not summary and 'text' in entry:
+                if entry.get('truncated'):
+                    emit('    [excerpt truncated]')
+                if entry.get('selection'):
+                    emit('    Selection:', entry['selection'])
+                if 'matched_assertion_ids' in entry:
+                    emit('    Assertion IDs matched in source:', ', '.join(entry['matched_assertion_ids']) or 'none',
+                         '| unmatched:', ', '.join(entry['unmatched_assertion_ids']) or 'none')
+                if entry.get('contains') is not None:
+                    emit('    Filter:', entry['contains'], f"({entry['matched_fragments']} matching fragments)")
+                emit(entry['text'].rstrip('\n') or '[no matching text]')
+
+    emit('Revision:', answer['revision'])
+    if command == 'logs':
+        emit(f"Archived logs: {len(answer['logs'])}")
+        logs(answer['logs'])
+        return '\n'.join(lines) + '\n'
+    if command == 'diagnose':
+        emit('Assessment:', answer['assessment'], '| Profile:', answer['profile'])
+        if answer['missing_providers']:
+            emit('Missing providers:', ', '.join(answer['missing_providers']))
+        for item in answer['artifacts']:
+            emit(item['provider'], 'run:', item['run_id'], 'status:', item['run_status'],
+                 '| archive:', item['archive_integrity'], '| seal:', item['outer_seal'],
+                 '| signature:', item['signature'], '| embedded revision:', item['embedded_revision_verified'])
+        emit('Baseline:', answer['baseline']['revision'] if answer['baseline'] else 'unavailable',
+             f"({answer['baseline_selection']})")
+        for provider, comparison in answer['comparison'].items():
+            now = comparison['current']
+            emit(provider, '| runs:', now['runs'], '| discovered:', now['discovered'],
+                 '| executed:', now['executed'], '| errors:', now['errors'],
+                 '| report seconds:', now['report_duration_seconds'])
+            if 'deltas' in comparison:
+                emit('  Delta (current minus baseline):', ', '.join(f'{k}={text_value(v)}' for k, v in comparison['deltas'].items()))
+        if not summary:
+            for record in answer['records']:
+                emit(record['provider'], 'run:', record['run_path'], 'status:', record['status'],
+                     'exit:', record['exit_code'])
+                for stage in record['stages']:
+                    emit('  Stage:', stage['stage'], 'exit:', stage['exit_code'])
+                for timing in record['module_timings']:
+                    emit('  Timing:', timing['module'], timing['assertion_seconds'], 'assertion seconds')
+            for rejected in answer['rejected_baselines']:
+                emit('Rejected baseline:', rejected['manifest'], rejected['reason'])
+    emit(f"Failed/incomplete runs: {len(answer['failures'])}")
+    for failure in answer['failures']:
+        emit(f"{failure['provider']}/{failure['profile']}", 'run:', failure['run_path'],
+             'status:', failure['status'], 'exit:', failure['exit_code'], 'assertion errors:', failure['error_count'])
+        for stage in failure['failed_stages']:
+            emit('  Failed stage:', stage['stage'], 'exit:', stage['exit_code'])
+        for error in failure['errors']:
+            emit('  Assertion:', error['id'], error['module'], error['description'], '|', error['error'])
+        if failure['missing_logs']:
+            emit('  Missing logs:', ', '.join(failure['missing_logs']))
+        if not summary:
+            logs(failure['logs'])
+    for note in answer.get('notes', []):
+        emit('Note:', note)
+    return '\n'.join(lines) + '\n'
+
+
+def emit_answer(command, answer, args, directory):
+    if args.summary:
+        # JSON remains structured. Omit only verbose detail, not evidence
+        # status, failed assertions, failed stages or comparison results.
+        for record in answer.get('records', []):
+            record.pop('module_timings', None)
+            record.pop('stages', None)
+        answer['summary'] = True
+    payload = (render_text(command, answer, args.summary) if args.format == 'text'
+               else json.dumps(answer, indent=2, sort_keys=True) + '\n')
+    if args.output is None:
+        print(payload, end='')
+        return
+    # Do not overwrite an existing report or mutate downloaded evidence.
+    output = args.output.expanduser()
+    if output.resolve().is_relative_to(directory):
+        raise artifacts.ArtifactError('Diagnostic output must be outside the artifact directory')
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as stream:
+        stream.write(payload)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings'))
+    parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings', 'logs', 'failure_logs', 'diagnose'))
+    parser.add_argument('log_provider', nargs='?', choices=('github', 'gitlab'),
+                        help='Optional positional provider for logs')
+    parser.add_argument('log', nargs='?', help='Exact log name, stem or archive path for logs')
     parser.add_argument('--directory', type=Path, default=ROOT / 'ci-artifacts')
     parser.add_argument('--manifest', type=Path,
                         help='Use a previously downloaded selection; do not change latest.json')
@@ -203,7 +696,41 @@ def main(argv=None):
     parser.add_argument('--provider', action='append', choices=('github', 'gitlab'))
     parser.add_argument('--last', type=int, default=1, help='Recent distinct revisions (timings only)')
     parser.add_argument('--top', type=int, default=10, help='Slowest modules to show (timings only)')
-    args = parser.parse_args(argv)
+    parser.add_argument('--tail', type=int, default=100, help='Maximum log fragments per excerpt (1..2000)')
+    parser.add_argument('--context', type=int, help='Adjacent log fragments before and after a match (0..100)')
+    parser.add_argument('--contains', help='Literal log text filter (requires log selection)')
+    parser.add_argument('--require-ci-seal', action='store_true', help='Reject archives without an outer evidence seal')
+    parser.add_argument('--ci-public-key', type=Path, help='Require CI signature verified with this trusted key')
+    parser.add_argument('--format', choices=('json', 'text'), default='json', help='Diagnostic output format')
+    parser.add_argument('--summary', action='store_true', help='Omit verbose log excerpts and stage/timing detail')
+    parser.add_argument('--output', type=Path, help='Write to a new file outside the artifact directory')
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument('--baseline-manifest', type=Path, help='Explicit verified successful comparison baseline')
+    baseline.add_argument('--no-baseline', action='store_true', help='Do not search local history for a baseline')
+    # Python 3.10's parse_args can reject optional positionals following
+    # named options. Support both CLI argument orders (including adapter calls).
+    args = parser.parse_intermixed_args(argv)
+    if args.command not in ('logs', 'failure_logs', 'diagnose') and (args.format != 'json' or args.summary or args.output):
+        parser.error('Presentation options are for logs, failure_logs and diagnose')
+    if args.context is not None and (not 0 <= args.context <= 100 or args.summary or
+                                    args.command not in ('logs', 'failure_logs', 'diagnose') or
+                                    (args.command == 'logs' and args.contains is None)):
+        parser.error('--context must be 0..100 and requires log matching outside summary mode')
+    if args.summary and args.contains is not None:
+        parser.error('--summary cannot be combined with --contains')
+    if args.command != 'diagnose' and (args.baseline_manifest or args.no_baseline):
+        parser.error('Baseline options are for diagnose')
+    if not 1 <= args.tail <= 2000:
+        parser.error('--tail must be 1..2000')
+    if args.log_provider:
+        if args.command != 'logs' or args.provider:
+            parser.error('Positional provider is only for logs and cannot be combined with --provider')
+        args.provider = [args.log_provider]
+    if args.command not in ('logs', 'failure_logs', 'diagnose') and (args.tail != 100 or args.contains is not None
+                                   or args.require_ci_seal or args.ci_public_key):
+        parser.error('Log and evidence options are for logs, failure_logs and diagnose')
+    if args.contains is not None and (not args.contains or (args.command == 'logs' and not args.log)):
+        parser.error('--contains requires a selected log or failure_logs and nonempty text')
     if not 1 <= args.last <= 50 or not 1 <= args.top <= 100:
         parser.error('--last must be 1..50; --top must be 1..100')
     if args.command != 'timings' and (args.last != 1 or args.top != 10):
@@ -211,6 +738,23 @@ def main(argv=None):
     if args.manifest is not None and args.last != 1:
         parser.error('--manifest cannot be combined with --last other than 1')
     directory = args.directory.resolve()
+    if args.command in ('logs', 'failure_logs', 'diagnose'):
+        manifest_file = selections(directory, 1, args.manifest)[0]
+        manifest = verified_manifest(directory, manifest_file, require_ci_seal=args.require_ci_seal,
+                                     ci_public_key=args.ci_public_key)
+        if args.command == 'logs':
+            answer = archived_logs(manifest_file, manifest, args)
+        else:
+            records = selected_records(directory, manifest_file, manifest, args)
+            if not records:
+                raise artifacts.ArtifactError('No matching artifact in selected manifest')
+            if args.command == 'diagnose':
+                answer = diagnose(directory, manifest_file, manifest, records, args)
+            else:
+                answer = {'revision': manifest['revision'], 'failures':
+                          failure_log_records(manifest_file, manifest, records, args)}
+        emit_answer(args.command, answer, args, directory)
+        return 0
     results = []
     for manifest in selections(directory, args.last if args.command == 'timings' else 1,
                                args.manifest):

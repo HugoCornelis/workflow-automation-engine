@@ -339,3 +339,124 @@ The default download profiles **remain** smoke and regression. A full run can
 take longer than the downloader's default 30-minute polling timeout; set
 `--wait-timeout` accordingly. Both providers upload full-suite evidence on
 failure. Only the trusted integration branch runs the privileged full jobs.
+
+## Read archived CI logs
+
+`ci logs` is a read-only operation over locally downloaded artifacts. It
+verifies the selected manifest and archives before listing or reading logs;
+it does not require a valid native report and does not extract ZIP members.
+
+```sh
+automation-workflow ci logs
+automation-workflow ci logs github report-counters
+automation-workflow ci logs gitlab make-check
+automation-workflow ci logs github run_harness.sh.log -- --contains '*** Error' --tail 200
+```
+
+The first command lists archived log paths, sizes, provider, profile and
+archive identity. Select a provider and exact stage stem, basename or full
+archive member path to obtain JSON containing a text excerpt. All matching
+runs are retained (including serial Docker runs), rather than choosing an
+arbitrary log. The default is the last 100 lines/fragments; `--tail` accepts
+1..2000. `--contains` searches the entire log for literal text and returns
+matching fragments by default. Add `--context N` (0..100) to include adjacent
+fragments before and after each match; overlapping windows are merged.
+`--tail` bounds the combined matching and context fragments, so older
+windows may be truncated. Each excerpt is bounded to
+64 KiB of original bytes, with a truncation flag; UTF-8 decoding replaces
+invalid bytes. Expected negative-probe logs are excluded. Archived log text
+is untrusted data and may contain sensitive information: review before sharing.
+
+Use `--manifest PATH` to pin a historical selection without modifying
+`latest.json`, `--profile docker` for Docker runs, `--require-ci-seal` to
+require an outer seal, or `--ci-public-key PATH` to require its signature
+against a trusted public key. An ordinary archive checksum is not proof of
+authenticity. The standalone command is `python3 ci/report-analysis.py logs`.
+
+## Retrieve failure logs
+
+```sh
+automation-workflow ci failure_logs
+automation-workflow ci failure_logs -- --provider github --tail 200
+automation-workflow ci failure_logs -- --manifest ci-artifacts/FULL_SHA/manifest-ID.json
+```
+
+This returns the failed stages, native assertion details, and associated
+bounded log excerpts. For a failed `make-check` or native assertion, it also
+looks for `run_harness.sh.log` and `test-suite.log` in the same run; it first correlates native report error IDs and messages with the harness's
+`*** Error <id>: <message>` diagnostics. By default, ten adjacent fragments
+on either side are included (`--context N` overrides this). Matched and
+unmatched assertion IDs describe the complete searched log, not necessarily
+all the retained fragments. If no anchors match, generic `*** Error` matches
+or the tail are returned as explicitly unattributed context; expected errors
+may occur there. `--contains TEXT` overrides assertion correlation. Adjacent
+log text is contextual evidence, not proof of causal attribution. Missing expected logs are explicitly listed. For failures with
+no recorded failing stage, available bootstrap/run logs are labelled as
+unattributed context, not evidence of a particular cause. Expected negative
+probes are excluded. A successful selection returns an empty failure list.
+Within a run, identical nonempty native harness excerpts (including their
+selection and truncation metadata) are displayed once. `also_in` records the
+alternate log path and original byte size; this does not assert that the full
+logs are identical. Distinct excerpts are retained, and `ci logs` still lists
+and reads each original member independently.
+
+## Consolidated offline diagnostics
+
+```sh
+automation-workflow ci diagnose
+automation-workflow ci diagnose -- --manifest ci-artifacts/FAILED_SHA/manifest-ID.json
+automation-workflow ci diagnose -- --baseline-manifest ci-artifacts/GOOD_SHA/manifest-ID.json
+automation-workflow ci diagnose -- --provider github --no-baseline --tail 200
+```
+
+The JSON result includes provider/run identity, archive verification status,
+outer CI seal and trusted signature status, native report counters, recorded
+stage exit codes, failed assertions, bounded diagnostic logs and the slowest
+assertion groups. Missing providers are identified explicitly. The command
+never modifies the artifact selection or contacts a provider. Exit zero
+means the diagnostic operation completed, not that CI passed: check the
+`assessment`, `failures` and evidence status. Existing `ci status` remains the
+provider-status check.
+
+By default, the comparison baseline is the nearest locally downloaded
+successful first-parent ancestor of the selected revision, requiring the same
+profile and requested providers, finished native reports, zero native errors
+and recorded zero overall exit codes. Search is bounded to 1000 ancestors
+and 50 manifests. Invalid or incomplete candidates are reported and skipped.
+A baseline is unavailable if the relevant source history/artifacts are
+missing. Supply `--baseline-manifest PATH` to select an explicit verified
+successful revision instead (invalid explicit selections fail); use
+`--no-baseline` to disable discovery. Download time is not used to infer
+commit chronology. The per-provider deltas aggregate native report counts and
+elapsed durations; in multi-run suites these are sums, not job wall-clock
+measurements. Differences are observations, not proof of regressions or
+performance anomalies. The current command does not invent timing data for
+stages without recorded durations, or infer missing stage dependencies.
+
+As for `logs` and `failure_logs`, `--require-ci-seal` requires an outer seal
+and `--ci-public-key PATH` authenticates every selected manifest's archives
+against a supplied trusted key (including the baseline, if used). A signature
+without a trusted key is reported as present-unverified. None of these
+operations approves a safety claim or implies complete test coverage.
+
+### Interactive presentation and export
+
+JSON remains the default. The `logs`, `failure_logs` and `diagnose`
+operations also accept `--format text` for multiline terminal output,
+`--summary` to omit excerpts and verbose stage/timing details, and
+`--output FILE` to write the selected format to a new file without printing
+its contents. For example:
+
+```sh
+automation-workflow ci diagnose -- --format text --summary
+automation-workflow ci failure_logs -- --format text
+automation-workflow ci diagnose -- --output /tmp/diagnosis.json
+```
+
+Summary mode retains failure assertions, failed stages, evidence status and
+comparisons, but does not read log excerpts; it cannot be combined with
+`--contains`. Output files are created with owner-only permissions (subject
+to umask), outside the downloaded artifact directory, and existing paths are
+not overwritten. Text output escapes control characters except newlines and
+tabs; logs remain untrusted and may contain sensitive material. JSON remains
+suitable for machine consumption. No evidence or selection is modified.
