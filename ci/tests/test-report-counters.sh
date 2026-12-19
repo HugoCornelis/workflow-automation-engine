@@ -3,37 +3,139 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 root=$(mktemp -d "${TMPDIR:-/tmp}/vigilia-report-counters.XXXXXX")
-trap 'rm -rf -- "$root"' EXIT
+cleanup() {
+    local rc=$? log
+    if (( rc != 0 )); then
+        for log in "$root/execution.log" "$root/inspection.log"; do
+            if [[ -f $log ]]; then
+                printf '\n--- %s ---\n' "${log##*/}" >&2
+                cat -- "$log" >&2
+            fi
+        done
+    fi
+    rm -rf -- "$root"
+}
+trap cleanup EXIT
 export NEUROSPACES_HARNESS_OPTION_EMAIL=0
+export VIGILIA_COUNTER_FIXTURE_ROOT="$root"
+export VIGILIA_COUNTER_FIXTURE_MARKER="$root/executed"
+mkdir "$root/specifications"
 
-bin/vigilia --console-type linear --tags ci:smoke \
-  --regex-selector '20_vigilia/13_inspection_exit_code\.module\.yml$' \
+# Keep the expected counts independent of the evolving application test
+# library. Both modes discover four assertions; tags select different subsets.
+cat > "$root/vigilia.config" <<'CONFIG'
+return {
+    core_directory => './',
+    description => 'Isolated native report counter regression fixture',
+    tests_directory => "$ENV{VIGILIA_COUNTER_FIXTURE_ROOT}/specifications",
+    html_output_directory => "$ENV{VIGILIA_COUNTER_FIXTURE_ROOT}/html",
+    package => { name => 'report-counters-fixture', version => 'test' },
+};
+CONFIG
+
+cat > "$root/specifications/common.module.yml" <<'YAML'
+---
+name: common.module.yml
+description: Shared smoke and regression assertion
+tags: [ci:smoke, ci:regression]
+command_definitions:
+  - description: Run the common command
+    command: /bin/sh
+    arguments: [-c, 'printf "common\n" >> "$VIGILIA_COUNTER_FIXTURE_MARKER"']
+    command_tests:
+      - description: Common exit status
+        exit_code: 0
+        timeout: 10
+YAML
+
+cat > "$root/specifications/regression.module.yml" <<'YAML'
+---
+name: regression.module.yml
+description: Regression-only assertions
+tags: [ci:regression]
+command_definitions:
+  - description: First regression command
+    command: /bin/sh
+    arguments: [-c, 'printf "regression-1\n" >> "$VIGILIA_COUNTER_FIXTURE_MARKER"']
+    command_tests:
+      - description: First regression exit status
+        exit_code: 0
+        timeout: 10
+  - description: Second regression command
+    command: /bin/sh
+    arguments: [-c, 'printf "regression-2\n" >> "$VIGILIA_COUNTER_FIXTURE_MARKER"']
+    command_tests:
+      - description: Second regression exit status
+        exit_code: 0
+        timeout: 10
+YAML
+
+cat > "$root/specifications/manual.module.yml" <<'YAML'
+---
+name: manual.module.yml
+description: Excluded from both CI selections
+tags: [manual]
+command_definitions:
+  - description: Run the manual command
+    command: /bin/sh
+    arguments: [-c, 'printf "manual\n" >> "$VIGILIA_COUNTER_FIXTURE_MARKER"']
+    command_tests:
+      - description: Manual exit status
+        exit_code: 0
+        timeout: 10
+YAML
+
+bin/vigilia --config-filename "$root/vigilia.config" \
+  --console-type linear --tags ci:smoke \
   --reporting-directory "$root/execution" > "$root/execution.log" 2>&1
 
-bin/vigilia --console-type linear --tags ci:regression \
-  --show-modules \
+if [[ ! -f $VIGILIA_COUNTER_FIXTURE_MARKER ]] ||
+   ! cmp -s "$VIGILIA_COUNTER_FIXTURE_MARKER" <(printf 'common\n'); then
+    echo 'Execution did not run exactly the smoke command' >&2
+    exit 1
+fi
+rm -- "$VIGILIA_COUNTER_FIXTURE_MARKER"
+
+bin/vigilia --config-filename "$root/vigilia.config" \
+  --console-type linear --tags ci:regression --show-modules \
   --reporting-directory "$root/inspection" > "$root/inspection.log" 2>&1
 
+if [[ -e $VIGILIA_COUNTER_FIXTURE_MARKER ]]; then
+    echo 'Inspection unexpectedly executed a command' >&2
+    exit 1
+fi
+
 perl -MYAML::PP -e '
+    sub check_count {
+        my ($mode, $c, $field, $key, $expected) = @_;
+        my $actual = $c->{$field}->{$key};
+        die "$mode: $field.$key expected $expected, got "
+            . (defined $actual ? $actual : "<missing>") . "\n"
+            unless defined($actual) && !ref($actual)
+                && $actual =~ /\A[0-9]+\z/ && $actual == $expected;
+    }
     for my $mode (qw(execution inspection)) {
         my $report = YAML::PP::LoadFile("$ARGV[0]/$mode/report.yml");
         my $global = $report->{global};
-        die "incomplete report\n" unless $global->{status} eq "Finished";
+        die "$mode: incomplete report\n" unless $global->{status} eq "Finished";
+        die "$mode: unexpected errors\n" unless $global->{error_count} == 0;
         my $c = $global->{test_counters};
+        my %discovered = (module_definition => 3, command_definition => 4, command_test => 4);
+        my %selected = $mode eq "execution"
+            ? (module_definition => 1, command_definition => 1, command_test => 1)
+            : (module_definition => 2, command_definition => 3, command_test => 3);
         for my $k (qw(module_definition command_definition command_test)) {
-            die "legacy counter changed\n" unless
-                $c->{expected_totals}->{$k} == $c->{discovered_totals}->{$k};
-            die "processed counter changed\n" unless
-                $c->{processed_totals}->{$k} == $c->{current}->{$k};
+            for my $field (qw(expected_totals discovered_totals)) {
+                check_count($mode, $c, $field, $k, $discovered{$k});
+            }
+            for my $field (qw(selected_totals current processed_totals)) {
+                check_count($mode, $c, $field, $k, $selected{$k});
+            }
+            check_count($mode, $c, "executed_totals", $k,
+                $mode eq "execution" ? $selected{$k} : 0);
         }
-        my $tests = $mode eq "execution" ? 1 : 18; # includes evidence and assurance workflow regressions
-        die "incorrect selected test count\n" unless
-            $c->{selected_totals}->{command_test} == $tests;
-        die "incorrect processed test count\n" unless
-            $c->{current}->{command_test} == $tests;
-        die "incorrect executed test count\n" unless
-            $c->{executed_totals}->{command_test} == ($mode eq "execution" ? $tests : 0);
-        die "incorrect requested tags\n" unless
+        die "$mode: incorrect requested tags\n" unless
+            @{$global->{selection}->{requested_tags}} == 1 &&
             $global->{selection}->{requested_tags}->[0] eq
                 ($mode eq "execution" ? "ci:smoke" : "ci:regression");
         print "PASS $mode: discovered=$c->{discovered_totals}->{command_test} "
