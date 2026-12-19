@@ -842,8 +842,8 @@ def main(argv=None):
     # Python 3.10's parse_args can reject optional positionals following
     # named options. Support both CLI argument orders (including adapter calls).
     args = parser.parse_intermixed_args(argv)
-    if args.command not in ('logs', 'failure_logs', 'diagnose') and (args.format != 'json' or args.summary or args.output):
-        parser.error('Presentation options are for logs, failure_logs and diagnose')
+    if args.command not in ('logs', 'failure_logs', 'diagnose') and (args.format != 'json' or args.summary):
+        parser.error('--format text and --summary are for logs, failure_logs and diagnose')
     if args.context is not None and (not 0 <= args.context <= 100 or args.summary or
                                     args.command not in ('logs', 'failure_logs', 'diagnose') or
                                     (args.command == 'logs' and args.contains is None)):
@@ -942,7 +942,7 @@ def main(argv=None):
                  'run_path': r['run_path'], 'stage_source': r['stage_source'],
                  'harness_duration_seconds': harness_seconds(r), 'slowest_stages': stage_timings(r, args.top)}
                 for r in selection['records']]})
-    print(json.dumps(answer, indent=2, sort_keys=True))
+    emit_answer(args.command, answer, args, directory)
     return 0
 
 

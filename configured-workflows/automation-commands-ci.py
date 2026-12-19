@@ -399,11 +399,11 @@ def _ci_analysis_completor(operation, argv, analysis):
             '--manifest': 'Previously downloaded manifest JSON; overrides latest.json',
             '--profile': 'full, docker, smoke, or regression',
             '--provider': 'github or gitlab',
+            '--output': 'New output file outside artifact directory',
             **({'github': 'GitHub logs', 'gitlab': 'GitLab logs'} if operation == 'logs' else {}),
             **({'--tail': 'Maximum returned log fragments (1..2000)',
                 '--contains': 'Literal text filter', '--context': 'Adjacent matching log context (0..100)',
                 '--format': 'json or text', '--summary': 'Omit verbose diagnostic details',
-                '--output': 'New output file outside artifact directory',
                 '--require-ci-seal': 'Require outer CI evidence seal',
                 '--ci-public-key': 'Trusted CI public key'} if operation in ('logs', 'failure_logs', 'diagnose') else {}),
             **({'--baseline-manifest': 'Verified successful historical manifest',
@@ -433,23 +433,27 @@ def ci_timings_completor(command, argv, analysis):
 
 def ci_results_help(command, argv):
     return (f'{command}: Summarize native Vigilia counters and stage outcomes from verified downloaded artifacts.\n'
-            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
+            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n'
+            '  --output FILE writes JSON to a new file outside the artifact directory.\n')
 
 
 def ci_failures_help(command, argv):
     return (f'{command}: Show failed stages, archived log paths and native assertion failures from verified artifacts.\n'
-            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
+            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n'
+            '  --output FILE writes JSON to a new file outside the artifact directory.\n')
 
 
 def ci_compare_help(command, argv):
     return (f'{command}: Compare GitHub and GitLab counts, failed stages and durations at one revision.\n'
-            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n')
+            '  Option: --manifest PATH selects a stored manifest without changing latest.json.\n'
+            '  --output FILE writes JSON to a new file outside the artifact directory.\n')
 
 
 def ci_timings_help(command, argv):
     return (f'{command}: Show elapsed test duration, slowest assertion groups and measured shared harness stages.\n'
             '  Options: --last N (up to 50 distinct revisions), --top N (up to 100);\n'
-            '  --manifest PATH selects one stored manifest instead of --last.\n')
+            '  --manifest PATH selects one stored manifest instead of --last.\n'
+            '  --output FILE writes JSON to a new file outside the artifact directory.\n')
 
 
 def ci_logs(argv):

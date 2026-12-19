@@ -155,6 +155,21 @@ class WorkflowAdapterTests(unittest.TestCase):
             self.ns['ci_' + name](['--output', '/tmp/diagnosis file.json'])
             self.assertIn("--output '/tmp/diagnosis file.json'", self.commands.pop()[0])
 
+    def test_native_report_export_options(self):
+        self.ns['_completor_generic_expander'] = lambda obj: obj
+        for name in ('results', 'failures', 'compare', 'timings'):
+            with self.subTest(operation=name):
+                complete = self.ns['ci_' + name + '_completor']
+                options = complete('ci ' + name, ['ci', name, '--'],
+                                   {'string_before_point': 'automation-workflow ci ' + name + ' -- '})
+                self.assertIn('--output', options['option_descriptions'])
+                self.assertNotIn('--summary', options['option_descriptions'])
+                self.assertNotIn('--format', options['option_descriptions'])
+                self.assertIn('--output FILE', self.ns['ci_' + name + '_help']('ci ' + name, []))
+                self.ns['ci_' + name](['--output', '/tmp/report file.json'])
+                self.assertIn(name + " --output '/tmp/report file.json'", self.commands.pop()[0])
+                self.assertEqual(self.options.pop(), {'propagate_exit_code': 1})
+
     def test_ci_completion_after_separator_and_values(self):
         self.ns['_completor_generic_expander'] = lambda obj: obj
         complete = self.ns['ci_status_completor']

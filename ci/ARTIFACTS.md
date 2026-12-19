@@ -441,16 +441,20 @@ operations approves a safety claim or implies complete test coverage.
 
 ### Interactive presentation and export
 
-JSON remains the default. The `logs`, `failure_logs` and `diagnose`
-operations also accept `--format text` for multiline terminal output,
-`--summary` to omit excerpts and verbose stage/timing details, and
-`--output FILE` to write the selected format to a new file without printing
-its contents. For example:
+JSON remains the default. All seven report-analysis operations (`results`,
+`failures`, `compare`, `timings`, `logs`, `failure_logs`, `diagnose`) accept
+`--output FILE` to write their output to a new file without printing its
+contents. The `logs`, `failure_logs` and `diagnose` operations also accept
+`--format text` for multiline terminal output and `--summary` to omit excerpts
+and verbose stage/timing details. The other four operations export JSON only.
+For example:
 
 ```sh
 automation-workflow ci diagnose -- --format text --summary
 automation-workflow ci failure_logs -- --format text
 automation-workflow ci diagnose -- --output /tmp/diagnosis.json
+automation-workflow ci timings -- --top 36 --output /tmp/timings.json
+automation-workflow ci compare -- --output /tmp/comparison.json
 ```
 
 Summary mode retains failure assertions, failed stages, evidence status and

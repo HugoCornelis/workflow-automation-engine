@@ -600,6 +600,44 @@ class ReportAnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'outside the artifact directory'):
             raw('logs', '--output', str(self.root / 'new.json'))
 
+    def test_all_report_operations_export_without_changing_json(self):
+        def raw(*args):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(mod.main([*args, '--directory', str(self.root)]), 0)
+            return output.getvalue()
+
+        commands = [('results',), ('failures',), ('compare',),
+                    ('timings', '--top', '36'), ('logs',), ('failure_logs',),
+                    ('diagnose', '--no-baseline')]
+        # Exercise the actual structured stage/timing export as well as a
+        # legacy artifact in the same selection.
+        self.structured_fixture('github')
+        selection = (self.root / 'latest.json').read_bytes()
+        with tempfile.TemporaryDirectory() as outside:
+            for command in commands:
+                with self.subTest(command=command):
+                    path = Path(outside) / (command[0] + '.json')
+                    expected = raw(*command)
+                    self.assertEqual(raw(*command, '--output', str(path)), '')
+                    self.assertEqual(path.read_text(), expected)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    with self.assertRaises(FileExistsError):
+                        raw(*command, '--output', str(path))
+                    self.assertEqual(path.read_text(), expected)
+                    with self.assertRaisesRegex(mod.artifacts.ArtifactError,
+                                                'outside the artifact directory'):
+                        raw(*command, '--output', str(self.root / 'new.json'))
+                    self.assertFalse((self.root / 'new.json').exists())
+        self.assertEqual((self.root / 'latest.json').read_bytes(), selection)
+
+    def test_legacy_report_export_rejects_unsupported_text_and_summary(self):
+        for command in ('results', 'failures', 'compare', 'timings'):
+            for option in (['--format', 'text'], ['--summary']):
+                with self.subTest(command=command, option=option):
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                        mod.main([command, *option, '--directory', str(self.root)])
+                    self.assertEqual(exc.exception.code, 2)
+
     def test_modified_archive_is_rejected(self):
         path = self.root / SHA / 'github/full/artifact-100.zip'
         path.write_bytes(path.read_bytes() + b'corrupt')
