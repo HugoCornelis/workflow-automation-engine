@@ -401,7 +401,7 @@ def _ci_analysis_completor(operation, argv, analysis):
             '--provider': 'github or gitlab',
             **({'github': 'GitHub logs', 'gitlab': 'GitLab logs'} if operation == 'logs' else {}),
             **({'--tail': 'Maximum returned log fragments (1..2000)',
-                '--contains': 'Literal text filter',
+                '--contains': 'Literal text filter', '--context': 'Adjacent matching log context (0..100)',
                 '--format': 'json or text', '--summary': 'Omit verbose diagnostic details',
                 '--output': 'New output file outside artifact directory',
                 '--require-ci-seal': 'Require outer CI evidence seal',
@@ -463,7 +463,7 @@ def ci_logs_completor(command, argv, analysis):
 def ci_logs_help(command, argv):
     return (f'{command}: List verified archived logs or read a selected log as JSON.\n'
             '  Usage: ci logs [github|gitlab [stage-or-log-path]] -- [options]\n'
-            '  --manifest PATH, --profile PROFILE, --tail N, --contains TEXT,\n'
+            '  --manifest PATH, --profile PROFILE, --tail N, --contains TEXT, --context N,\n'
             '  --require-ci-seal, --ci-public-key PATH, --format json|text, --summary, --output FILE.\n')
 
 
@@ -478,7 +478,7 @@ def ci_failure_logs_completor(command, argv, analysis):
 def ci_failure_logs_help(command, argv):
     return (f'{command}: Read failed stage logs and native harness diagnostics from verified artifacts.\n'
             '  --manifest PATH, --provider github|gitlab, --profile PROFILE,\n'
-            '  --tail N, --contains TEXT, --require-ci-seal, --ci-public-key PATH,\n'
+            '  --tail N, --contains TEXT, --context N, --require-ci-seal, --ci-public-key PATH,\n'
             '  --format json|text, --summary, --output FILE.\n')
 
 
@@ -493,6 +493,7 @@ def ci_diagnose_completor(command, argv, analysis):
 def ci_diagnose_help(command, argv):
     return (f'{command}: Combine verified CI stage outcomes, report failures, logs and historical comparison.\n'
             '  --manifest PATH, --provider github|gitlab, --profile PROFILE, --tail N,\n'
+            '  --contains TEXT, --context N,\n'
             '  --baseline-manifest PATH or --no-baseline, --require-ci-seal, --ci-public-key PATH.\n'
             '  --format json|text, --summary, --output FILE.\n'
             '  Offline analysis; exit zero means diagnosis succeeded, not that tests passed.\n')

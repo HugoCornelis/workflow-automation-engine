@@ -372,6 +372,23 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual(result['missing_providers'], ['gitlab'])
         self.assertEqual(result['assessment'], 'incomplete-selection')
 
+    def test_context_merges_windows_and_preserves_bounds(self):
+        self.replace_archive('github', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/build.log': 'outside\nbefore\nMATCH one\nbetween\nMATCH two\nafter\noutside\n',
+        })
+        result = self.invoke('logs', 'github', 'build', '--contains', 'MATCH', '--context', '1')['logs'][0]
+        self.assertEqual(result['text'], 'before\nMATCH one\nbetween\nMATCH two\nafter\n')
+        self.assertEqual(result['matched_fragments'], 2)
+        self.assertFalse(result['truncated'])
+        bounded = self.invoke('logs', 'github', 'build', '--contains', 'MATCH', '--context', '1', '--tail', '2')['logs'][0]
+        self.assertEqual(bounded['text'], 'MATCH two\nafter\n')
+        self.assertTrue(bounded['truncated'])
+        for args in (['logs', 'github', 'build', '--context', '2'],
+                     ['logs', 'github', 'build', '--contains', 'MATCH', '--context', '101']):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                mod.main([*args, '--directory', str(self.root)])
+
     def test_text_summary_and_secure_output(self):
         def raw(*args):
             with contextlib.redirect_stdout(io.StringIO()) as output:

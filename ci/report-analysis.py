@@ -236,35 +236,64 @@ def log_inventory(bundle):
     return logs
 
 
-def log_excerpt(bundle, info, tail, contains=None):
-    """Bound returned bytes and lines; search the whole member if requested.
+def log_excerpt(bundle, info, tail, contains=None, context=0, *, matcher=None):
+    """Search the whole member, keeping bounded, merged context windows.
 
-    Long lines are read in bounded fragments. The last matching fragments are
-    retained; no regular expression or shell evaluation is performed.
+    ``tail`` bounds all returned fragments, including context. Long lines
+    are read in bounded fragments. The newest selected fragments are retained.
+    A matcher is internal (never a user-supplied regular expression).
     """
     kept = deque()
+    history = deque(maxlen=context)
     size = 0
     dropped = False
     matches = 0
+    last_emitted = -1
+    after = 0
+    filtered = contains is not None or matcher is not None
+
+    def retain(index, line):
+        nonlocal size, dropped, last_emitted
+        if index <= last_emitted:
+            return
+        last_emitted = index
+        kept.append(line)
+        size += len(line)
+        while len(kept) > tail or size > MAX_EXCERPT_BYTES:
+            size -= len(kept.popleft())
+            dropped = True
+
     with bundle.open(info) as stream:
-        if contains is None and info.file_size > MAX_EXCERPT_BYTES:
+        if not filtered and info.file_size > MAX_EXCERPT_BYTES:
             stream.seek(info.file_size - MAX_EXCERPT_BYTES)
             dropped = True
+        index = 0
         while True:
             line = stream.readline(MAX_EXCERPT_BYTES)
             if not line:
                 break
-            if contains is not None and contains not in line.decode('utf-8', 'replace'):
-                continue
-            matches += 1
-            kept.append(line)
-            size += len(line)
-            while len(kept) > tail or size > MAX_EXCERPT_BYTES:
-                size -= len(kept.popleft())
-                dropped = True
-    return {'text': b''.join(kept).decode('utf-8', 'replace'),
-            'truncated': dropped, 'contains': contains,
-            'matched_fragments': matches if contains is not None else None}
+            if not filtered:
+                retain(index, line)
+            else:
+                decoded = line.decode('utf-8', 'replace')
+                matched = matcher(decoded) if matcher is not None else contains in decoded
+                if matched:
+                    matches += 1
+                    for prior, fragment in history:
+                        retain(prior, fragment)
+                    retain(index, line)
+                    after = context
+                elif after:
+                    retain(index, line)
+                    after -= 1
+                history.append((index, line))
+            index += 1
+    result = {'text': b''.join(kept).decode('utf-8', 'replace'),
+              'truncated': dropped, 'contains': contains,
+              'matched_fragments': matches if filtered else None}
+    if context:
+        result['context'] = context
+    return result
 
 
 def log_record(item, name, info):
@@ -288,7 +317,7 @@ def archived_logs(manifest_file, manifest, args):
                 if args.log and not args.summary:
                     if len(logs) >= MAX_LOG_EXCERPTS:
                         raise artifacts.ArtifactError('Too many matching logs; narrow the selection')
-                    record.update(log_excerpt(bundle, info, args.tail, args.contains))
+                    record.update(log_excerpt(bundle, info, args.tail, args.contains, args.context or 0))
                 logs.append(record)
     if args.log and not logs:
         raise artifacts.ArtifactError(f'No archived log matches {args.log!r}')
@@ -350,7 +379,7 @@ def failure_log_records(manifest_file, manifest, records, args):
                         raise artifacts.ArtifactError('Too many failure logs; narrow provider/profile selection')
                     excerpt_count += 1
                     info = inventory[name]
-                    result = log_excerpt(bundle, info, args.tail, contains)
+                    result = log_excerpt(bundle, info, args.tail, contains, args.context or 0)
                     if not result['text'] and contains == '*** Error' and args.contains is None:
                         result = log_excerpt(bundle, info, args.tail)
                     logs.append(log_record(item, name, info) | {'reason': reason} | result)
@@ -596,6 +625,7 @@ def main(argv=None):
     parser.add_argument('--last', type=int, default=1, help='Recent distinct revisions (timings only)')
     parser.add_argument('--top', type=int, default=10, help='Slowest modules to show (timings only)')
     parser.add_argument('--tail', type=int, default=100, help='Maximum log fragments per excerpt (1..2000)')
+    parser.add_argument('--context', type=int, help='Adjacent log fragments before and after a match (0..100)')
     parser.add_argument('--contains', help='Literal log text filter (requires log selection)')
     parser.add_argument('--require-ci-seal', action='store_true', help='Reject archives without an outer evidence seal')
     parser.add_argument('--ci-public-key', type=Path, help='Require CI signature verified with this trusted key')
@@ -610,6 +640,10 @@ def main(argv=None):
     args = parser.parse_intermixed_args(argv)
     if args.command not in ('logs', 'failure_logs', 'diagnose') and (args.format != 'json' or args.summary or args.output):
         parser.error('Presentation options are for logs, failure_logs and diagnose')
+    if args.context is not None and (not 0 <= args.context <= 100 or args.summary or
+                                    args.command not in ('logs', 'failure_logs', 'diagnose') or
+                                    (args.command == 'logs' and args.contains is None)):
+        parser.error('--context must be 0..100 and requires log matching outside summary mode')
     if args.summary and args.contains is not None:
         parser.error('--summary cannot be combined with --contains')
     if args.command != 'diagnose' and (args.baseline_manifest or args.no_baseline):

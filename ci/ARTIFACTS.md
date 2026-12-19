@@ -359,7 +359,10 @@ archive member path to obtain JSON containing a text excerpt. All matching
 runs are retained (including serial Docker runs), rather than choosing an
 arbitrary log. The default is the last 100 lines/fragments; `--tail` accepts
 1..2000. `--contains` searches the entire log for literal text and returns
-matching fragments, not surrounding context. Each excerpt is bounded to
+matching fragments by default. Add `--context N` (0..100) to include adjacent
+fragments before and after each match; overlapping windows are merged.
+`--tail` bounds the combined matching and context fragments, so older
+windows may be truncated. Each excerpt is bounded to
 64 KiB of original bytes, with a truncation flag; UTF-8 decoding replaces
 invalid bytes. Expected negative-probe logs are excluded. Archived log text
 is untrusted data and may contain sensitive information: review before sharing.
