@@ -387,3 +387,42 @@ that filter. Missing expected logs are explicitly listed. For failures with
 no recorded failing stage, available bootstrap/run logs are labelled as
 unattributed context, not evidence of a particular cause. Expected negative
 probes are excluded. A successful selection returns an empty failure list.
+
+## Consolidated offline diagnostics
+
+```sh
+automation-workflow ci diagnose
+automation-workflow ci diagnose -- --manifest ci-artifacts/FAILED_SHA/manifest-ID.json
+automation-workflow ci diagnose -- --baseline-manifest ci-artifacts/GOOD_SHA/manifest-ID.json
+automation-workflow ci diagnose -- --provider github --no-baseline --tail 200
+```
+
+The JSON result includes provider/run identity, archive verification status,
+outer CI seal and trusted signature status, native report counters, recorded
+stage exit codes, failed assertions, bounded diagnostic logs and the slowest
+assertion groups. Missing providers are identified explicitly. The command
+never modifies the artifact selection or contacts a provider. Exit zero
+means the diagnostic operation completed, not that CI passed: check the
+`assessment`, `failures` and evidence status. Existing `ci status` remains the
+provider-status check.
+
+By default, the comparison baseline is the nearest locally downloaded
+successful first-parent ancestor of the selected revision, requiring the same
+profile and requested providers, finished native reports, zero native errors
+and recorded zero overall exit codes. Search is bounded to 1000 ancestors
+and 50 manifests. Invalid or incomplete candidates are reported and skipped.
+A baseline is unavailable if the relevant source history/artifacts are
+missing. Supply `--baseline-manifest PATH` to select an explicit verified
+successful revision instead (invalid explicit selections fail); use
+`--no-baseline` to disable discovery. Download time is not used to infer
+commit chronology. The per-provider deltas aggregate native report counts and
+elapsed durations; in multi-run suites these are sums, not job wall-clock
+measurements. Differences are observations, not proof of regressions or
+performance anomalies. The current command does not invent timing data for
+stages without recorded durations, or infer missing stage dependencies.
+
+As for `logs` and `failure_logs`, `--require-ci-seal` requires an outer seal
+and `--ci-public-key PATH` authenticates every selected manifest's archives
+against a supplied trusted key (including the baseline, if used). A signature
+without a trusted key is reported as present-unverified. None of these
+operations approves a safety claim or implies complete test coverage.

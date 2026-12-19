@@ -405,7 +405,9 @@ def _ci_analysis_completor(operation, argv, analysis):
             **({'--tail': 'Maximum returned log fragments (1..2000)',
                 '--contains': 'Literal text filter',
                 '--require-ci-seal': 'Require outer CI evidence seal',
-                '--ci-public-key': 'Trusted CI public key'} if operation in ('logs', 'failure_logs') else {}),
+                '--ci-public-key': 'Trusted CI public key'} if operation in ('logs', 'failure_logs', 'diagnose') else {}),
+            **({'--baseline-manifest': 'Verified successful historical manifest',
+                '--no-baseline': 'Disable baseline lookup'} if operation == 'diagnose' else {}),
             **({'--last': 'Number of recent revisions (1..50)',
                 '--top': 'Number of slowest modules (1..100)'} if operation == 'timings' else {}),
         }}],
@@ -476,6 +478,21 @@ def ci_failure_logs_help(command, argv):
     return (f'{command}: Read failed stage logs and native harness diagnostics from verified artifacts.\n'
             '  --manifest PATH, --provider github|gitlab, --profile PROFILE,\n'
             '  --tail N, --contains TEXT, --require-ci-seal, --ci-public-key PATH.\n')
+
+
+def ci_diagnose(argv):
+    _ci_analysis_schedule('diagnose', argv)
+
+
+def ci_diagnose_completor(command, argv, analysis):
+    return _ci_analysis_completor('diagnose', argv, analysis)
+
+
+def ci_diagnose_help(command, argv):
+    return (f'{command}: Combine verified CI stage outcomes, report failures, logs and historical comparison.\n'
+            '  --manifest PATH, --provider github|gitlab, --profile PROFILE, --tail N,\n'
+            '  --baseline-manifest PATH or --no-baseline, --require-ci-seal, --ci-public-key PATH.\n'
+            '  Offline analysis; exit zero means diagnosis succeeded, not that tests passed.\n')
 
 # Evidence assurance commands. These adapters schedule a *single* CLI
 # invocation, retaining the underlying command's exit status. Private keys

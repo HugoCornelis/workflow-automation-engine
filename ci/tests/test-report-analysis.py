@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import yaml
@@ -289,6 +290,69 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertIsNone(failure['run_path'])
         self.assertEqual(failure['logs'][0]['reason'], 'unattributed-context')
         self.assertEqual(failure['logs'][0]['text'], 'dependency failed\n')
+
+    def successful_baseline(self):
+        sha = 'b' * 40
+        base = self.root / sha
+        manifest = {'revision': sha, 'artifacts': []}
+        for provider in ('github', 'gitlab'):
+            path = f'{provider}/full/artifact-1.zip'
+            archive = base / path
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            report = {'global': {'status': 'Finished', 'error_count': 0,
+                                'time_start': '2026-11-22T12:00:00',
+                                'time_end': '2026-11-22T12:01:00',
+                                'test_counters': {'executed_totals': {'command_test': 2},
+                                                  'discovered_totals': {'command_test': 3}}}}
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                bundle.writestr('run.baseline/environment.txt', sha + '\n')
+                bundle.writestr('run.baseline/report/report.yml', yaml.safe_dump(report))
+                bundle.writestr('run.baseline/exit-code.txt', '0\n')
+            manifest['artifacts'].append({'provider': provider, 'profile': 'full',
+                                         'run_status': 'success', 'job_status': 'success',
+                                         'file': path, 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+                                         'embedded_revision_verified': True})
+        path = base / 'manifest.json'
+        path.write_text(json.dumps(manifest))
+        return sha, path
+
+    def test_diagnose_explicit_baseline_and_evidence_status(self):
+        sha, path = self.successful_baseline()
+        before = (self.root / 'latest.json').read_bytes()
+        result = self.invoke('diagnose', '--baseline-manifest', str(path))
+        self.assertEqual(result['baseline']['revision'], sha)
+        self.assertEqual(result['baseline_selection'], 'explicit')
+        self.assertEqual(result['assessment'], 'failed-or-incomplete')
+        self.assertEqual(result['comparison']['gitlab']['deltas']['errors'], 1)
+        self.assertEqual(result['comparison']['github']['deltas']['report_duration_seconds'], 125)
+        self.assertEqual(result['artifacts'][0]['outer_seal'], 'missing')
+        self.assertEqual(result['artifacts'][0]['signature'], 'absent')
+        self.assertEqual((self.root / 'latest.json').read_bytes(), before)
+
+    def test_diagnose_uses_ancestry_not_download_order(self):
+        sha, path = self.successful_baseline()
+        with patch.object(mod, 'first_parent_ancestors', return_value=[sha]):
+            result = self.invoke('diagnose')
+        self.assertEqual(result['baseline']['revision'], sha)
+        self.assertEqual(result['baseline_selection'], 'first-parent-ancestor')
+        with patch.object(mod, 'first_parent_ancestors', return_value=[]):
+            self.assertIsNone(self.invoke('diagnose')['baseline'])
+        self.assertEqual(self.invoke('diagnose', '--no-baseline')['baseline_selection'], 'disabled')
+
+    def test_diagnose_refuses_invalid_explicit_baseline_and_marks_missing_provider(self):
+        sha, path = self.successful_baseline()
+        data = json.loads(path.read_text())
+        data['artifacts'].pop()
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Baseline lacks successful'):
+            self.invoke('diagnose', '--baseline-manifest', str(path))
+        current = self.root / SHA / 'manifest.json'
+        data = json.loads(current.read_text())
+        data['artifacts'].pop()
+        current.write_text(json.dumps(data))
+        result = self.invoke('diagnose', '--no-baseline')
+        self.assertEqual(result['missing_providers'], ['gitlab'])
+        self.assertEqual(result['assessment'], 'incomplete-selection')
 
     def test_modified_archive_is_rejected(self):
         path = self.root / SHA / 'github/full/artifact-100.zip'

@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import stat
+import subprocess
 import zipfile
 
 import yaml
@@ -355,9 +356,135 @@ def failure_log_records(manifest_file, manifest, records, args):
     return failures
 
 
+
+def selected_records(directory, manifest_file, manifest, args):
+    selection = read_selection(directory, manifest_file, manifest=manifest, include_sources=True)
+    return [r for r in selection['records'] if r['profile'] == args.profile and
+            (not args.provider or r['provider'] in args.provider)]
+
+
+def evidence_status(manifest_file, manifest, args):
+    result = []
+    for item in selected_items(manifest, args):
+        with zipfile.ZipFile(manifest_file.parent / item['file']) as bundle:
+            log_inventory(bundle)  # reject ambiguous/unsafe archive paths
+            names = set(bundle.namelist())
+        seal = bool({'ci-evidence-manifest.json', 'ci-results/ci-evidence-manifest.json'} & names)
+        signature = bool({'ci-evidence-manifest.sig', 'ci-results/ci-evidence-manifest.sig'} & names)
+        result.append({'provider': item['provider'], 'profile': item['profile'],
+                       'archive_file': item['file'], 'run_id': item.get('run_id'),
+                       'artifact_id': item.get('artifact_id'), 'run_status': item['run_status'],
+                       'job_status': item['job_status'], 'archive_integrity': 'verified',
+                       'embedded_revision_verified': item.get('embedded_revision_verified', True),
+                       'outer_seal': 'verified' if seal else 'missing',
+                       'signature': ('verified' if args.ci_public_key else
+                                     'present-unverified' if signature else 'absent')})
+    return result
+
+
+def known_success(records, providers):
+    return (set(r['provider'] for r in records) == set(providers) and
+            all(not record_failed(r) and r['exit_code'] == 0 and
+                r['error_count'] == 0 and r['executed'] is not None for r in records))
+
+
+def first_parent_ancestors(revision):
+    # Download order is not commit order. Only infer a historical baseline
+    # from source history that is actually available in this checkout.
+    if not re.fullmatch(r'[0-9a-f]{40}', revision):
+        return []
+    try:
+        command = subprocess.run(['git', '-C', str(ROOT), 'rev-list', '--first-parent',
+                                  '--max-count=1001', revision], capture_output=True,
+                                 text=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return command.stdout.splitlines()[1:]
+
+
+def baseline_selection(directory, current, args, providers):
+    if args.no_baseline:
+        return None, [], 'disabled'
+    explicit = args.baseline_manifest is not None
+    if explicit:
+        candidates = [explicit_manifest(directory, args.baseline_manifest)]
+    else:
+        ancestors = first_parent_ancestors(current['revision'])
+        # At most 50 candidate manifests, most recent first-parent revision
+        # first. Multiple downloads of a revision may cover different profiles.
+        candidates = []
+        for sha in ancestors:
+            paths = sorted((directory / sha).glob('manifest*.json'),
+                           key=lambda p: p.stat().st_mtime, reverse=True)
+            candidates.extend(paths)
+            if len(candidates) >= 50:
+                break
+        candidates = candidates[:50]
+    rejected = []
+    for path in candidates:
+        try:
+            path = explicit_manifest(directory, path)
+            manifest = verified_manifest(directory, path, require_ci_seal=args.require_ci_seal,
+                                         ci_public_key=args.ci_public_key)
+            if manifest['revision'] == current['revision']:
+                raise artifacts.ArtifactError('Baseline must be a different revision')
+            records = selected_records(directory, path, manifest, args)
+            if not known_success(records, providers):
+                raise artifacts.ArtifactError('Baseline lacks successful complete reports for the requested providers/profile')
+            return {'revision': manifest['revision'], 'manifest': str(path.relative_to(directory)),
+                    'records': records}, rejected, 'explicit' if explicit else 'first-parent-ancestor'
+        except (artifacts.ArtifactError, OSError, ValueError, zipfile.BadZipFile, yaml.YAMLError) as exc:
+            if explicit:
+                raise
+            rejected.append({'manifest': str(path), 'reason': str(exc)})
+    return None, rejected, 'no verified successful local ancestor found'
+
+
+def aggregate(records):
+    def total(key):
+        values = [r[key] for r in records]
+        return round(sum(values), 3) if values and all(isinstance(v, (int, float)) for v in values) else None
+    return {'runs': len(records), 'discovered': total('discovered'), 'executed': total('executed'),
+            'errors': total('error_count'), 'report_duration_seconds': total('duration_seconds'),
+            'failed_stages': sorted({s['stage'] for r in records for s in failed_stages(r)})}
+
+
+def diagnose(directory, manifest_file, manifest, records, args):
+    providers = set(args.provider or ('github', 'gitlab'))
+    available = {r['provider'] for r in records}
+    baseline, rejected, method = baseline_selection(directory, manifest, args, providers)
+    comparison = {}
+    for provider in sorted(providers):
+        now = aggregate([r for r in records if r['provider'] == provider])
+        entry = {'current': now}
+        if baseline:
+            before = aggregate([r for r in baseline['records'] if r['provider'] == provider])
+            entry['baseline'] = before
+            entry['deltas'] = {key: round(now[key] - before[key], 3)
+                               if now[key] is not None and before[key] is not None else None
+                               for key in ('discovered', 'executed', 'errors', 'report_duration_seconds')}
+            duration = before['report_duration_seconds']
+            delta = entry['deltas']['report_duration_seconds']
+            entry['report_duration_change_percent'] = round(100 * delta / duration, 2) if duration and delta is not None else None
+        comparison[provider] = entry
+    failures = failure_log_records(manifest_file, manifest, records, args)
+    return {'revision': manifest['revision'], 'manifest': str(manifest_file.relative_to(directory)),
+            'profile': args.profile, 'missing_providers': sorted(providers - available),
+            'assessment': ('incomplete-selection' if providers - available else
+                           'passed' if known_success(records, providers) else 'failed-or-incomplete'),
+            'artifacts': evidence_status(manifest_file, manifest, args),
+            'records': [r | {'module_timings': r.get('module_timings', [])[:10]} for r in records],
+            'failures': failures, 'comparison': comparison,
+            'baseline': ({k: v for k, v in baseline.items() if k != 'records'} if baseline else None),
+            'baseline_selection': method, 'rejected_baselines': rejected,
+            'notes': ['Archive integrity and report availability do not establish completeness of testing or approval.',
+                      'Timing comparison uses summed native report elapsed durations, not provider job wall time.',
+                      'Stage execution outcomes are observed exit codes; missing stages are not inferred as passed or blocked.']}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings', 'logs', 'failure_logs'))
+    parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings', 'logs', 'failure_logs', 'diagnose'))
     parser.add_argument('log_provider', nargs='?', choices=('github', 'gitlab'),
                         help='Optional positional provider for logs')
     parser.add_argument('log', nargs='?', help='Exact log name, stem or archive path for logs')
@@ -372,16 +499,21 @@ def main(argv=None):
     parser.add_argument('--contains', help='Literal log text filter (requires log selection)')
     parser.add_argument('--require-ci-seal', action='store_true', help='Reject archives without an outer evidence seal')
     parser.add_argument('--ci-public-key', type=Path, help='Require CI signature verified with this trusted key')
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument('--baseline-manifest', type=Path, help='Explicit verified successful comparison baseline')
+    baseline.add_argument('--no-baseline', action='store_true', help='Do not search local history for a baseline')
     args = parser.parse_args(argv)
+    if args.command != 'diagnose' and (args.baseline_manifest or args.no_baseline):
+        parser.error('Baseline options are for diagnose')
     if not 1 <= args.tail <= 2000:
         parser.error('--tail must be 1..2000')
     if args.log_provider:
         if args.command != 'logs' or args.provider:
             parser.error('Positional provider is only for logs and cannot be combined with --provider')
         args.provider = [args.log_provider]
-    if args.command not in ('logs', 'failure_logs') and (args.tail != 100 or args.contains is not None
+    if args.command not in ('logs', 'failure_logs', 'diagnose') and (args.tail != 100 or args.contains is not None
                                    or args.require_ci_seal or args.ci_public_key):
-        parser.error('Log and evidence options are for logs and failure_logs')
+        parser.error('Log and evidence options are for logs, failure_logs and diagnose')
     if args.contains is not None and (not args.contains or (args.command == 'logs' and not args.log)):
         parser.error('--contains requires a selected log or failure_logs and nonempty text')
     if not 1 <= args.last <= 50 or not 1 <= args.top <= 100:
@@ -391,20 +523,21 @@ def main(argv=None):
     if args.manifest is not None and args.last != 1:
         parser.error('--manifest cannot be combined with --last other than 1')
     directory = args.directory.resolve()
-    if args.command in ('logs', 'failure_logs'):
+    if args.command in ('logs', 'failure_logs', 'diagnose'):
         manifest_file = selections(directory, 1, args.manifest)[0]
         manifest = verified_manifest(directory, manifest_file, require_ci_seal=args.require_ci_seal,
                                      ci_public_key=args.ci_public_key)
         if args.command == 'logs':
             answer = archived_logs(manifest_file, manifest, args)
         else:
-            selection = read_selection(directory, manifest_file, manifest=manifest, include_sources=True)
-            records = [r for r in selection['records'] if r['profile'] == args.profile and
-                       (not args.provider or r['provider'] in args.provider)]
+            records = selected_records(directory, manifest_file, manifest, args)
             if not records:
                 raise artifacts.ArtifactError('No matching artifact in selected manifest')
-            answer = {'revision': manifest['revision'], 'failures':
-                      failure_log_records(manifest_file, manifest, records, args)}
+            if args.command == 'diagnose':
+                answer = diagnose(directory, manifest_file, manifest, records, args)
+            else:
+                answer = {'revision': manifest['revision'], 'failures':
+                          failure_log_records(manifest_file, manifest, records, args)}
         print(json.dumps(answer, indent=2, sort_keys=True))
         return 0
     results = []
