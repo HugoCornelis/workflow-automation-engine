@@ -152,6 +152,50 @@ class ReportAnalysisTests(unittest.TestCase):
         item['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
         manifest_file.write_text(json.dumps(manifest))
 
+    def structured_fixture(self, provider='github', rc=0, finalize=True):
+        m = mod.execution
+        run = 'run.fixture/'
+        data = m.new_record(SHA, provider, 'full', dict(regex='.*', exact_module='',
+                            build=False, focused=False, continue_independent=False),
+                            [('build', False, 'test-only', []), ('make-check', True, 'selected', [])])
+        m.start(data, 'make-check')
+        m.finish(data, 'make-check', rc)
+        if finalize:
+            m.finalize(data, rc)
+        entries = {run + 'environment.txt': SHA + '\n',
+                   run + 'report/report.yml': 'global: {status: Finished, error_count: 0}\n',
+                   run + 'make-check.log': 'test command output\n',
+                   run + 'make-check.exit-code.txt': str(rc) + '\n',
+                   run + m.NAME: json.dumps(data)}
+        if finalize:
+            entries[run + 'exit-code.txt'] = str(rc) + '\n'
+        self.replace_archive(provider, entries)
+        return data, entries
+
+    def test_structured_execution_and_legacy_coexist(self):
+        self.structured_fixture()
+        records = self.invoke('results')['records']
+        self.assertEqual(records[0]['stage_source'], 'structured')
+        self.assertEqual(records[1]['stage_source'], 'legacy-exit-codes')
+        self.assertIsNone(records[1]['execution_metadata'])
+        stages = records[0]['stages']
+        self.assertEqual([s['status'] for s in stages], ['skipped', 'passed'])
+        self.assertIsNone(stages[0]['log_path'])
+        self.assertEqual(self.invoke('failure_logs', '--provider', 'github')['failures'], [])
+
+    def test_structured_metadata_contradiction_does_not_fall_back(self):
+        data, entries = self.structured_fixture()
+        entries['run.fixture/make-check.exit-code.txt'] = '1\n'
+        self.replace_archive('github', entries)
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'stage exit sidecar mismatch'):
+            self.invoke('results')
+        data, entries = self.structured_fixture()
+        data['revision'] = 'b' * 40
+        entries['run.fixture/ci-execution.json'] = json.dumps(data)
+        self.replace_archive('github', entries)
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'revision mismatch'):
+            self.invoke('results')
+
     def test_missing_native_report_exposes_failed_preliminary_stage(self):
         for provider, prefix in [('github', ''), ('gitlab', 'ci-results/')]:
             run = prefix + 'run.fixture/'

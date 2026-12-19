@@ -25,11 +25,41 @@ spec = importlib.util.spec_from_file_location('vigilia_artifacts', ROOT / 'ci/do
 artifacts = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(artifacts)
 
+execution_spec = importlib.util.spec_from_file_location('vigilia_execution_metadata', ROOT / 'ci/execution_metadata.py')
+execution = importlib.util.module_from_spec(execution_spec)
+execution_spec.loader.exec_module(execution)
 
-def run_diagnostics(bundle, run_path):
+
+def structured_diagnostics(bundle, run_path, revision, provider):
+    prefix = run_path + '/'
+    names = {n[len(prefix):] for n in bundle.namelist() if n.startswith(prefix) and '/' not in n[len(prefix):]}
+    if execution.NAME not in names:
+        return None
+
+    def read(name, limit):
+        info = bundle.getinfo(prefix + name)
+        if info.file_size > limit:
+            raise artifacts.ArtifactError(f'Oversized execution metadata member: {info.filename}')
+        return bundle.read(info)
+
+    try:
+        data = execution.validate_evidence(execution.decode(read(execution.NAME, execution.MAX_BYTES)), names, read,
+                                           revision=revision, provider=provider)
+    except ValueError as exc:
+        raise artifacts.ArtifactError(str(exc)) from exc
+    stages = [stage | {'log_path': prefix + stage['log'] if stage['log'] in names else None}
+              for stage in data['stages']]
+    return {'run_path': run_path, 'exit_code': data['exit_code'], 'stages': stages,
+            'stage_source': 'structured', 'execution_metadata': {k: v for k, v in data.items() if k != 'stages'}}
+
+
+def run_diagnostics(bundle, run_path, revision=None, provider=None):
     """Recorded stage outcomes, separate from native assertion counters."""
     if run_path is None:
-        return {'run_path': None, 'exit_code': None, 'stages': []}
+        return {'run_path': None, 'exit_code': None, 'stages': [], 'stage_source': 'unavailable', 'execution_metadata': None}
+    structured = structured_diagnostics(bundle, run_path, revision, provider)
+    if structured is not None:
+        return structured
     prefix = run_path + '/'
     stages = []
     overall = None
@@ -53,11 +83,12 @@ def run_diagnostics(bundle, run_path):
         log = prefix + stage + '.log'
         stages.append({'stage': stage, 'exit_code': code,
                        'log_path': log if log in bundle.namelist() else None})
-    return {'run_path': run_path, 'exit_code': overall, 'stages': stages}
+    return {'run_path': run_path, 'exit_code': overall, 'stages': stages,
+            'stage_source': 'legacy-exit-codes', 'execution_metadata': None}
 
 
 def failed_stages(record):
-    return [stage for stage in record['stages'] if stage['exit_code'] != 0]
+    return [stage for stage in record['stages'] if stage['exit_code'] not in (None, 0)]
 
 
 def verified_manifest(directory, manifest_file, *, require_ci_seal=False, ci_public_key=None):
@@ -88,7 +119,7 @@ def read_selection(directory, manifest_file, *, manifest=None, include_sources=F
             names = [n for n in members if n.endswith('/report/report.yml')]
             report_runs = {n[:-len('/report/report.yml')] for n in names}
             recorded_runs = {n.rsplit('/', 1)[0] for n in members
-                             if n.endswith(('/environment.txt', '/exit-code.txt'))
+                             if n.endswith(('/environment.txt', '/exit-code.txt', '/' + execution.NAME))
                              and n.rsplit('/', 1)[0].split('/')[-1].startswith('run.')}
             missing_runs = sorted(recorded_runs - report_runs)
             if not names and not missing_runs:
@@ -98,7 +129,7 @@ def read_selection(directory, manifest_file, *, manifest=None, include_sources=F
                                 'run_status': item['run_status'], 'job_status': item['job_status'],
                                 'status': 'missing-report', 'errors': [], 'error_count': None,
                                 'executed': None, 'discovered': None, 'duration_seconds': None,
-                                **run_diagnostics(bundle, run_path)})
+                                **run_diagnostics(bundle, run_path, manifest['revision'], item['provider'])})
             if len(names) > 1000:
                 raise artifacts.ArtifactError('Too many report files in archive')
             for name in names:
@@ -149,7 +180,7 @@ def read_selection(directory, manifest_file, *, manifest=None, include_sources=F
                     'module_timings': sorted(module_timings,
                                             key=lambda x: x['assertion_seconds'], reverse=True),
                     'report_path': name,
-                    **run_diagnostics(bundle, name[:-len('/report/report.yml')]),
+                    **run_diagnostics(bundle, name[:-len('/report/report.yml')], manifest['revision'], item['provider']),
                 })
         if include_sources:
             for record in records[start_index:]:
@@ -328,6 +359,7 @@ def archived_logs(manifest_file, manifest, args):
 def record_failed(record):
     return bool(record['error_count'] or record['status'] != 'Finished' or
                 failed_stages(record) or record['exit_code'] not in (None, 0) or
+                (record.get('execution_metadata') is not None and not record['execution_metadata']['finalized']) or
                 record['run_status'] != 'success' or
                 record['job_status'] not in ('success', 'available'))
 
