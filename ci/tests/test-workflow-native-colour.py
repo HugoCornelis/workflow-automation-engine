@@ -213,10 +213,18 @@ class RealWorkflowTests(unittest.TestCase):
             result = self.cli('--color=always', *options)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn(b'\x1b', result.stdout)
-        output = self.root / 'script.sh'
+        directory = self.root / 'export_directory'
+        directory.mkdir()
+        output = directory / 'script_name.sh'
         result = self.cli('--color=always', '--export-sh=' + str(output), 'builtin', 'configuration_fetch')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(b'\x1b', output.read_bytes())
+        self.assertEqual(list(directory.iterdir()), [output])
+
+        # Preserve the historical normalization for automatically generated names.
+        result = self.cli('--export-sh', 'builtin', 'configuration_fetch')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'builtin-configuration-fetch.sh').is_file())
 
     def test_help_options_values(self):
         for args, mode, disabled in [(('--color=always',), 'always', 0),
