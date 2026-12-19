@@ -409,7 +409,7 @@ def _ci_analysis_completor(operation, argv, analysis):
             **({'--baseline-manifest': 'Verified successful historical manifest',
                 '--no-baseline': 'Disable baseline lookup'} if operation == 'diagnose' else {}),
             **({'--last': 'Number of recent revisions (1..50)',
-                '--top': 'Number of slowest modules (1..100)'} if operation == 'timings' else {}),
+                '--top': 'Number of slowest modules and stages (1..100)'} if operation == 'timings' else {}),
     }
     positional = [{'completions': options}]
     return _ci_complete(['ci', operation], argv, analysis, options, positional)

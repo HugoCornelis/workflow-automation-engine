@@ -585,13 +585,67 @@ def baseline_selection(directory, current, args, providers):
     return None, rejected, 'no verified successful local ancestor found'
 
 
+def seconds(ns):
+    return round(ns / 1_000_000_000, 6) if ns is not None else None
+
+
+def stage_timings(record, top=None):
+    if record.get('execution_metadata') is None:
+        return None
+    timings = [{'stage': s['stage'], 'status': s['status'],
+                'duration_seconds': seconds(s['duration_ns'])}
+               for s in record['stages'] if s['duration_ns'] is not None]
+    timings.sort(key=lambda row: (-row['duration_seconds'], row['stage']))
+    return timings if top is None else timings[:top]
+
+
+def stage_timing_totals(records):
+    # Never substitute zero for an unknown timing, or mix legacy and structured
+    # records into a total that appears complete.
+    if not records or any(r.get('execution_metadata') is None for r in records):
+        return None
+    grouped = {}
+    for r in records:
+        for stage in r['stages']:
+            grouped.setdefault(stage['stage'], []).append(stage)
+    totals = {}
+    for name, stages in sorted(grouped.items()):
+        times = [s['duration_ns'] for s in stages if s['duration_ns'] is not None]
+        totals[name] = {'observed_seconds': seconds(sum(times)) if times else None,
+                        'timed_runs': len(times), 'runs': len(records),
+                        'states': dict(Counter(s['status'] for s in stages))}
+    return totals
+
+
+def stage_timing_delta(current, baseline):
+    if current is None or baseline is None:
+        return None
+    result = {}
+    for name in sorted(set(current) & set(baseline)):
+        now, before = current[name], baseline[name]
+        # Compare only equal, fully timed coverage. Timing a subset of a
+        # serial Docker suite is not equivalent to timing the whole suite.
+        comparable = (now['timed_runs'] == now['runs'] == before['timed_runs'] == before['runs'])
+        delta = round(now['observed_seconds'] - before['observed_seconds'], 6) if comparable else None
+        result[name] = {'delta_seconds': delta, 'current': now, 'baseline': before,
+                        'change_percent': round(100 * delta / before['observed_seconds'], 2)
+                        if delta is not None and before['observed_seconds'] else None}
+    return result
+
+
+def harness_seconds(record):
+    metadata = record.get('execution_metadata')
+    return seconds(metadata['duration_ns']) if metadata is not None else None
+
+
 def aggregate(records):
     def total(key):
         values = [r[key] for r in records]
         return round(sum(values), 3) if values and all(isinstance(v, (int, float)) for v in values) else None
     return {'runs': len(records), 'discovered': total('discovered'), 'executed': total('executed'),
             'errors': total('error_count'), 'report_duration_seconds': total('duration_seconds'),
-            'failed_stages': sorted({s['stage'] for r in records for s in failed_stages(r)})}
+            'failed_stages': sorted({s['stage'] for r in records for s in failed_stages(r)}),
+            'stage_timings': stage_timing_totals(records)}
 
 
 def diagnose(directory, manifest_file, manifest, records, args):
@@ -608,6 +662,7 @@ def diagnose(directory, manifest_file, manifest, records, args):
             entry['deltas'] = {key: round(now[key] - before[key], 3)
                                if now[key] is not None and before[key] is not None else None
                                for key in ('discovered', 'executed', 'errors', 'report_duration_seconds')}
+            entry['stage_timing_deltas'] = stage_timing_delta(now['stage_timings'], before['stage_timings'])
             duration = before['report_duration_seconds']
             delta = entry['deltas']['report_duration_seconds']
             entry['report_duration_change_percent'] = round(100 * delta / duration, 2) if duration and delta is not None else None
@@ -623,7 +678,8 @@ def diagnose(directory, manifest_file, manifest, records, args):
             'baseline': ({k: v for k, v in baseline.items() if k != 'records'} if baseline else None),
             'baseline_selection': method, 'rejected_baselines': rejected,
             'notes': ['Archive integrity and report availability do not establish completeness of testing or approval.',
-                      'Timing comparison uses summed native report elapsed durations, not provider job wall time.',
+                      'Native report elapsed time and monotonic shared harness stage timings are distinct; neither is provider job wall time.',
+                      'Stage timing deltas require equal fully timed run coverage; durations alone do not prove a performance regression.',
                       'Structured stage states are validated against sidecars. Legacy artifacts expose observed exit codes only; missing stages are not inferred as passed or blocked.']}
 
 
@@ -693,7 +749,8 @@ def render_text(command, answer, summary=False):
                 emit(record['provider'], 'run:', record['run_path'], 'status:', record['status'],
                      'exit:', record['exit_code'])
                 for stage in record['stages']:
-                    emit('  Stage:', stage['stage'], 'status:', stage.get('status', 'observed-exit-code'), 'exit:', stage['exit_code'])
+                    emit('  Stage:', stage['stage'], 'status:', stage.get('status', 'observed-exit-code'), 'exit:', stage['exit_code'],
+                         'seconds:', seconds(stage.get('duration_ns')))
                 for timing in record['module_timings']:
                     emit('  Timing:', timing['module'], timing['assertion_seconds'], 'assertion seconds')
             for rejected in answer['rejected_baselines']:
@@ -750,7 +807,7 @@ def main(argv=None):
     parser.add_argument('--profile', choices=artifacts.PROFILES, default='full')
     parser.add_argument('--provider', action='append', choices=('github', 'gitlab'))
     parser.add_argument('--last', type=int, default=1, help='Recent distinct revisions (timings only)')
-    parser.add_argument('--top', type=int, default=10, help='Slowest modules to show (timings only)')
+    parser.add_argument('--top', type=int, default=10, help='Slowest modules and stages to show (timings only)')
     parser.add_argument('--tail', type=int, default=100, help='Maximum log fragments per excerpt (1..2000)')
     parser.add_argument('--context', type=int, help='Adjacent log fragments before and after a match (0..100)')
     parser.add_argument('--contains', help='Literal log text filter (requires log selection)')
@@ -840,7 +897,13 @@ def main(argv=None):
             'status': r['status'], 'run_status': r['run_status'],
             'executed': r['executed'], 'errors': r['error_count'],
             'duration_seconds': r['duration_seconds'], 'exit_code': r['exit_code'],
-            'failed_stages': failed_stages(r), 'run_path': r['run_path']} for r in records}}
+            'failed_stages': failed_stages(r), 'run_path': r['run_path'],
+            'stage_source': r['stage_source'], 'harness_duration_seconds': harness_seconds(r),
+            'stage_timings': stage_timings(r)} for r in records}}
+        github_times = stage_timing_totals([r for r in records if r['provider'] == 'github'])
+        gitlab_times = stage_timing_totals([r for r in records if r['provider'] == 'gitlab'])
+        answer['stage_timing_comparison'] = {'github': github_times, 'gitlab': gitlab_times,
+                                             'gitlab_minus_github': stage_timing_delta(gitlab_times, github_times)}
         # Preserve the existing single-run summary and expose all module runs
         # where an archive contains more than one (e.g. serial Docker suites).
         if len(records) != len(answer['providers']):
@@ -854,7 +917,9 @@ def main(argv=None):
         for selection in results:
             answer['runs'].append({'revision': selection['revision'], 'providers': [
                 {'provider': r['provider'], 'duration_seconds': r['duration_seconds'],
-                 'slowest_modules': r.get('module_timings', [])[:args.top]}
+                 'slowest_modules': r.get('module_timings', [])[:args.top],
+                 'run_path': r['run_path'], 'stage_source': r['stage_source'],
+                 'harness_duration_seconds': harness_seconds(r), 'slowest_stages': stage_timings(r, args.top)}
                 for r in selection['records']]})
     print(json.dumps(answer, indent=2, sort_keys=True))
     return 0

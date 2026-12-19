@@ -211,6 +211,24 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual([s['status'] for s in failure['incomplete_stages']], ['cancelled', 'blocked'])
         self.assertEqual(failure['logs'][0]['reason'], 'interrupted-stage-context')
 
+    def test_stage_timings_and_coverage(self):
+        self.structured_fixture('github')
+        timing = self.invoke('timings', '--top', '1')['runs'][0]['providers']
+        self.assertEqual(timing[0]['slowest_stages'][0]['stage'], 'make-check')
+        self.assertIsNotNone(timing[0]['harness_duration_seconds'])
+        self.assertIsNone(timing[1]['slowest_stages'])
+        comparison = self.invoke('compare')['stage_timing_comparison']
+        self.assertIsNone(comparison['gitlab_minus_github'])
+        self.structured_fixture('gitlab', rc=2)
+        comparison = self.invoke('compare')['stage_timing_comparison']
+        self.assertIsNotNone(comparison['gitlab_minus_github']['make-check']['delta_seconds'])
+        self.assertIsNone(comparison['gitlab_minus_github']['build']['delta_seconds'])
+        self.assertEqual(comparison['gitlab']['make-check']['states'], {'failed': 1})
+        # Missing or unequal coverage must not be converted to zero time.
+        current = {'make-check': {'observed_seconds': 5, 'timed_runs': 1, 'runs': 2}}
+        baseline = {'make-check': {'observed_seconds': 4, 'timed_runs': 1, 'runs': 1}}
+        self.assertIsNone(mod.stage_timing_delta(current, baseline)['make-check']['delta_seconds'])
+
     def test_structured_metadata_contradiction_does_not_fall_back(self):
         data, entries = self.structured_fixture()
         entries['run.fixture/make-check.exit-code.txt'] = '1\n'
