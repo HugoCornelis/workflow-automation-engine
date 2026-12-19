@@ -17330,19 +17330,19 @@ sub main
 
     if (defined $global_execution_context->{options}->{option_export_sh})
     {
+	# Normalize generated names only; explicit filenames are opaque paths.
+	my $generated_filename = $global_execution_context->{variables}->{global_output_filename_template};
+	$generated_filename =~ s/_/-/g;
+
 	if ($global_execution_context->{options}->{option_export_sh} eq 0)
 	{
-	    $global_execution_context->{options}->{option_export_sh} = "/tmp/$global_execution_context->{variables}->{global_output_filename_template}.sh";
+	    $global_execution_context->{options}->{option_export_sh} = "/tmp/$generated_filename.sh";
 	}
 	elsif ($global_execution_context->{options}->{option_export_sh} eq 1
 	       or $global_execution_context->{options}->{option_export_sh} eq '')
 	{
-	    $global_execution_context->{options}->{option_export_sh} = "$global_execution_context->{variables}->{global_output_filename_template}.sh";
+	    $global_execution_context->{options}->{option_export_sh} = "$generated_filename.sh";
 	}
-
-	# do not need to press the shift key
-
-	$global_execution_context->{options}->{option_export_sh} =~ s/_/-/g;
 
 	# make sure we don't actually run any commands
 

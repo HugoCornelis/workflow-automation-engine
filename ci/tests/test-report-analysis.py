@@ -139,6 +139,85 @@ class ReportAnalysisTests(unittest.TestCase):
         with self.assertRaises(mod.artifacts.ArtifactError):
             self.invoke('results', '--manifest', str(selected))
 
+    def replace_archive(self, provider, entries):
+        base = self.root / SHA
+        manifest_file = base / 'manifest.json'
+        manifest = json.loads(manifest_file.read_text())
+        item = next(item for item in manifest['artifacts'] if item['provider'] == provider)
+        archive = base / item['file']
+        with zipfile.ZipFile(archive, 'w') as bundle:
+            for name, value in entries.items():
+                bundle.writestr(name, value)
+        item['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        manifest_file.write_text(json.dumps(manifest))
+
+    def test_missing_native_report_exposes_failed_preliminary_stage(self):
+        for provider, prefix in [('github', ''), ('gitlab', 'ci-results/')]:
+            run = prefix + 'run.fixture/'
+            self.replace_archive(provider, {
+                run + 'environment.txt': SHA + '\n',
+                run + 'exit-code.txt': '1\n',
+                run + 'cpan-regression.exit-code.txt': '0\n',
+                run + 'example-regression.exit-code.txt': '1\n',
+                run + 'example-regression.log': 'assertion failed\n',
+                prefix + 'negative-probe/run.other/exit-code.txt': '2\n',
+            })
+        records = self.invoke('results')['records']
+        self.assertEqual(len(records), 2)
+        for record in records:
+            self.assertEqual(record['status'], 'missing-report')
+            self.assertIsNone(record['error_count'])
+            self.assertIsNone(record['executed'])
+            self.assertEqual(record['exit_code'], 1)
+            self.assertEqual([s['exit_code'] for s in record['stages']], [0, 1])
+        for failure in self.invoke('failures')['failures']:
+            self.assertEqual(failure['failed_stages'], [{
+                'stage': 'example-regression', 'exit_code': 1,
+                'log_path': failure['run_path'] + '/example-regression.log'}])
+        for record in self.invoke('compare')['providers'].values():
+            self.assertEqual(record['failed_stages'][0]['stage'], 'example-regression')
+
+    def test_stage_failure_with_successful_native_report(self):
+        run = 'run.fixture/'
+        self.replace_archive('github', {
+            run + 'environment.txt': SHA + '\n',
+            run + 'report/report.yml': 'global: {status: Finished, error_count: 0}\n',
+            run + 'exit-code.txt': '1\n',
+            run + 'evidence-verify.exit-code.txt': '1\n',
+        })
+        failure = next(row for row in self.invoke('failures')['failures']
+                       if row['provider'] == 'github')
+        self.assertEqual(failure['error_count'], 0)
+        self.assertEqual(failure['failed_stages'][0]['stage'], 'evidence-verify')
+        self.assertIsNone(failure['failed_stages'][0]['log_path'])
+
+    def test_missing_module_report_is_not_hidden_by_successful_module(self):
+        run = 'docker-suite/run.suite/01-module/run.first/'
+        other = 'docker-suite/run.suite/02-module/run.second/'
+        self.replace_archive('github', {
+            run + 'environment.txt': SHA + '\n',
+            run + 'report/report.yml': 'global: {status: Finished, error_count: 0}\n',
+            run + 'exit-code.txt': '0\n',
+            other + 'environment.txt': SHA + '\n',
+            other + 'exit-code.txt': '2\n',
+            other + 'build.exit-code.txt': '2\n',
+        })
+        records = self.invoke('results', '--provider', 'github')['records']
+        self.assertEqual(len(records), 2)
+        failures = self.invoke('failures', '--provider', 'github')['failures']
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['run_path'], other.rstrip('/'))
+        self.assertEqual(failures[0]['failed_stages'][0]['stage'], 'build')
+        self.assertEqual(len(self.invoke('compare')['runs']), 3)
+
+    def test_malformed_stage_exit_code_is_rejected(self):
+        self.replace_archive('github', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/check.exit-code.txt': 'not an exit code\n',
+        })
+        with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Malformed stage exit code'):
+            self.invoke('failures')
+
     def test_modified_archive_is_rejected(self):
         path = self.root / SHA / 'github/full/artifact-100.zip'
         path.write_bytes(path.read_bytes() + b'corrupt')

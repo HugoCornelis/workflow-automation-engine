@@ -2,13 +2,17 @@
 # Real workflow dispatch and fail-closed assurance lifecycle with disposable keys.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-command -v automation-workflow >/dev/null || {
-    echo 'FAIL: automation-workflow executable is unavailable' >&2
-    exit 1
-}
 scenario=${1:?Expected success, incomplete, tamper or separation}
 work=$(mktemp -d /tmp/vigilia-assurance-orchestration.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
+# Use the actual project-specific engine/configuration from this checkout.
+# Do not depend on a developer's installed aliases or modify their HOME.
+mkdir "$work/bin"
+ln -s "$PWD/bin/workflow" "$work/bin/automation-workflow"
+cp "$PWD"/configured-workflows/automation-{configuration,commands,commands-documentation,commands-git-rewrite.py,commands-ci.py} "$work/bin/"
+mkdir "$work/bin/automation-configuration-data"
+cp "$PWD"/configured-workflows/automation-configuration-data/*.yml "$work/bin/automation-configuration-data/"
+export PATH="$work/bin:$PATH"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 expect_failure() {
     if "$@" >"$work/expected-failure.log" 2>&1; then

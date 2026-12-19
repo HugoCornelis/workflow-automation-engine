@@ -83,6 +83,13 @@ revisions before interpreting the native reports; the manifest is never
 trusted merely because a path was supplied. `--manifest` cannot be combined
 with `timings --last N` for N greater than 1.
 
+The `results` output also records per-run stage exit codes and their archived
+log paths. `failures` and `compare` include nonzero stages, even if the native
+report is absent or reports zero assertion errors. Missing counters remain
+`null` (not zero); an absent stage is not evidence that it passed. Expected
+negative-probe runs are excluded from this primary-run analysis. Stage log
+paths refer to members of the verified provider ZIP, not local extracted files.
+
 ## REST authentication
 
 Use a GitHub fine-grained personal access token scoped to the repository with

@@ -4,13 +4,17 @@
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
-command -v automation-workflow >/dev/null || {
-    echo 'FAIL: automation-workflow is not installed' >&2
-    exit 1
-}
 
 work=$(mktemp -d /tmp/vigilia-evidence-workflows.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
+# Use the actual project-specific engine/configuration from this checkout.
+# Do not depend on a developer's installed aliases or modify their HOME.
+mkdir "$work/bin"
+ln -s "$PWD/bin/workflow" "$work/bin/automation-workflow"
+cp "$PWD"/configured-workflows/automation-{configuration,commands,commands-documentation,commands-git-rewrite.py,commands-ci.py} "$work/bin/"
+mkdir "$work/bin/automation-configuration-data"
+cp "$PWD"/configured-workflows/automation-configuration-data/*.yml "$work/bin/automation-configuration-data/"
+export PATH="$work/bin:$PATH"
 keys="$work/keys"
 report="$work/test-report"
 outer="$work/ci-bundle"

@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,6 +20,12 @@ class ArtifactFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
+        # Synthetic evidence must not inherit the hosting runner identity.
+        self.env = os.environ.copy()
+        for name in ("GITHUB_ACTIONS", "GITHUB_SHA", "GITHUB_JOB", "GITHUB_RUN_ID",
+                     "GITHUB_RUN_ATTEMPT", "GITLAB_CI", "CI_COMMIT_SHA",
+                     "CI_JOB_ID", "CI_PIPELINE_ID"):
+            self.env.pop(name, None)
         self.results = self.base / "ci-results"
         self.results.mkdir()
         (self.results / "deps.log").write_text("dependencies installed\n")
@@ -39,7 +46,8 @@ class ArtifactFixture(unittest.TestCase):
 
     def invoke(self, action, *options, succeeds=True):
         result = subprocess.run(["python3", str(TOOL), action, str(self.results),
-                                 *map(str, options)], capture_output=True, text=True, cwd=ROOT)
+                                 *map(str, options)], capture_output=True, text=True, cwd=ROOT,
+                                 env=self.env)
         if succeeds:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
@@ -60,7 +68,7 @@ class ArtifactFixture(unittest.TestCase):
 
     def verify_zip(self, archive, *options, succeeds=True):
         result = subprocess.run(["python3", str(TOOL), "verify-zip", str(archive),
-                                 *map(str, options)], capture_output=True, text=True)
+                                 *map(str, options)], capture_output=True, text=True, env=self.env)
         if succeeds:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
@@ -127,6 +135,29 @@ class CIInventoryTests(ArtifactFixture):
         self.verify_zip(self.archive())
         self.assertEqual(json.loads((self.results / "ci-artifact-context.json").read_text())[
             "provider"], "local")
+
+    def test_provider_context_uses_explicit_runner_identity(self):
+        for provider, env, job in (
+                ("github", {"GITHUB_ACTIONS": "true", "GITHUB_JOB": "test",
+                            "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2"},
+                 {"id": "test", "pipeline_id": "123", "attempt": "2"}),
+                ("gitlab", {"GITLAB_CI": "true", "CI_JOB_ID": "456",
+                            "CI_PIPELINE_ID": "789"},
+                 {"id": "456", "pipeline_id": "789", "attempt": None})):
+            with self.subTest(provider=provider):
+                # A new independent evidence root for each provider.
+                self.results = self.base / provider
+                self.results.mkdir()
+                self.env.update(env)
+                try:
+                    self.invoke("seal")
+                    context = json.loads((self.results / "ci-artifact-context.json").read_text())
+                    self.assertEqual(context["provider"], provider)
+                    self.assertEqual(context["job"], job)
+                    self.invoke("verify")
+                finally:
+                    for key in env:
+                        self.env.pop(key, None)
 
     def test_context_is_allowlisted_not_full_environment(self):
         self.invoke("seal")
