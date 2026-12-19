@@ -258,6 +258,38 @@ class ReportAnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(mod.artifacts.ArtifactError, 'Missing or modified artifact'):
             self.invoke('logs')
 
+    def test_failure_logs_include_actual_harness_diagnostic(self):
+        run = 'run.fixture/'
+        self.replace_archive('gitlab', {
+            run + 'environment.txt': SHA + '\n',
+            run + 'report/report.yml': 'global: {status: Finished, error_count: 1}\n',
+            run + 'exit-code.txt': '2\n',
+            run + 'make-check.exit-code.txt': '2\n',
+            run + 'make-check.log': 'Automake failed\n',
+            run + 'run_harness.sh.log': 'automation-workflow: *** Error: target ci does not exist\n' + 'later\n' * 200,
+            run + 'validate-report.exit-code.txt': '255\n',
+            'negative-probe/run.fake/make-check.log': 'expected failure\n',
+        })
+        failures = self.invoke('failure_logs')['failures']
+        self.assertEqual(len(failures), 1)
+        failed = failures[0]
+        self.assertEqual(failed['provider'], 'gitlab')
+        self.assertIn('validate-report', failed['missing_logs'])
+        self.assertEqual([x['reason'] for x in failed['logs']], ['failed-stage', 'native-harness'])
+        self.assertIn('target ci does not exist', failed['logs'][1]['text'])
+        self.assertEqual(self.invoke('failure_logs', '--provider', 'github')['failures'], [])
+
+    def test_failure_logs_before_run_exists(self):
+        self.replace_archive('gitlab', {'ci-results/bootstrap.log': 'dependency failed\n'})
+        manifest = self.root / SHA / 'manifest.json'
+        data = json.loads(manifest.read_text())
+        data['artifacts'][1]['embedded_revision_verified'] = False
+        manifest.write_text(json.dumps(data))
+        failure = self.invoke('failure_logs')['failures'][0]
+        self.assertIsNone(failure['run_path'])
+        self.assertEqual(failure['logs'][0]['reason'], 'unattributed-context')
+        self.assertEqual(failure['logs'][0]['text'], 'dependency failed\n')
+
     def test_modified_archive_is_rejected(self):
         path = self.root / SHA / 'github/full/artifact-100.zip'
         path.write_bytes(path.read_bytes() + b'corrupt')

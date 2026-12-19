@@ -401,11 +401,11 @@ def _ci_analysis_completor(operation, argv, analysis):
             '--manifest': 'Previously downloaded manifest JSON; overrides latest.json',
             '--profile': 'full, docker, smoke, or regression',
             '--provider': 'github or gitlab',
-            **({'github': 'GitHub logs', 'gitlab': 'GitLab logs',
-                '--tail': 'Maximum returned log fragments (1..2000)',
+            **({'github': 'GitHub logs', 'gitlab': 'GitLab logs'} if operation == 'logs' else {}),
+            **({'--tail': 'Maximum returned log fragments (1..2000)',
                 '--contains': 'Literal text filter',
                 '--require-ci-seal': 'Require outer CI evidence seal',
-                '--ci-public-key': 'Trusted CI public key'} if operation == 'logs' else {}),
+                '--ci-public-key': 'Trusted CI public key'} if operation in ('logs', 'failure_logs') else {}),
             **({'--last': 'Number of recent revisions (1..50)',
                 '--top': 'Number of slowest modules (1..100)'} if operation == 'timings' else {}),
         }}],
@@ -462,6 +462,20 @@ def ci_logs_help(command, argv):
             '  Usage: ci logs [github|gitlab [stage-or-log-path]] -- [options]\n'
             '  --manifest PATH, --profile PROFILE, --tail N, --contains TEXT,\n'
             '  --require-ci-seal, --ci-public-key PATH.\n')
+
+
+def ci_failure_logs(argv):
+    _ci_analysis_schedule('failure_logs', argv)
+
+
+def ci_failure_logs_completor(command, argv, analysis):
+    return _ci_analysis_completor('failure_logs', argv, analysis)
+
+
+def ci_failure_logs_help(command, argv):
+    return (f'{command}: Read failed stage logs and native harness diagnostics from verified artifacts.\n'
+            '  --manifest PATH, --provider github|gitlab, --profile PROFILE,\n'
+            '  --tail N, --contains TEXT, --require-ci-seal, --ci-public-key PATH.\n')
 
 # Evidence assurance commands. These adapters schedule a *single* CLI
 # invocation, retaining the underlying command's exit status. Private keys

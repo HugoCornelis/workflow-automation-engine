@@ -369,3 +369,21 @@ Use `--manifest PATH` to pin a historical selection without modifying
 require an outer seal, or `--ci-public-key PATH` to require its signature
 against a trusted public key. An ordinary archive checksum is not proof of
 authenticity. The standalone command is `python3 ci/report-analysis.py logs`.
+
+## Retrieve failure logs
+
+```sh
+automation-workflow ci failure_logs
+automation-workflow ci failure_logs -- --provider github --tail 200
+automation-workflow ci failure_logs -- --manifest ci-artifacts/FULL_SHA/manifest-ID.json
+```
+
+This returns the failed stages, native assertion details, and associated
+bounded log excerpts. For a failed `make-check` or native assertion, it also
+looks for `run_harness.sh.log` and `test-suite.log` in the same run; it prefers
+`*** Error` lines in those logs so errors in the middle of a long execution
+are not lost. If none match, it returns the tail. `--contains TEXT` overrides
+that filter. Missing expected logs are explicitly listed. For failures with
+no recorded failing stage, available bootstrap/run logs are labelled as
+unattributed context, not evidence of a particular cause. Expected negative
+probes are excluded. A successful selection returns an empty failure list.

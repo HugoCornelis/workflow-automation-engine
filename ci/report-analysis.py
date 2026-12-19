@@ -292,9 +292,72 @@ def archived_logs(manifest_file, manifest, args):
     return {'revision': manifest['revision'], 'logs': logs}
 
 
+
+def record_failed(record):
+    return bool(record['error_count'] or record['status'] != 'Finished' or
+                failed_stages(record) or record['exit_code'] not in (None, 0) or
+                record['run_status'] != 'success' or
+                record['job_status'] not in ('success', 'available'))
+
+
+def failure_log_records(manifest_file, manifest, records, args):
+    """Associate stage failures with actual archive members, not guessed paths."""
+    failures = []
+    excerpt_count = 0
+    for item in selected_items(manifest, args):
+        with zipfile.ZipFile(manifest_file.parent / item['file']) as bundle:
+            inventory = log_inventory(bundle)
+            for record in records:
+                if record['archive_file'] != item['file'] or not record_failed(record):
+                    continue
+                run = record['run_path']
+                prefix = run + '/' if run else ''
+                wanted = {}
+                missing = []
+                stages = failed_stages(record)
+                for stage in stages:
+                    name = stage['log_path']
+                    if name is None or name not in inventory:
+                        missing.append(stage['stage'])
+                    else:
+                        wanted[name] = ('failed-stage', args.contains)
+                if record['error_count'] or any(s['stage'] == 'make-check' for s in stages):
+                    for leaf in ('run_harness.sh.log', 'test-suite.log'):
+                        name = prefix + leaf
+                        if name in inventory:
+                            # make-check.log often contains only Automake's summary.
+                            # The assertion diagnostic may occur thousands of lines
+                            # before the end of the actual harness log.
+                            wanted.setdefault(name, ('native-harness', args.contains or '*** Error'))
+                        else:
+                            missing.append(leaf)
+                if not wanted and not stages:
+                    # No stage evidence: expose bootstrap or run-local logs as
+                    # context, without claiming they identify the failed stage.
+                    for name in sorted(inventory):
+                        parent = str(PurePosixPath(name).parent)
+                        if parent in ('.', 'ci-results') or (run and parent == run):
+                            wanted[name] = ('unattributed-context', args.contains)
+                logs = []
+                for name, (reason, contains) in wanted.items():
+                    if excerpt_count >= MAX_LOG_EXCERPTS:
+                        raise artifacts.ArtifactError('Too many failure logs; narrow provider/profile selection')
+                    excerpt_count += 1
+                    info = inventory[name]
+                    result = log_excerpt(bundle, info, args.tail, contains)
+                    if not result['text'] and contains == '*** Error' and args.contains is None:
+                        result = log_excerpt(bundle, info, args.tail)
+                    logs.append(log_record(item, name, info) | {'reason': reason} | result)
+                failures.append({k: record[k] for k in ('provider', 'profile', 'archive_file',
+                                 'run_path', 'run_status', 'job_status', 'status', 'exit_code',
+                                 'error_count', 'errors')} | {'failed_stages': stages,
+                                 'missing_logs': missing, 'logs': logs})
+    return failures
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings', 'logs'))
+    parser.add_argument('command', choices=('results', 'failures', 'compare', 'timings', 'logs', 'failure_logs'))
     parser.add_argument('log_provider', nargs='?', choices=('github', 'gitlab'),
                         help='Optional positional provider for logs')
     parser.add_argument('log', nargs='?', help='Exact log name, stem or archive path for logs')
@@ -316,11 +379,11 @@ def main(argv=None):
         if args.command != 'logs' or args.provider:
             parser.error('Positional provider is only for logs and cannot be combined with --provider')
         args.provider = [args.log_provider]
-    if args.command != 'logs' and (args.log or args.tail != 100 or args.contains is not None
+    if args.command not in ('logs', 'failure_logs') and (args.tail != 100 or args.contains is not None
                                    or args.require_ci_seal or args.ci_public_key):
-        parser.error('Log and evidence options are for logs')
-    if args.contains is not None and (not args.log or not args.contains):
-        parser.error('--contains requires a selected log and nonempty text')
+        parser.error('Log and evidence options are for logs and failure_logs')
+    if args.contains is not None and (not args.contains or (args.command == 'logs' and not args.log)):
+        parser.error('--contains requires a selected log or failure_logs and nonempty text')
     if not 1 <= args.last <= 50 or not 1 <= args.top <= 100:
         parser.error('--last must be 1..50; --top must be 1..100')
     if args.command != 'timings' and (args.last != 1 or args.top != 10):
@@ -328,11 +391,21 @@ def main(argv=None):
     if args.manifest is not None and args.last != 1:
         parser.error('--manifest cannot be combined with --last other than 1')
     directory = args.directory.resolve()
-    if args.command == 'logs':
+    if args.command in ('logs', 'failure_logs'):
         manifest_file = selections(directory, 1, args.manifest)[0]
         manifest = verified_manifest(directory, manifest_file, require_ci_seal=args.require_ci_seal,
                                      ci_public_key=args.ci_public_key)
-        print(json.dumps(archived_logs(manifest_file, manifest, args), indent=2, sort_keys=True))
+        if args.command == 'logs':
+            answer = archived_logs(manifest_file, manifest, args)
+        else:
+            selection = read_selection(directory, manifest_file, manifest=manifest, include_sources=True)
+            records = [r for r in selection['records'] if r['profile'] == args.profile and
+                       (not args.provider or r['provider'] in args.provider)]
+            if not records:
+                raise artifacts.ArtifactError('No matching artifact in selected manifest')
+            answer = {'revision': manifest['revision'], 'failures':
+                      failure_log_records(manifest_file, manifest, records, args)}
+        print(json.dumps(answer, indent=2, sort_keys=True))
         return 0
     results = []
     for manifest in selections(directory, args.last if args.command == 'timings' else 1,

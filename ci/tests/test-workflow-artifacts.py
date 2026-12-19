@@ -124,7 +124,7 @@ class WorkflowAdapterTests(unittest.TestCase):
             self.assertIn('ci ' + name, self.ns['ci_' + name + '_help']('ci ' + name, []))
 
     def test_native_report_operations_and_completion(self):
-        for name in ('results', 'failures', 'compare', 'timings', 'logs'):
+        for name in ('results', 'failures', 'compare', 'timings', 'logs', 'failure_logs'):
             self.ns['ci_' + name](['--provider', 'github'])
             command = self.commands.pop()[0]
             self.assertIn('report-analysis.py', command)
