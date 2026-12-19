@@ -227,6 +227,17 @@ class RealWorkflowTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / 'builtin-configuration-fetch.sh').is_file())
 
+    def test_target_lookup_preserves_configuration_load_error(self):
+        valid = self.cli('ci', 'evidence_keys_generate')
+        self.assertNotEqual(valid.returncode, 0)
+        self.assertIn(b"target 'ci' does not exist", valid.stderr)
+        (self.project / 'colourtest-configuration').write_text(
+            'die "fixture configuration dependency unavailable\\n";\n')
+        broken = self.cli('ci', 'evidence_keys_generate')
+        self.assertNotEqual(broken.returncode, 0)
+        self.assertIn(b'fixture configuration dependency unavailable', broken.stderr)
+        self.assertNotIn(b"target 'ci' does not exist", broken.stderr)
+
     def test_help_options_values(self):
         for args, mode, disabled in [(('--color=always',), 'always', 0),
                                      (('--no-color',), 'never', 1)]:

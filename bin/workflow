@@ -17283,6 +17283,14 @@ sub main
 
     if (not exists $global_technical_project_configuration->{targets}->{$global_target})
     {
+	# A failed configuration load leaves only the builtin targets.
+	# Report the original error rather than misdiagnosing a configured
+	# target as absent; retain the normal message for a valid project.
+	if ($FieldProject::fp_status)
+	{
+	    report_error_exit($FieldProject::fp_status);
+	}
+
 	report_error_exit("target '$global_target' does not exist");
     }
 
