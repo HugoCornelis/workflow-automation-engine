@@ -15,7 +15,9 @@ Try the complete version below. The target is `build`, the operation is `prepare
 
 ## 1. Create and register an extension
 
-The generated project already contains examples in three languages. The builtin `target_add` creates a target, a source file and its registry entry; there is no need to maintain command-file symlinks.
+The generated project already contains examples in three languages. Share the
+configuration, registry and plugin sources in Git so collaborators can review,
+install and extend the same process knowledge. The builtin `target_add` creates a target, a source file and its registry entry; there is no need to maintain command-file symlinks.
 
 <!-- workflow: id=project tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash

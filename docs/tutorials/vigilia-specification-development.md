@@ -8,7 +8,8 @@ A specification can describe an exact output, a pattern, an interactive protocol
 
 ## 1. Create a small product and its specifications
 
-Run the marked exercises with the [tutorial runner](README.md#run-the-examples). Here the product is a small interactive shell program and two other deterministic commands. The YAML library specifies their behavior.
+Run the marked exercises with the [tutorial runner](README.md#run-the-examples). Here the product is a small interactive shell program and two other deterministic commands. The YAML library specifies their behavior. The specifications, configuration and
+any reference artifacts can be shared as a Git repository and reviewed together.
 
 <!-- workflow: id=product tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
@@ -125,7 +126,9 @@ An expected nonzero product exit status can be a passing assertion. A structural
 
 ## 3. Extract a product specification manual
 
-The preceding exercise generated `manual-html/index.html` and a page for the selected module **before** executing the product. The module's `documentation.purpose` and `documentation.explanation` provide explanatory prose; descriptions, commands and assertions supply the technical content. The `manual` tag on the interactive command selects its two assertions for publication. The command keeps its `ci:smoke` tag, and the Boolean `tutorial AND ci:smoke` selection still includes all six assertions. Publication is independent of test execution.
+The preceding exercise generated `manual-html/index.html` and a page for the selected module **before** executing the product. The module's `documentation.purpose` and `documentation.explanation` provide explanatory prose; descriptions, commands and assertions supply the technical content. The `manual` tag on the interactive command selects its two assertions for publication. The command keeps its `ci:smoke` tag, and the Boolean `tutorial AND ci:smoke` selection still includes all six assertions. Publication is independent of test execution. Audience tags (for example,
+`audience:user` and `audience:developer`) allow different manuals to be generated
+from the same assertions, rather than maintaining parallel specification trees.
 
 To generate the corresponding LaTeX source or PDF from the same selection, use the following optional commands in the tutorial workspace (PDF generation requires a working LaTeX installation and its dependencies):
 

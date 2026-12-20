@@ -4,7 +4,7 @@
 
 ## Teaser: develop and explore executable knowledge with AI
 
-Use an assistant to draft process knowledge (a plugin, help and completor) or product knowledge (a test specification), then review and execute those artifacts independently. Use the existing manual-query builtins to explore documented workflows. A model's answer is a proposal, not the authority for an operation or assertion outcome.
+Use an assistant to draft process knowledge (a plugin, help and completor) or product knowledge (a test specification), then review and execute those artifacts independently. Use the existing manual-query builtins to explore documented workflows. A model's answer is a proposal, not the authority for an operation or assertion outcome. Review proposed changes in Git against the revision of the shared knowledge base before accepting them.
 
 ## 1. Give an assistant a precise task
 

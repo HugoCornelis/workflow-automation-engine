@@ -4,12 +4,12 @@
 
 `workflow` captures **process knowledge** in executable workflows, making engineering and operational procedures discoverable, reusable and reproducible across local and remote execution environments.
 `vigilia` captures **product knowledge** in executable test specifications that document and verify the expected behavior of software and hardware systems.
-Together, they provide version-controlled engineering knowledge bases that can be developed, queried and extended with AI assistance, while their execution and verification do not require AI.
+Together, they provide executable engineering knowledge bases that can be shared as Git repositories, reviewed and evolved collaboratively, and developed, queried and extended with AI assistance without requiring AI for execution or verification.
 
 ## Applications
 
 - **Engineering process automation:** Standardize and reuse build, deployment, debugging and maintenance procedures across projects.
-- **Executable documentation:** Generate project manuals from workflow help and product documentation from test specifications that can be exercised.
+- **Executable documentation:** Generate project manuals from workflow help and audience-specific product manuals from tagged test specifications, keeping a single source of truth for expected behavior.
 - **Software and hardware verification:** Describe expected behavior and perform functional, integration and regression tests, including interactive command-line tests.
 - **Continuous integration and delivery:** Orchestrate engineering operations and integrate verification, structured reporting and failure analysis into CI/CD pipelines.
 - **Embedded systems engineering:** Integrate kernel, firmware, Yocto and Buildroot tooling, emulators and target systems.
@@ -83,7 +83,7 @@ cat greeting.txt
 ```
 <!-- workflow: end -->
 
-The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Keep that configuration under version control; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
+The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Share the source configuration as a Git repository, either alongside the product or independently; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
 
 ## Getting started with `vigilia`
 

@@ -15,8 +15,11 @@ introduction (`vigilia/introduction.html` in the default repository layout)
 can provide overarching context.
 
 Add a publication tag such as `manual` to a module, command or assertion. Tags
-are metadata, not a separate copy of the specification. Keep appropriate CI tags
-on the same definitions: the legacy `--tags` selector narrows on explicitly
+are metadata, not a separate copy of the specification. Share the specification
+library and its reference artifacts in Git; generate audience-specific views
+(for example, `manual AND audience:user` or `manual AND audience:developer`)
+from the same revision instead of maintaining parallel documentation trees.
+Keep appropriate CI tags on the same definitions: the legacy `--tags` selector narrows on explicitly
 tagged children, while `--tag-query` evaluates effective inherited tags. See
 [Boolean tag queries](tag-query.md). For example, from a trusted project with
 manual-tagged definitions:
