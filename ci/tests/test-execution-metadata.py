@@ -132,6 +132,64 @@ class ExecutionTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'already finalized'):
                         m.next_stage(data, '/tmp/report')
 
+    def test_native_preliminary_inventory_and_dependencies(self):
+        plan = m.live_plan()
+        expected = {
+            'artifact-workflow': 'ci/tests/test-workflow-artifacts.py',
+            'workflow-python-cache-regression': 'ci/tests/test-workflow-python-cache.py',
+            'report-analysis-regression': 'ci/tests/test-report-analysis.py',
+        }
+        import yaml
+        root = SCRIPT.parent / 'preliminary-specifications'
+        self.assertEqual({p.name.removesuffix('.module.yml') for p in root.glob('*.module.yml')}, set(expected))
+        for name, script in expected.items():
+            spec = yaml.safe_load((root / (name + '.module.yml')).read_text())
+            self.assertEqual(spec['name'], name + '.module.yml')
+            self.assertEqual(len(spec['command_definitions']), 1)
+            command = spec['command_definitions'][0]
+            self.assertEqual(command['command'], 'python3')
+            self.assertEqual(command['arguments'], [script])
+            self.assertEqual(len(command['command_tests']), 1)
+            self.assertEqual(command['command_tests'][0]['exit_code'], 0)
+        for build in (False, True):
+            for focused in (False, True):
+                definitions = plan.stage_definitions(build, focused, '/report path')
+                by_name = {d[0]: d for d in definitions}
+                for name, script in expected.items():
+                    native = by_name[name]
+                    self.assertEqual(native[1], not focused)
+                    self.assertEqual(native[4], 'preliminary')
+                    self.assertEqual(native[5], ('bash', 'ci/run-preliminary-specification.sh', name,
+                                               '/report path/../preliminary-reports/' + name))
+                    self.assertNotIn(script, [arg for d in definitions for arg in d[5]])
+                    if not focused:
+                        self.assertEqual({d['stage'] for d in native[3]},
+                                         {'module-selection-regression', 'report-counters'})
+                        self.assertIn({'stage': name, 'condition': 'passed'}, by_name['make-check'][3])
+                    else:
+                        self.assertEqual(native[3], [])
+                self.assertEqual(len(definitions), 36)
+
+    def test_native_preliminary_failure_policy(self):
+        for continuation in (False, True):
+            selection = dict(fixture()['selection'], build=False, focused=False,
+                             continue_independent=continuation)
+            data = m.new_record(SHA, 'local', 'explicit', selection, m.stage_plan(False, False))
+            names = []
+            while dispatch := m.next_stage(data, '/report'):
+                _, name, *argv = dispatch
+                names.append(name)
+                m.start(data, name)
+                m.finish(data, name, 1 if name == 'artifact-workflow' else 0)
+            self.assertIn('module-selection-regression', names)
+            self.assertIn('report-counters', names)
+            self.assertIn('artifact-workflow', names)
+            self.assertEqual('report-analysis-regression' in names, continuation)
+            self.assertNotIn('make-check', names)
+            m.finalize(data, 1)
+            by_name = {s['stage']: s for s in data['stages']}
+            self.assertEqual(by_name['make-check']['status'], 'blocked')
+
     def test_dispatch_respects_failed_dependencies(self):
         data = m.new_record(SHA, 'local', 'explicit', fixture()['selection'], m.stage_plan(False, True))
         dispatched = []
@@ -448,6 +506,72 @@ workflow_run_local_stages "$OUTPUT" next start finish
         self.assertFalse((self.output / 'cancel.exit-code.txt').exists())
 
 
+class PreliminarySpecificationTests(unittest.TestCase):
+    """Use the real invocation bridge, with a stub engine and validators."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='preliminary-specification-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / 'ci').mkdir()
+        (self.root / 'bin').mkdir()
+        shutil.copyfile(SCRIPT.parent / 'run-preliminary-specification.sh',
+                        self.root / 'ci/run-preliminary-specification.sh')
+        self.report = self.root / 'report path; $(touch unwanted)'
+        self.calls = self.root / 'calls'
+        self.env = dict(os.environ, PATH=str(self.root / 'bin') + ':' + os.environ['PATH'],
+                        CALLS=str(self.calls), ENGINE_RC='0', VALIDATOR_RC='0',
+                        VIGILIA_TEST_PROFILE='full', VIGILIA_EXACT_MODULE='other.module.yml',
+                        VIGILIA_REGEX_SELECTOR='unrelated')
+        stub = """#!/bin/sh
+printf '%s\\n' "${0##*/}:$*" >> "$CALLS"
+case ${0##*/} in
+    vigilia) exit "$ENGINE_RC" ;;
+    perl) exit "$VALIDATOR_RC" ;;
+esac
+"""
+        for name in ('vigilia', 'perl', 'python3'):
+            path = self.root / 'bin' / name
+            path.write_text(stub)
+            path.chmod(0o755)
+
+    def invoke(self, stage='report-analysis-regression', **changes):
+        return subprocess.run(['bash', 'ci/run-preliminary-specification.sh', stage, str(self.report)],
+                              cwd=self.root, env=dict(self.env, **changes),
+                              capture_output=True, text=True, timeout=20)
+
+    def test_exact_native_invocation_and_independent_validators(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), [
+            'vigilia:--config-filename ./ci/preliminary-vigilia.config --module '
+            'report-analysis-regression.module.yml --console-type linear --output-xml-junit '
+            '--reporting-directory ' + str(self.report),
+            'perl:ci/validate-report.pl ' + str(self.report / 'report.yml'),
+            'python3:ci/validate-junit.py ' + str(self.report / 'junit.xml'),
+            'python3:ci/validate-run-metadata.py ' + str(self.report / 'run.json'),
+        ])
+        self.assertFalse((self.root / 'unwanted').exists())
+        self.assertNotEqual(self.invoke().returncode, 0)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 4)
+
+    def test_failure_retains_report_and_never_accepts_invalid_report(self):
+        self.assertEqual(self.invoke(ENGINE_RC='7').returncode, 7)
+        self.assertTrue(self.report.is_dir())
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        self.report.rmdir()
+        self.calls.unlink()
+        self.assertEqual(self.invoke(VALIDATOR_RC='9').returncode, 9)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+
+    def test_invalid_module_and_existing_symlink_are_refused(self):
+        self.assertEqual(self.invoke('../unwanted').returncode, 2)
+        self.assertFalse(self.calls.exists())
+        self.report.symlink_to(self.root / 'missing')
+        self.assertEqual(self.invoke().returncode, 2)
+        self.assertFalse(self.calls.exists())
+
+
 # Use the actual Bash entry point and recorder, but substitute every tested
 # command. No installation, Docker daemon or real Vigilia execution occurs.
 @unittest.skipIf(os.geteuid() == 0, 'ci/test.sh requires a non-root caller')
@@ -499,6 +623,9 @@ if [ "$key" = assurance-policy.py ] && [ "$2" = verify ]; then
     printf '%s\\n' "$@" > "$FAKE_COMMANDS.assurance-argv"
 fi
 case "$key" in
+    run-preliminary-specification.sh)
+        printf '%s\\n' "$2" >> "$FAKE_COMMANDS.native-stages"
+        if [ "$2" = artifact-workflow ]; then exit "$NATIVE_RC"; fi ;;
     test-cpan-install-strict.sh) exit "$CPAN_RC" ;;
     test-download-artifacts.py) exit "$ARTIFACT_RC" ;;
     check) exit "$CHECK_RC" ;;
@@ -525,7 +652,7 @@ exit 0
                         REAL_PYTHON=sys.executable, FAKE_SHA=SHA, FAKE_COMMANDS=str(self.root / 'commands'),
                         CI_RESULTS_DIR=str(self.root / 'results'), VIGILIA_REGEX_SELECTOR='.*',
                         VIGILIA_EXECUTION_PROVIDER='local', CPAN_RC='0', ARTIFACT_RC='0', CHECK_RC='0', METADATA_RC='0', CANCEL_KEY='',
-                        SUDO_RC='0', REPORT_RC='0', JUNIT_RC='0', REQUIREMENTS_RC='0', DISPATCH_RC='0')
+                        SUDO_RC='0', REPORT_RC='0', JUNIT_RC='0', REQUIREMENTS_RC='0', DISPATCH_RC='0', NATIVE_RC='0')
         self.bash = shutil.which('bash')
 
     def invoke(self, *args, **changes):
@@ -630,6 +757,17 @@ exit 0
         result, stages, data = self.invoke('--continue-independent')
         self.assertEqual(result.returncode, 0)
         self.assertTrue(all(s['status'] == 'passed' for s in stages.values()))
+        self.assertEqual((self.root / 'commands.native-stages').read_text().splitlines(),
+                         list(m.live_plan().NATIVE_PRELIMINARY))
+
+    def test_native_gate_failure_continues_independent_native_checks(self):
+        result, stages, data = self.invoke('--test-only', '--continue-independent', NATIVE_RC='7')
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(stages['artifact-workflow']['exit_code'], 7)
+        self.assertEqual(stages['report-analysis-regression']['status'], 'passed')
+        self.assertEqual(stages['make-check']['status'], 'blocked')
+        self.assertEqual((self.root / 'commands.native-stages').read_text().splitlines(),
+                         list(m.live_plan().NATIVE_PRELIMINARY))
 
 
 if __name__ == '__main__':

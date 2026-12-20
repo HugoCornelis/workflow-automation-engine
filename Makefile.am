@@ -84,7 +84,13 @@ EXTRA_DIST = \
 	configured-workflows/ci_stage_plan.py \
 	configured-workflows/workflow-project.pl \
 	ci/tests/test-document-workflows.py \
-	ci/tests/install-automation-configuration.sh
+	ci/tests/install-automation-configuration.sh \
+	ci/preliminary-vigilia.config \
+	ci/preliminary-specifications \
+	ci/run-preliminary-specification.sh \
+	ci/tests/test-workflow-artifacts.py \
+	ci/tests/test-workflow-python-cache.py \
+	ci/tests/test-report-analysis.py
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 

@@ -71,6 +71,23 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual([r['executed'] for r in result['records']], [2, 2])
         self.assertEqual([r['duration_seconds'] for r in result['records']], [185.0, 185.0])
 
+    def test_preliminary_reports_do_not_change_main_report_counters(self):
+        base = self.root / SHA
+        manifest_path = base / 'manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        for item in manifest['artifacts']:
+            path = base / item['file']
+            with zipfile.ZipFile(path, 'a') as z:
+                z.writestr('run.fixture/preliminary-reports/report-analysis-regression/report.yml',
+                           yaml.safe_dump({'global': {'status': 'Finished', 'error_count': 0,
+                               'test_counters': {'executed_totals': {'command_test': 1}}}}))
+            item['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest))
+        records = self.invoke('results')['records']
+        self.assertEqual(len(records), 2)
+        self.assertEqual([r['executed'] for r in records], [2, 2])
+        self.assertTrue(all(r['report_path'].endswith('/report/report.yml') for r in records))
+
     def test_failure_details_do_not_include_successful_provider(self):
         failure = self.invoke('failures')
         self.assertEqual(len(failure['failures']), 1)

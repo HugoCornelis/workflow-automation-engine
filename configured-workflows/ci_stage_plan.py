@@ -13,13 +13,10 @@ PRELIMINARY = (
     ('cpan-regression', ('bash', 'ci/tests/test-cpan-install-strict.sh')),
     ('execution-metadata-regression', ('python3', 'ci/tests/test-execution-metadata.py')),
     ('artifact-regression', ('python3', 'ci/tests/test-download-artifacts.py')),
-    ('artifact-workflow', ('python3', 'ci/tests/test-workflow-artifacts.py')),
     ('workflow-native-colour-regression', ('python3', 'ci/tests/test-workflow-native-colour.py')),
-    ('workflow-python-cache-regression', ('python3', 'ci/tests/test-workflow-python-cache.py')),
     ('docker-build-regression', ('python3', 'ci/tests/test-docker-build.py')),
     ('docker-network-regression', ('python3', 'ci/tests/test-docker-network.py')),
     ('docker-suite-regression', ('python3', 'ci/tests/test-docker-suite.py')),
-    ('report-analysis-regression', ('python3', 'ci/tests/test-report-analysis.py')),
     ('junit-regression', ('python3', 'ci/tests/test-junit-report.py')),
     ('run-metadata-regression', ('python3', 'ci/tests/test-run-metadata.py')),
     ('evidence-integrity-regression', ('python3', 'ci/tests/test-evidence-integrity.py')),
@@ -29,6 +26,14 @@ PRELIMINARY = (
     ('assurance-policy-regression', ('python3', 'ci/tests/test-assurance-policy.py')),
     ('assurance-orchestration-regression', ('python3', 'ci/tests/test-assurance-orchestration.py')),
     ('docker-file-content-regression', ('python3', 'ci/tests/test-vigilia-file-content.py')),
+)
+# Native specifications need a working Vigilia engine and its report recorder.
+# IDs remain stable; the executable product assertions live in the separate
+# preliminary specification library, not in this process definition.
+NATIVE_PRELIMINARY = (
+    'artifact-workflow',
+    'workflow-python-cache-regression',
+    'report-analysis-regression',
 )
 BUILD = (
     ('sudo-check', ('sudo', '-n', 'true')),
@@ -63,6 +68,15 @@ def stage_definitions(build, focused, report_dir='', require_satisfied=False):
         add(name, argv, 'gate', not focused, 'focused mode' if focused else 'selected', passed=gate)
     if not focused:
         gate = tuple(name for name, _ in SELECTION_CHECKS)
+    # Native preliminary checks use the same validated engine as the main
+    # run. They are independent of each other, but not of bootstrap gates.
+    for name in NATIVE_PRELIMINARY:
+        argv = ('bash', 'ci/run-preliminary-specification.sh', name,
+                report_dir + '/../preliminary-reports/' + name)
+        add(name, argv, 'preliminary', not focused,
+            'focused mode' if focused else 'selected', passed=gate)
+    if not focused:
+        gate = gate + NATIVE_PRELIMINARY
     add('make-check', ('make', 'check'), passed=gate)
     add('validate-report', ('perl', 'ci/validate-report.pl', report_dir + '/report.yml'), finished=('make-check',))
     add('validate-junit', ('python3', 'ci/validate-junit.py', report_dir + '/junit.xml'), finished=('make-check',))

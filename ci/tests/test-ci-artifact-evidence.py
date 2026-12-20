@@ -92,6 +92,20 @@ class CIInventoryTests(ArtifactFixture):
         self.assertIn("UNSIGNED", self.invoke("verify").stdout)
         self.invoke("seal", succeeds=False)
 
+    def test_preliminary_reports_are_included_in_outer_seal(self):
+        report = self.results / 'run.ABC123/preliminary-reports/artifact-workflow'
+        report.mkdir(parents=True)
+        for name in ('report.yml', 'junit.xml', 'run.json', 'results.jsonl'):
+            (report / name).write_text('fixture evidence\n')
+        self.invoke('seal')
+        manifest = json.loads((self.results / 'ci-evidence-manifest.json').read_text())
+        paths = {entry['path'] for entry in manifest['files']}
+        for path in report.iterdir():
+            self.assertIn(path.relative_to(self.results).as_posix(), paths)
+        self.verify_zip(self.archive())
+        (report / 'junit.xml').write_text('modified evidence\n')
+        self.assertIn('SHA-256', self.invoke('verify', succeeds=False).stderr)
+
     def test_structured_execution_is_sealed_and_semantically_checked(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('execution_metadata', ROOT / 'ci/execution_metadata.py')
