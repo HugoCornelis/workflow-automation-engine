@@ -13,7 +13,7 @@ that the engines already implement every mechanism needed by the CI harness.
 | `vigilia/specifications/20_vigilia/60_evidence_workflows.bash`, `61_assurance_orchestration.bash`, `ci/tests/install-automation-configuration.sh`, `ci/tests/test-document-workflows.py` | Previous manual installation inventories duplicated `workflow` configuration installation. The shared fixture now copies disposable sources and delegates installation, including engine selection, to the native builtin. | **Resolved in phases 1–2.** Fixtures own isolation; `workflow builtin configuration_install` owns installed links and the configured command inventory. |
 | `ci/test.sh`, `ci/execution_metadata.py` | Previously, Bash enumerated stages, conditionals and command arguments, while the metadata module independently described the ordered stage/dependency graph. Drift could make a run impossible to record or incorrectly characterize its omissions. | **Phase 4:** one live stage definition supplies commands, selection, dependencies and failure-policy groups. The evidence schema and independent validation of historical records remain unchanged. |
 | `ci/test.sh`, `bin/workflow-files/local-stage-execution.bash` | Generic scheduling, sequential command execution, exit propagation and logging overlap with the engine's command scheduling and `execute_command_array` API. CI also requires serial stage IDs, sidecars, monotonic timing, failure continuation and finalization even on interruption. The generic command scheduler can schedule commands and propagate a child exit code, but does not establish the CI stage lifecycle contract. | **Phase 5 (first increment):** stage definitions and continuation policy are now in `configured-workflows/ci_stage_plan.py`, and `automation-workflow ci plan` / `ci run` expose the shared process. **Phase 5b:** extract the generic local serial execution lifecycle into the workflow distribution. The CI shell retains only its bootstrap, dispatch/recording callbacks and finalization; the existing native scheduler can schedule the shared entry point. |
-| `ci/test.sh` preliminary stages; `ci/tests/test-*.py`, `test-cpan-install-strict.sh`, `test-exact-module-selection.sh`, `test-report-counters.sh` | The scripts are assertions about product behavior. The stage inventory previously duplicated which checks to execute. The Python unit tests, shell fixtures and external expectations themselves are not duplicate implementations of product behavior. | **Phase 6:** classify checks as bootstrap, installed-engine integration, or ordinary regression. Represent eligible checks as `vigilia` specifications, retaining the actual independent assertions. Do not require a functioning tested engine for checks of its prerequisites or introduce recursive invocation of the CI harness. |
+| `ci/test.sh` preliminary stages; `ci/tests/test-*.py`, `test-cpan-install-strict.sh`, `test-exact-module-selection.sh`, `test-report-counters.sh` | The scripts are assertions about product behavior. The stage inventory previously duplicated which checks to execute. The Python unit tests, shell fixtures and external expectations themselves are not duplicate implementations of product behavior. | **Phase 6:** three suites now use a separate native preliminary library after bootstrap; classification and the remaining direct checks are described below. Keep assertions independent and do not require a functioning tested engine for checks of its prerequisites or recursively invoke the CI harness. |
 | `run_harness.sh` | Already delegates actual selection and execution to `bin/vigilia` using `--tags`, `--module` or `--regex-selector`. The CI profile mapping and Automake integration are project-specific policy, not a replacement selector. | Retain this thin bridge until its orchestration can be expressed without changing `make check`, the full profile, or native report semantics. |
 | `ci/docker-suite.sh`, `bin/vigilia` | The wrapper validates module paths and duplicates some exact-module selection checks. It also owns mutually exclusive selection inputs, per-module isolated runs, one build/install, Docker cleanup, evidence retention and aggregate status. The native `--module` selector is repeatable, but one multi-module run does not necessarily give the same isolation. | **Phase 7:** investigate reuse of native nonexecuting selection/inspection before dispatch. Preserve validation of the whole input before side effects, stricter input restrictions where needed, separate invocation records, and daemon resource isolation. Do not replace the suite with a single invocation merely to remove code. |
 | `ci/install-dependencies.sh`, `.github/workflows/regression-tests.yml`, `.gitlab-ci.yml`, `Makefile.am` | Runner provisioning, system dependency installation and building the tested engine must work when the engine is absent or not functional. Provider scheduling and upload are provider-specific. | Retain bootstrap in the existing build/provisioning interfaces. Later workflows may orchestrate these from a working engine, but must not become the only bootstrap route. |
@@ -85,10 +85,12 @@ command termination, observed completion and per-role evidence; no such
 semantics are claimed here. The runtime is shared with direct bootstrap to
 avoid a circular dependency on the installed engine.
 
-The compatibility criteria are:
+The compatibility criteria for phases 4–5 were:
 
 - preserve all 36 stage IDs, ordering, selection reasons and dependency edges
-  for the four combinations of build/test-only and ordinary/focused execution;
+  for the four combinations of build/test-only and ordinary/focused execution.
+  Phase 6 explicitly changes the order and dependencies of three stages, but
+  retains all IDs and selection counts; see below;
 - preserve fail-fast quality gates, opt-in preliminary continuation, earliest
   nonzero status, and independent post-test validation and sealing;
 - keep a failed/incomplete run distinguishable from a successful run; a failure
@@ -103,12 +105,69 @@ commands, including signals, failure priorities, literal path arguments and
 strict assurance verification. The local smoke/regression profiles and hosted
 full profiles remain the integration gates for the real commands.
 
+## Phase 6: post-bootstrap product knowledge
+
+The new [`ci/preliminary-specifications`](../ci/preliminary-specifications)
+Vigilia library describes three existing suites as executable product knowledge:
+
+| Stage | Independent assertions | Reason for native execution |
+| --- | --- | --- |
+| `artifact-workflow` | `test-workflow-artifacts.py` | Adapter discovery, argument safety, scheduling and configuration loading. |
+| `workflow-python-cache-regression` | `test-workflow-python-cache.py` | Plugin loading and source-change invalidation, including installed-engine integration where available. |
+| `report-analysis-regression` | `test-report-analysis.py` | Offline analysis and diagnosis of historical evidence; not the live acceptance of the current run. |
+
+The Python assertions remain intact and independently executable. The native
+specification verifies the exit status of the entire suite, not a separate
+Vigilia assertion for each Python unittest. The process plan dispatches each
+stage by its existing ID; the specification owns the tested command and its
+expected behavior. There is no second direct invocation in the live plan.
+
+The ordinary main library is unchanged. The separate configuration selects
+only `ci/preliminary-specifications`, and the default `vigilia.config` never
+sees this library, even under the unfiltered full profile. These suites are
+independent of the main profile selector. Focused runs skip them as before.
+
+The sixteen remaining direct preliminary stages intentionally retain their
+pre-build position in this increment:
+
+- **Bootstrap and orchestration:** CPAN installation, execution metadata and
+  shared runtime tests, Docker suite dispatch. They must be testable without
+  the native executor and may themselves exercise a stubbed CI lifecycle.
+- **Low-level source checks:** native colour, Docker build/network and file
+  content. These exercise engine mechanisms or extracted production functions
+  using mocks; they remain early checks even on a broken engine.
+- **Artifact transport and verification:** artifact download, JUnit, run
+  metadata, evidence integrity, CI artifact evidence, key provisioning,
+  requirements trace, assurance policy and assurance orchestration. Retain
+  these early, independent validation checks; moving them would defer the
+  checks of evidence mechanisms until after depending on those mechanisms.
+
+The two direct post-install gates (`module-selection-regression`,
+`report-counters`) remain outside the native preliminary library: they verify
+selection and report behavior before relying on them for native preliminary
+execution. They already use native Vigilia for their controlled fixtures.
+
+In ordinary runs the three migrated stages execute after build/install (if
+requested) and both post-install gates. All must pass before `make-check`.
+The stage plan still contains 36 IDs and the same selection counts. The
+ordering and dependency changes are intentional: a failed bootstrap or
+selection gate now blocks the migrated suites, even with independent
+continuation. A failed native preliminary suite stops dispatch by default;
+with opt-in continuation the remaining independent native suites can run,
+but the main test stage stays blocked. Failure codes are now observed at the
+native invocation/validation boundary, not necessarily the Python exit code.
+
+The native bridge retains a dedicated report directory for each invocation.
+It accepts success only after the existing report, JUnit and journal validators
+succeed. These reports do not participate in the main report's counters or
+requirements/assurance evaluation; hosted outer artifact sealing inventories
+all their files. See [CI usage](../ci/README.md#native-preliminary-regression-library).
+
 ## Subsequent work
 
-Phase 5b provides the shared local execution runtime and migrates CI to it.
-Phase 6 should decide which preliminary checks can be run by `vigilia` after
-bootstrap, without running tests twice. Phases 7 and 8 should preserve the isolation and
-independence boundaries described above.
+Phases 7 and 8 should preserve the isolation and independence boundaries
+above. The technical programming tutorials can be developed on the same
+branch, using verified examples and linking them from the README.
 
 Phase 9 remains a separate investigation of command implementation symlinks in
 `~/.local/bin/` and `~/bin/`. `_init_workflow_filenames_configured()` and
@@ -117,3 +176,18 @@ Test loading, discovery, upgrades, renaming, removal, completion, direct use and
 compatibility with both bin-directory conventions before deciding whether links
 can be removed. The project launcher and configuration link must be treated
 separately. No command-file symlink semantics are changed by this audit.
+
+
+### Deferred development cycles
+
+- Investigate a builtin `workflow` lifecycle API based on the verified local
+  runtime contract. Evaluate roles, transport completion, interruption,
+  timing, callbacks, concurrency and exit propagation; keep a bootstrap path
+  that does not require the engine under test. Do not replace the current
+  runtime in this development cycle.
+- Investigate GitHub and GitLab JUnit visualization and native test reporting,
+  including secure publication of main and preliminary reports, failed-job
+  visibility, stable links from project documentation and navigation to the
+  matching revision and run evidence. Provider UI features, permissions and
+  retention must be verified before choosing a publication mechanism. Do not
+  treat provider presentation as the independent assurance evidence.

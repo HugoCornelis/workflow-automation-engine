@@ -32,6 +32,13 @@ failure stops further dispatch, since the live record can no longer be trusted
 to select stages. This does not turn an ordinary assertion failure into an
 orchestration failure. Automake log collection and finalization still run on exit.
 
+The phase-6 native preliminary stages retain their IDs and preliminary failure
+policy but execute after the two selection/report gates. Their dependency
+edges prevent them from running after a failed bootstrap, even with opt-in
+continuation. Each stage has a separate native report under
+`preliminary-reports/<stage>/`; the main report and assurance pipeline use
+`report/` only. See [native preliminary regressions](README.md#native-preliminary-regression-library).
+
 Historical evidence readers validate recorded stage IDs and dependencies as
 recorded; they do not compare a historical run to the current live plan.
 Historical readers do not import the current process plan. The internal dispatch

@@ -122,6 +122,49 @@ settings, a successful test run, and failing build, test, and install steps.
 The `cpan-regression.log` and `.exit-code.txt` files are retained in the
 run evidence. This smoke test also runs with `--test-only`.
 
+## Native preliminary regression library
+
+Three preliminary regression stages now execute through native Vigilia after
+build/install and the direct selector and report-counter gates. The remaining
+bootstrap and independent validator regressions still run directly before
+build. The native suites run once per ordinary CI invocation; they are not
+part of the main smoke, regression or unfiltered full specification library,
+and focused runs skip them. They remain prerequisites of `make-check`.
+
+To inspect the separate library without running tests:
+
+```sh
+bin/vigilia --config-filename ./ci/preliminary-vigilia.config \
+    --tags ci:preliminary --show-command-tests
+```
+
+To exercise a single suite and apply the existing independent report validators
+without invoking the full CI lifecycle (run from the checkout root):
+
+```sh
+root=$(mktemp -d)
+bash ci/run-preliminary-specification.sh artifact-workflow "$root/artifact-workflow"
+bash ci/run-preliminary-specification.sh workflow-python-cache-regression "$root/workflow-python-cache-regression"
+bash ci/run-preliminary-specification.sh report-analysis-regression "$root/report-analysis-regression"
+```
+
+Use a new report directory for each invocation. The original Python test
+suites remain independently runnable for diagnosis. One native assertion
+represents each suite; the detailed unittest output remains in the stage log.
+Each successful native stage must also pass the existing report, JUnit and run
+metadata validators. Failed or incomplete native reports are retained.
+
+The stage IDs are unchanged, but their new dependency on the installed engine
+means earlier bootstrap/selection failures block their execution. If a native
+preliminary stage itself fails, `--continue-independent` permits the other
+eligible native preliminary stages to run, but cannot unblock `make-check`.
+
+Reports are stored at `run.*/preliminary-reports/<stage>/`, with `report.yml`,
+`junit.xml`, `run.json` and `results.jsonl` when generated. They are included
+in the hosted outer evidence inventory, not the main `report/` seal or main
+report counters. The current provider-specific JUnit publication paths have
+not changed; visualization of these additional reports is deferred.
+
 ## Focused Docker module suite (opt-in)
 
 `ci/docker-suite.modules` is intentionally **empty**. The full CI job already

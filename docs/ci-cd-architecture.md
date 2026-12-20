@@ -68,8 +68,10 @@ items track the audit and subsequent separately reviewable changes:
    [local stage execution runtime](workflow-local-stage-execution.md)). Keep
    bootstrap and independent recording/finalization separate. Remote and
    concurrent lifecycle semantics are outside this migration.
-4. Evaluate moving preliminary regression execution into Vigilia specifications,
-   without making bootstrap tests depend on an unavailable engine.
+4. Move eligible preliminary regression execution into Vigilia specifications
+   (**implemented for three post-bootstrap suites**; see the
+   [classification and gate boundaries](ci-engine-integration-audit.md#phase-6-post-bootstrap-product-knowledge)).
+   Keep checks of bootstrap, selection and evidence prerequisites independent.
 5. Simplify Docker suite orchestration using native selection and execution
    mechanisms, preserving separate-run isolation and evidence.
 6. Evaluate which report analysis and evidence utilities belong in generic
@@ -81,6 +83,12 @@ items track the audit and subsequent separately reviewable changes:
    Distinguish the project launcher and configuration link from command-file
    links. Do not remove the latter until tests establish the compatibility
    consequences and any migration strategy.
+8. In a separate development cycle, investigate a builtin workflow lifecycle API
+   with role-aware execution and completion semantics, retaining the independent
+   bootstrap route.
+9. In a separate development cycle, investigate provider-native JUnit
+   visualization, secure report publication, and links from documentation to
+   revision-matched GitHub and GitLab results.
 
 ## Component and evidence flow
 
