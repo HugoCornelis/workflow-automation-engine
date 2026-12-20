@@ -61,9 +61,12 @@ items track the audit and subsequent separately reviewable changes:
 1. Audit CI scripts for duplicate engine functionality, distinguishing actual
    reimplementation from orchestration and independent verification (**documented**).
 2. Consolidate CI stage definitions and dependency relationships into a single
-   authoritative representation (**implemented** in `ci/execution_metadata.py`).
+   authoritative representation (**implemented**; now in `configured-workflows/ci_stage_plan.py`).
 3. Migrate project-specific CI orchestration into workflow configurations where
-   appropriate, preserving failure, finalization and evidence semantics.
+   appropriate (**first increment implemented**: stage plan and continuation
+   policy, plus native `ci plan` / `ci run` entry points). Evaluate migration
+   of the remaining execution mechanism separately, preserving bootstrap,
+   failure, finalization and evidence semantics.
 4. Evaluate moving preliminary regression execution into Vigilia specifications,
    without making bootstrap tests depend on an unavailable engine.
 5. Simplify Docker suite orchestration using native selection and execution
@@ -130,7 +133,7 @@ the final command to `ci/test.sh`; it does **not** call `ci/docker-suite.sh`.
 | --- | --- |
 | Provider trigger and runner | [`.github/workflows/regression-tests.yml`](../.github/workflows/regression-tests.yml) and [`.gitlab-ci.yml`](../.gitlab-ci.yml): event/branch policy, runner, isolation, dependencies, upload. |
 | Installation | [`ci/install-dependencies.sh`](../ci/install-dependencies.sh): Ubuntu/Debian prerequisites; GitLab additionally bootstraps its job container. |
-| Common quality gate | [`ci/execution_metadata.py`](../ci/execution_metadata.py): one authoritative stage plan, including commands and dependencies. [`ci/test.sh`](../ci/test.sh): bootstrap, serial dispatch, stage logs/statuses, failure handling and finalization. |
+| Common quality gate | [`configured-workflows/ci_stage_plan.py`](../configured-workflows/ci_stage_plan.py): one authoritative stage plan, including commands, dependencies and continuation policy. [`ci/execution_metadata.py`](../ci/execution_metadata.py): execution records and independent validation. [`ci/test.sh`](../ci/test.sh): bootstrap, serial dispatch, stage logs/statuses and finalization. |
 | Test selection / execution | [`run_harness.sh`](../run_harness.sh), [`bin/vigilia`](../bin/vigilia) and [`vigilia/specifications/`](../vigilia/specifications/): tag/regex selection, preparation, assertions and reporting. |
 | Incremental Docker isolation | [`ci/docker-suite.sh`](../ci/docker-suite.sh), [`ci/docker-suite.modules`](../ci/docker-suite.modules): serial, independent selected-module runs and evidence. |
 | Report acceptance | [`ci/validate-report.pl`](../ci/validate-report.pl): finished native report, positive executed-test count, zero errors. |
@@ -394,6 +397,28 @@ Repeated module paths execute together and maintain the specification order.
 that uses `ci/docker-suite.sh` for per-module evidence. An unfiltered local
 run must be requested explicitly with `--all`; no workflow wrapper should
 silently choose the full, potentially destructive Docker suite.
+
+### Local CI process workflows
+
+With the automation configuration installed, inspect or execute the same CI
+process from a working `workflow` engine:
+
+```sh
+automation-workflow ci plan -- --test-only
+automation-workflow ci run smoke --dry-run -- --test-only
+automation-workflow ci run smoke -- --test-only
+automation-workflow ci run regression -- --test-only
+```
+
+`ci plan` describes the configured stage IDs, selection reasons, prerequisites,
+commands and continuation policy; it creates no execution evidence. Use
+`--focused`, `--continue-independent` and `--require-satisfied` after `--` to
+inspect the corresponding plan. `ci run` schedules the existing shared
+entry point and retains its guards, exit status and evidence. With no profile
+argument it uses the usual selection environment. It does not submit a remote
+provider job or enable the full-run guard automatically. Providers and clean
+checkouts continue to use `ci/test.sh` directly, without requiring an installed
+engine. See [structured execution metadata](../ci/EXECUTION.md) for details.
 
 ### Read-only CI run operations
 

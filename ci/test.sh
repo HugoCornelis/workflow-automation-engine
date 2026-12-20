@@ -198,6 +198,5 @@ while :; do
     if (( execution_record_failed )); then
         exit "$first_rc"
     fi
-
 done
 exit "$first_rc"
