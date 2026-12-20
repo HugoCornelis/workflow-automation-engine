@@ -12,8 +12,9 @@ documentation:
     execution, including malformed documents, unmarked examples, failure status
     and shared shell state. Install a temporary automation configuration to
     verify discovery and scheduling through the actual installed engine, including
-    explicit engine selection, refusal cases, dry-run, and legacy defaults.
-    Verify link-free installation and maintenance under both user bin layouts.
+    explicit engine selection, refusal cases, dry-run and legacy compatibility.
+    Verify source-based default installation and explicit ownership-aware
+    legacy link cleanup under both user bin layouts.
 command_definitions:
   - description: Exercise the tagged document workflow processor
     command: env WV_DOCUMENT_REAL_ENGINE=1 python3 ci/tests/test-document-workflows.py

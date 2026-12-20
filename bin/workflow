@@ -225,6 +225,7 @@ my $global_builtin_operations
        configuration_browse => 1,
        configuration_directory_print => 1,
        configuration_fetch => 1,
+       configuration_implementation_links_cleanup => 1,
        configuration_install => 1,
        configuration_pull => 1,
        grep => 1,
@@ -6191,6 +6192,177 @@ sub builtin_configuration_fetch_help
     my $command = shift;
 
     return "$command: do 'git fetch' in the workflow project directory to fetch the latest changes without updating the current workflow configuration.
+";
+}
+
+
+# Resolve only a direct symbolic link to an existing regular source file.
+# Do not follow a chain of implementation links or infer ownership from a name.
+sub _implementation_link_points_to
+{
+    my ($link, $source) = @_;
+    require Cwd;
+    require File::Basename;
+    require File::Spec;
+
+    return undef unless -l $link && -f $source && !-l $source;
+    my $target = readlink($link);
+    return undef unless defined $target;
+    my $destination = File::Spec->rel2abs($target, File::Basename::dirname($link));
+    return undef unless -f $destination && !-l $destination;
+    my $resolved = Cwd::abs_path($destination);
+    my $actual = Cwd::abs_path($link);
+    my $expected = Cwd::abs_path($source);
+    return undef unless defined $resolved && defined $actual && defined $expected
+        && $resolved eq $expected && $actual eq $expected;
+    return $target;
+}
+
+
+sub _implementation_link_cleanup_candidate
+{
+    my ($directory, $source, $project, $filename) = @_;
+    require Cwd;
+
+    # Do not traverse redirected bin directories or registry paths. Only the
+    # regular implementation files which the legacy installer linked qualify.
+    return undef unless $filename =~ /\A\Q$project\E-commands[-._a-zA-Z0-9]*\z/;
+    return undef unless -d $directory && !-l $directory;
+    my $resolved = Cwd::abs_path($directory);
+    return undef unless defined $resolved && $resolved eq $directory;
+    return undef unless defined _implementation_link_points_to
+        ("$directory/$project-configuration", "$source/$project-configuration");
+
+    my $path = "$directory/$filename";
+    my $target = _implementation_link_points_to($path, "$source/$filename");
+    return undef unless defined $target;
+    my @identity = lstat($path);
+    return undef unless @identity && -l _;
+    return { directory => $directory, filename => $filename, path => $path,
+             target => $target, device => $identity[0], inode => $identity[1] };
+}
+
+
+sub _implementation_links_cleanup_inventory
+{
+    my ($home, $source, $project, $filenames) = @_;
+    require Cwd;
+
+    die "Invalid project name for implementation link cleanup\n"
+        unless defined $project && $project =~ /\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/;
+    die "Invalid HOME or source directory for implementation link cleanup\n"
+        unless defined $home && length $home && -d $home
+            && defined $source && -d $source;
+    $home = Cwd::abs_path($home);
+    $source = Cwd::abs_path($source);
+    die "Cannot resolve HOME or source directory for implementation link cleanup\n"
+        unless defined $home && defined $source;
+    die "Cannot identify the project configuration for implementation link cleanup\n"
+        unless -f "$source/$project-configuration" && !-l "$source/$project-configuration";
+
+    my @candidates;
+    my %seen;
+    foreach my $directory ("$home/bin", "$home/.local/bin")
+    {
+        foreach my $filename (sort @$filenames)
+        {
+            next if $seen{"$directory/$filename"}++;
+            my $candidate = _implementation_link_cleanup_candidate($directory, $source, $project, $filename);
+            push @candidates, $candidate if defined $candidate;
+        }
+    }
+    return \@candidates;
+}
+
+
+sub _implementation_link_cleanup_remove
+{
+    my ($candidate, $source, $project) = @_;
+    # Check the locator, source and link again immediately before unlinking.
+    # This is local maintenance, not a transaction with concurrent writers.
+    my $current = _implementation_link_cleanup_candidate
+        ($candidate->{directory}, $source, $project, $candidate->{filename});
+    die "Implementation link changed; refusing cleanup: $candidate->{path}\n"
+        unless defined $current && $current->{target} eq $candidate->{target}
+            && $current->{device} == $candidate->{device}
+            && $current->{inode} == $candidate->{inode};
+    unlink($current->{path}) or die "Cannot remove implementation link $current->{path}: $!\n";
+}
+
+
+sub builtin_configuration_implementation_links_cleanup
+{
+    my $arguments = shift || [];
+
+    # Never perform maintenance as a side effect of bulk workflow inspection
+    # or wildcard selection. This is a local filesystem operation, not a
+    # remotely scheduled or exported command array.
+    return '' unless ($global_target || '') eq 'builtin'
+        && ($global_operation || '') eq 'configuration_implementation_links_cleanup';
+    my $execute = $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    my $dry_run = $global_execution_context->{options}->{option_dry_run};
+    return '' unless $execute || $dry_run;
+
+    my $apply = 0;
+    use Getopt::Long qw(GetOptionsFromArray);
+    die "$global_program_name: *** Error: expected only --apply (or no options), try --help\n"
+        unless GetOptionsFromArray($arguments, 'apply' => \$apply) && !@$arguments;
+
+    my $configuration = $global_field_project_configuration;
+    my $registry = $global_technical_project_configuration;
+    die "$global_program_name: *** Error: cleanup requires a valid loaded project configuration\n"
+        unless $configuration && $registry && !$FieldProject::fp_status
+            && ref(exists $registry->{workflow_filenames}
+                   ? $registry->{workflow_filenames} : $registry->{command_filenames}) eq 'ARRAY';
+    my $project = $configuration->{field_project_name};
+    my $source = $configuration->{sources_configuration_directory};
+    my $filenames = _init_workflow_filenames_configured('');
+    my $candidates = _implementation_links_cleanup_inventory($ENV{HOME}, $source, $project, $filenames);
+
+    foreach my $candidate (@$candidates)
+    {
+        if ($apply && $execute && !$dry_run)
+        {
+            _implementation_link_cleanup_remove($candidate, $source, $project);
+            print "Removed: $candidate->{path}\n";
+        }
+        else
+        {
+            print "Would remove: $candidate->{path} -> $candidate->{target}\n";
+        }
+    }
+    print "No verified implementation links found.\n" unless @$candidates;
+    print "Preview only; use -- --apply to remove verified links.\n" unless $apply && $execute && !$dry_run;
+    return '';
+}
+
+
+sub builtin_configuration_implementation_links_cleanup_completor
+{
+    my ($command, $arguments, $analysis) = @_;
+    return _completor_generic_expander
+        (analysis => $analysis || {}, complete_arguments_array => $arguments || [],
+         operation_path => [qw(builtin configuration_implementation_links_cleanup)],
+         option_descriptions => { '--apply' => 'remove verified legacy implementation links' },
+         after_positional_option_separator_hint => '0.Type_--_then_cleanup_options');
+}
+
+
+sub builtin_configuration_implementation_links_cleanup_help
+{
+    my $command = shift;
+    return "$command: preview or explicitly remove verified legacy implementation links.
+
+    Invoke for one installed project, or from its source configuration directory.
+    Without options, only list removal candidates. Use -- --apply to remove them;
+    the global --dry-run option always previews instead of removing.
+
+    Only registered, existing regular implementation files with matching direct
+    symbolic links and a matching configuration locator in ~/bin or ~/.local/bin
+    are eligible. Source files, launchers, locators, ordinary files, foreign,
+    dangling and unregistered links are not removed. Redirected bin directories
+    are not traversed. This is local maintenance; do not run it concurrently
+    with configuration installation, rename or other directory modifications.
 ";
 }
 

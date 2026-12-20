@@ -81,7 +81,7 @@ items track the audit and subsequent separately reviewable changes:
    Keep verification independent and provider-specific analysis outside the engine.
 7. Investigate whether command-file symlinks in `~/.local/bin/` or `~/bin/`
    remain necessary (**source audit, validated opt-in mode and source-based
-   default installation**; see [phase 9](ci-engine-integration-audit.md#phase-9-command-implementation-link-investigation)).
+   default installation and explicit ownership-aware cleanup**; see [phase 9](ci-engine-integration-audit.md#phase-9-command-implementation-link-investigation)).
    Retain the launcher and configuration locator. Preserve existing links
    unless explicitly cleaned up, and retain the compatibility option.
 8. In a separate development cycle, investigate a builtin workflow lifecycle API

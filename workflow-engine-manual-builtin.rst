@@ -111,6 +111,20 @@ Operation: builtin configuration_fetch
 workflow builtin configuration_fetch: do 'git fetch' in the workflow project directory to fetch the latest changes without updating the current workflow configuration.
 
 
+Operation: builtin configuration_implementation_links_cleanup
+------------------------------------------------------------
+
+Preview or explicitly remove verified legacy implementation links for a
+single project. Invoke the installed project launcher, or invoke ``workflow``
+from its source configuration directory. Without options this is a preview;
+``-- --apply`` removes verified links unless global ``--dry-run`` is active.
+Only registered, existing regular implementation files with a matching direct
+symlink and a matching configuration locator in the user bin directory are
+eligible. Source files, locators, launchers, ordinary files, foreign, dangling
+and unregistered links are preserved. Do not run concurrently with project
+installation or renaming.
+
+
 Operation: builtin configuration_install
 ----------------------------------------
 

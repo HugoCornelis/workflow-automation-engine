@@ -282,10 +282,26 @@ regression retaining coverage for the compatibility option. External scripts
 and older engine versions may still depend on implementation links.
 See [installation options](installation.md#optional-implementation-links).
 
+Phase 9d adds the separate builtin `configuration_implementation_links_cleanup`.
+It previews by default and requires `--apply` for mutation; global dry-run is
+always non-destructive. The cleanup policy intentionally requires stronger
+ownership evidence than simple filename matching: a registered basename, an
+existing regular source, a direct link to that source, and a direct matching
+configuration locator in the same canonical user bin directory. It checks both
+supported bin directories and rejects redirected directories. It rechecks the
+link's target and filesystem identity immediately before unlinking. This is a
+local maintenance operation, not a workflow command array or an atomic
+transaction. It must not be used concurrently with directory modifications.
+Dangling, unregistered, foreign and chained links, source files, launchers,
+locators, regular files and directories remain untouched. Existing external
+consumers are not discoverable exhaustively; review the preview before applying.
+The [installation guide](installation.md#explicit-cleanup-of-legacy-implementation-links)
+documents the migration and compatibility restoration procedure.
+
 ## Subsequent work
 
 The technical programming tutorials can be developed on the same branch,
-using verified examples and linking them from the README. Explicit cleanup of legacy links is a separate change; no automatic deletion is planned.
+using verified examples and linking them from the README. Legacy link cleanup is available only as an explicit operation; no automatic deletion is planned.
 
 ### Deferred development cycles
 
