@@ -25,7 +25,7 @@ export PATH="$HOME/.local/bin:$PATH"
 (
     cd -- "$work/configured-workflows"
     "$repository/bin/workflow" builtin configuration_install -- \
-        --commands --engine-path "$repository/bin/workflow" --no-bash-completion
+        --commands --no-implementation-links --engine-path "$repository/bin/workflow" --no-bash-completion
 )
 # Do not let a missing fixture launcher silently fall back to an installed one.
 launcher="$HOME/.local/bin/automation-workflow"
@@ -33,3 +33,7 @@ launcher="$HOME/.local/bin/automation-workflow"
    $(readlink -f -- "$launcher") == "$repository/bin/workflow" ]]
 [[ -L "$HOME/.local/bin/automation-configuration" &&
    $(readlink -f -- "$HOME/.local/bin/automation-configuration") == "$work/configured-workflows/automation-configuration" ]]
+# The native fixture deliberately exercises source-based plugin loading.
+shopt -s nullglob
+implementation_links=("$HOME/.local/bin/automation-commands"*)
+[[ ${#implementation_links[@]} == 0 ]]
