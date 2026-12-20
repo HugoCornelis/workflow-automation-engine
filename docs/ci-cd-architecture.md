@@ -63,10 +63,11 @@ items track the audit and subsequent separately reviewable changes:
 2. Consolidate CI stage definitions and dependency relationships into a single
    authoritative representation (**implemented**; now in `configured-workflows/ci_stage_plan.py`).
 3. Migrate project-specific CI orchestration into workflow configurations where
-   appropriate (**first increment implemented**: stage plan and continuation
-   policy, plus native `ci plan` / `ci run` entry points). Evaluate migration
-   of the remaining execution mechanism separately, preserving bootstrap,
-   failure, finalization and evidence semantics.
+   appropriate (**implemented for the shared local process**: stage plan and
+   continuation policy, native `ci plan` / `ci run` entry points and the
+   [local stage execution runtime](workflow-local-stage-execution.md)). Keep
+   bootstrap and independent recording/finalization separate. Remote and
+   concurrent lifecycle semantics are outside this migration.
 4. Evaluate moving preliminary regression execution into Vigilia specifications,
    without making bootstrap tests depend on an unavailable engine.
 5. Simplify Docker suite orchestration using native selection and execution
@@ -133,7 +134,7 @@ the final command to `ci/test.sh`; it does **not** call `ci/docker-suite.sh`.
 | --- | --- |
 | Provider trigger and runner | [`.github/workflows/regression-tests.yml`](../.github/workflows/regression-tests.yml) and [`.gitlab-ci.yml`](../.gitlab-ci.yml): event/branch policy, runner, isolation, dependencies, upload. |
 | Installation | [`ci/install-dependencies.sh`](../ci/install-dependencies.sh): Ubuntu/Debian prerequisites; GitLab additionally bootstraps its job container. |
-| Common quality gate | [`configured-workflows/ci_stage_plan.py`](../configured-workflows/ci_stage_plan.py): one authoritative stage plan, including commands, dependencies and continuation policy. [`ci/execution_metadata.py`](../ci/execution_metadata.py): execution records and independent validation. [`ci/test.sh`](../ci/test.sh): bootstrap, serial dispatch, stage logs/statuses and finalization. |
+| Common quality gate | [`configured-workflows/ci_stage_plan.py`](../configured-workflows/ci_stage_plan.py): one authoritative stage plan, including commands, dependencies and continuation policy. [`ci/execution_metadata.py`](../ci/execution_metadata.py): execution records and independent validation. [`local-stage-execution.bash`](../bin/workflow-files/local-stage-execution.bash): reusable local lifecycle, command execution and stage sidecars. [`ci/test.sh`](../ci/test.sh): bootstrap, CI callbacks and finalization. |
 | Test selection / execution | [`run_harness.sh`](../run_harness.sh), [`bin/vigilia`](../bin/vigilia) and [`vigilia/specifications/`](../vigilia/specifications/): tag/regex selection, preparation, assertions and reporting. |
 | Incremental Docker isolation | [`ci/docker-suite.sh`](../ci/docker-suite.sh), [`ci/docker-suite.modules`](../ci/docker-suite.modules): serial, independent selected-module runs and evidence. |
 | Report acceptance | [`ci/validate-report.pl`](../ci/validate-report.pl): finished native report, positive executed-test count, zero errors. |
@@ -418,7 +419,9 @@ entry point and retains its guards, exit status and evidence. With no profile
 argument it uses the usual selection environment. It does not submit a remote
 provider job or enable the full-run guard automatically. Providers and clean
 checkouts continue to use `ci/test.sh` directly, without requiring an installed
-engine. See [structured execution metadata](../ci/EXECUTION.md) for details.
+engine. The entry points share the
+[local stage execution runtime](workflow-local-stage-execution.md). See
+[structured execution metadata](../ci/EXECUTION.md) for details.
 
 ### Read-only CI run operations
 

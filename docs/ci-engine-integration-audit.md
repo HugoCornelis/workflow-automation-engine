@@ -12,7 +12,7 @@ that the engines already implement every mechanism needed by the CI harness.
 | --- | --- | --- |
 | `vigilia/specifications/20_vigilia/60_evidence_workflows.bash`, `61_assurance_orchestration.bash`, `ci/tests/install-automation-configuration.sh`, `ci/tests/test-document-workflows.py` | Previous manual installation inventories duplicated `workflow` configuration installation. The shared fixture now copies disposable sources and delegates installation, including engine selection, to the native builtin. | **Resolved in phases 1–2.** Fixtures own isolation; `workflow builtin configuration_install` owns installed links and the configured command inventory. |
 | `ci/test.sh`, `ci/execution_metadata.py` | Previously, Bash enumerated stages, conditionals and command arguments, while the metadata module independently described the ordered stage/dependency graph. Drift could make a run impossible to record or incorrectly characterize its omissions. | **Phase 4:** one live stage definition supplies commands, selection, dependencies and failure-policy groups. The evidence schema and independent validation of historical records remain unchanged. |
-| `ci/test.sh` (`run_step`, dispatch loop, `collect`) | Generic scheduling, sequential command execution, exit propagation and logging overlap with the engine's command scheduling and `execute_command_array` API. CI also requires serial stage IDs, sidecars, monotonic timing, failure continuation and finalization even on interruption. The generic command scheduler can schedule commands and propagate a child exit code, but does not establish the CI stage lifecycle contract. | **Phase 5 (first increment):** stage definitions and continuation policy are now in `configured-workflows/ci_stage_plan.py`, and `automation-workflow ci plan` / `ci run` expose the shared process. Retain the engine-independent dispatcher and evidence lifecycle boundary; assess native stage execution separately. |
+| `ci/test.sh`, `bin/workflow-files/local-stage-execution.bash` | Generic scheduling, sequential command execution, exit propagation and logging overlap with the engine's command scheduling and `execute_command_array` API. CI also requires serial stage IDs, sidecars, monotonic timing, failure continuation and finalization even on interruption. The generic command scheduler can schedule commands and propagate a child exit code, but does not establish the CI stage lifecycle contract. | **Phase 5 (first increment):** stage definitions and continuation policy are now in `configured-workflows/ci_stage_plan.py`, and `automation-workflow ci plan` / `ci run` expose the shared process. **Phase 5b:** extract the generic local serial execution lifecycle into the workflow distribution. The CI shell retains only its bootstrap, dispatch/recording callbacks and finalization; the existing native scheduler can schedule the shared entry point. |
 | `ci/test.sh` preliminary stages; `ci/tests/test-*.py`, `test-cpan-install-strict.sh`, `test-exact-module-selection.sh`, `test-report-counters.sh` | The scripts are assertions about product behavior. The stage inventory previously duplicated which checks to execute. The Python unit tests, shell fixtures and external expectations themselves are not duplicate implementations of product behavior. | **Phase 6:** classify checks as bootstrap, installed-engine integration, or ordinary regression. Represent eligible checks as `vigilia` specifications, retaining the actual independent assertions. Do not require a functioning tested engine for checks of its prerequisites or introduce recursive invocation of the CI harness. |
 | `run_harness.sh` | Already delegates actual selection and execution to `bin/vigilia` using `--tags`, `--module` or `--regex-selector`. The CI profile mapping and Automake integration are project-specific policy, not a replacement selector. | Retain this thin bridge until its orchestration can be expressed without changing `make check`, the full profile, or native report semantics. |
 | `ci/docker-suite.sh`, `bin/vigilia` | The wrapper validates module paths and duplicates some exact-module selection checks. It also owns mutually exclusive selection inputs, per-module isolated runs, one build/install, Docker cleanup, evidence retention and aggregate status. The native `--module` selector is repeatable, but one multi-module run does not necessarily give the same isolation. | **Phase 7:** investigate reuse of native nonexecuting selection/inspection before dispatch. Preserve validation of the whole input before side effects, stricter input restrictions where needed, separate invocation records, and daemon resource isolation. Do not replace the suite with a single invocation merely to remove code. |
@@ -28,8 +28,8 @@ It describes the current shared CI process (including preliminary, build,
 selection, main test, validation, requirements, assurance and evidence stages).
 `stage_plan()` projects the same definition into schema-version-1 execution
 metadata. Live `next_stage()` selects the first pending stage with satisfied
-prerequisites, in definition order. The Bash entry point invokes the returned
-argument vector directly, without evaluating shell source.
+prerequisites, in definition order. The local stage execution runtime invokes
+the returned argument vector directly, without evaluating shell source.
 
 ## Phase 5: configured CI process knowledge
 
@@ -37,10 +37,10 @@ The new configuration module also owns the continuation policy: `select_next()`
 chooses an eligible stage based on the independently recorded statuses and the
 configured fail-fast/continuation rules. `ci/execution_metadata.py` loads the
 configuration only for live initialization and dispatch; its historical
-verification logic remains independent. The Bash entry point retains literal
-argv execution, first nonzero status, stage sidecars, signal traps, Automake
-collection and finalization. It no longer decides whether a failed quality
-gate or preliminary check should stop further dispatch.
+verification logic remains independent. The Bash entry point initially retained
+literal argv execution, first nonzero status, stage sidecars, signal traps,
+Automake collection and finalization. It no longer decides whether a failed
+quality gate or preliminary check should stop further dispatch.
 
 From a working, installed automation configuration, `automation-workflow ci
 plan -- --test-only` inspects the prospective process, and `automation-workflow
@@ -60,10 +60,30 @@ needs to observe every individual outcome, distinguish a passed prerequisite
 from a merely completed one, record timestamps and sidecars, continue selected
 independent stages, and finalize on interruption. Replacing the serial
 runner with an ordinary command array would not establish these properties.
-A separate native-engine change should be justified by a general reusable
-stage-execution API and tested for this contract before migrating the runner.
-This increment migrates process **knowledge**, not the generic stage execution
-mechanism. The remaining runner is not a second representation of the plan.
+
+### Phase 5b: reusable local execution lifecycle
+
+The missing mechanism is now a workflow runtime component,
+[`local-stage-execution.bash`](../bin/workflow-files/local-stage-execution.bash),
+with the documented [`workflow_run_local_stages`](workflow-local-stage-execution.md)
+API. It is installed as part of the workflow distribution and usable from a
+checkout without the Perl engine. The dispatcher supplies literal argv, the
+start callback prepares and records the stage, and the finish callback records
+the observed outcome. The runtime owns the serial execution loop, log and
+exit sidecars, earliest failure and refusal to continue after lifecycle errors.
+CI uses this API instead of maintaining its own generic loop. The configured
+plan retains all selection and failure policy; the recorder retains timing,
+validated transitions, and independent historical evidence checks. The caller
+retains signal traps, bootstrap and finalization, including Automake collection.
+
+This is deliberately a **local** runtime API, not a new role-aware Perl
+scheduler or a second workflow language. The existing engine schedules the
+script once with exit propagation (and does not execute it during dry-run).
+The ordinary scheduling interfaces already suffice for that delegation. A
+remote/concurrent lifecycle API would need a separate contract for transport,
+command termination, observed completion and per-role evidence; no such
+semantics are claimed here. The runtime is shared with direct bootstrap to
+avoid a circular dependency on the installed engine.
 
 The compatibility criteria are:
 
@@ -85,11 +105,9 @@ full profiles remain the integration gates for the real commands.
 
 ## Subsequent work
 
-The remaining phase 5 work is to assess whether a reusable native stage execution
-API can replace the serial runner without introducing a bootstrap cycle or
-weakening evidence. Phase 6 should decide which preliminary checks can be
-run by `vigilia` after bootstrap,
-without running tests twice. Phases 7 and 8 should preserve the isolation and
+Phase 5b provides the shared local execution runtime and migrates CI to it.
+Phase 6 should decide which preliminary checks can be run by `vigilia` after
+bootstrap, without running tests twice. Phases 7 and 8 should preserve the isolation and
 independence boundaries described above.
 
 Phase 9 remains a separate investigation of command implementation symlinks in

@@ -2,9 +2,11 @@
 
 `configured-workflows/ci_stage_plan.py` defines the live CI stage plan and
 continuation policy; `ci/execution_metadata.py` records and independently
-validates execution metadata. `ci/test.sh` owns bootstrap, serial execution,
-first-failure exit status and collection. Each invocation has a fresh `run.*`
-directory and will record a versioned `ci-execution.json` alongside the existing
+validates execution metadata. The shared workflow
+[local stage runtime](../docs/workflow-local-stage-execution.md) owns serial
+command execution, stage sidecars and first-failure exit status. `ci/test.sh`
+provides bootstrap, dispatch/recording callbacks and collection. Each
+invocation has a fresh `run.*` directory and will record a versioned `ci-execution.json` alongside the existing
 stage logs, `*.exit-code.txt`, overall `exit-code.txt` and native report.
 This describes the shared harness, not provider job wall time: dependency
 installation outside `test.sh`, Docker suite dispatch, upload and outer sealing
@@ -17,7 +19,8 @@ vectors, selection rules, dependency edges and failure-policy groups.
 `stage_plan()` projects that definition into the execution record on `init`.
 The internal `next` action reads the live record and consults the configured
 `select_next()` policy, returning the first eligible pending stage (group,
-stage ID and argv) as NUL-delimited fields. The shell
+stage ID and argv) as NUL-delimited fields. The CI dispatch callback decodes
+these fields and passes the stage ID and argv to the local runtime, which
 executes the argument vector without `eval`; paths containing spaces or shell
 metacharacters remain literal arguments. There is no second command inventory
 or dependency graph in `ci/test.sh`.
@@ -55,7 +58,7 @@ automation-workflow ci run smoke -- --test-only
 The adapter schedules the same `ci/test.sh`; it does not duplicate its bootstrap
 or evidence collection and never authorizes a full run implicitly. See the
 [CI engine integration audit](../docs/ci-engine-integration-audit.md) for the
-remaining native stage-execution investigation.
+local stage lifecycle migration and the remaining architectural boundaries.
 
 ## Schema version 1
 

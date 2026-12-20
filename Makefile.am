@@ -66,6 +66,7 @@ EXTRA_DIST = \
 	ci/tests/test-workflow-native-colour.py \
 	README.md \
 	docs/document-workflows.md \
+	docs/workflow-local-stage-execution.md \
 	configured-workflows/automation-bash-completion.sh \
 	configured-workflows/automation-commands \
 	configured-workflows/automation-commands-ci.py \
