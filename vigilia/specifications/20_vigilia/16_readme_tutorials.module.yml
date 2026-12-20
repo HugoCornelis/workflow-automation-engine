@@ -1,0 +1,20 @@
+---
+name: 20_vigilia/16_readme_tutorials.module.yml
+description: Executable README tutorials
+tags:
+  - ci:smoke
+  - ci:regression
+  - tutorial
+documentation:
+  purpose: Keep the introductory workflow and vigilia tutorials consistent with the implementation.
+  explanation: |
+    Exercise the actual marked README shell blocks in a temporary project and
+    home directory. Verify the product artifact, the deliberately failing test,
+    and recovery by running the workflow followed by the same specification.
+command_definitions:
+  - description: Execute the local README tutorial blocks
+    command: bash vigilia/specifications/20_vigilia/16_readme_tutorials.bash
+    command_tests:
+      - description: Do the workflow, vigilia and combined tutorials produce the documented outcomes?
+        exit_code: 0
+        timeout: 180

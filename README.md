@@ -76,6 +76,7 @@ printf '%s' 'hello from workflow' > greeting.txt
 # help: Generate the greeting artifact in the current directory.
 SH
 wv-greeting-demo-workflow examples_sh sh_single_command --dry-run
+test ! -e greeting.txt  # A preview must not produce the artifact.
 wv-greeting-demo-workflow examples_sh sh_single_command
 cat greeting.txt
 ```
@@ -150,12 +151,13 @@ A workflow describes **how** to produce or operate a system; a test specificatio
 cd "$demo_root/workflow-demo"
 cp "$vigilia_demo/vigilia.config" .
 cp -r "$vigilia_demo/vigilia" .
+printf '%s' 'unexpected greeting' > greeting.txt
 wv-greeting-demo-workflow examples_sh sh_single_command
 vigilia --console-type linear --output-xml-junit --reporting-directory report-combined
 ```
 <!-- tutorial-check: end -->
 
-The combined run should pass: the process produces the artifact and the independent product specification verifies it. In a real project, this same separation can be applied to building a kernel, deploying firmware or configuring a device fleet and verifying the resulting system. Preserve the configurations, specifications and relevant execution evidence in their appropriate version-controlled or controlled storage locations.
+The combined run should pass: the process replaces the stale artifact and the independent product specification verifies it. In a real project, this same separation can be applied to building a kernel, deploying firmware or configuring a device fleet and verifying the resulting system. Preserve the configurations, specifications and relevant execution evidence in their appropriate version-controlled or controlled storage locations. The examples leave the two temporary directories and project launcher links available for further exploration; when finished, remove only the tutorial directories and the corresponding `wv-greeting-demo-*` links from your user bin directory.
 
 ## AI-assisted engineering
 
@@ -188,7 +190,7 @@ See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.m
 
 ## Project status and contributing
 
-The current source version is `0.1.0-alpha` (see [configure.ac](configure.ac)). GitHub Actions and GitLab CI use a shared verification harness; the [CI guide](ci/README.md) explains the smoke, regression and full profiles and their isolation requirements. Consult the CI results for the revision you intend to use rather than treating a badge or an earlier successful run as proof of the current revision.
+The current source version is `0.1.0-alpha` (see [configure.ac](configure.ac)). The local tutorial commands are covered by a [smoke/regression test](vigilia/specifications/20_vigilia/16_readme_tutorials.module.yml) that extracts the actual README examples. GitHub Actions and GitLab CI use a shared verification harness; the [CI guide](ci/README.md) explains the smoke, regression and full profiles and their isolation requirements. Consult the CI results for the revision you intend to use rather than treating a badge or an earlier successful run as proof of the current revision.
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development and test workflow, and [SECURITY.md](SECURITY.md) for supported versions and private vulnerability reporting.
 
