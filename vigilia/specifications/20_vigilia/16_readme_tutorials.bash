@@ -7,26 +7,23 @@ repo=$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/wv-readme.XXXXXX")
 trap 'rc=$?; if (( rc == 0 )); then rm -rf -- "$work"; else printf "README tutorial evidence: %s\n" "$work" >&2; fi' EXIT
 
-python3 - "$repo/README.md" "$work/tutorial.bash" <<'PY'
-import re
+# Require the complete, ordered set: a missing marker must not turn this
+# regression into a successful empty or partial tutorial execution.
+processor="$repo/configured-workflows/document-workflows.py"
+python3 "$processor" list "$repo/README.md" --tags tutorial --format json > "$work/blocks.json"
+python3 - "$work/blocks.json" <<'PY_CHECK'
+import json
 import sys
 from pathlib import Path
 
-readme, output = map(Path, sys.argv[1:])
-# Require the complete, ordered set: an accidentally missing marker must not
-# turn the test into a successful empty or partial tutorial execution.
-pattern = re.compile(
-    r"^<!-- tutorial-check: (workflow|vigilia|combined) -->\n"
-    r"```bash\n(.*?)^```\n<!-- tutorial-check: end -->$",
-    re.M | re.S,
-)
-text = readme.read_text(encoding="utf-8")
-blocks = pattern.findall(text)
-expected = ["workflow", "workflow", "vigilia", "vigilia", "combined"]
-if [name for name, _ in blocks] != expected or text.count("<!-- tutorial-check:") != 2 * len(expected):
-    raise SystemExit("README tutorial markers are missing, malformed or out of order")
-output.write_text("\n\n".join(body for _, body in blocks), encoding="utf-8")
-PY
+blocks = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+expected = ["workflow-setup", "workflow-artifact", "vigilia-setup",
+            "vigilia-regression", "combined-recovery"]
+if [block["id"] for block in blocks] != expected:
+    raise SystemExit("README tutorial workflows are missing or out of order")
+PY_CHECK
+python3 "$processor" validate "$repo/README.md" --tags tutorial
+python3 "$processor" extract "$repo/README.md" --tags tutorial > "$work/tutorial.bash"
 bash -n "$work/tutorial.bash"
 
 # Permit syntax-only validation on hosts without the installed engines.

@@ -50,7 +50,7 @@ A **target** groups related operations, an **operation** defines a procedure, an
 
 Run the following examples in Bash as a regular user after installing both tools. Use a fresh temporary directory and a project name that is not already installed in your account (the tutorial uses `wv-greeting-demo`). Keep the same shell for the combined tutorial.
 
-<!-- tutorial-check: workflow -->
+<!-- workflow: id=workflow-setup tags=tutorial,workflow,local,ci:smoke,ci:regression -->
 ```bash
 demo_root=$(mktemp -d)
 mkdir "$demo_root/workflow-demo"
@@ -63,13 +63,13 @@ wv-greeting-demo-workflow --help-workflows
 wv-greeting-demo-workflow examples_sh sh_single_command --dry-run
 wv-greeting-demo-workflow examples_sh sh_single_command
 ```
-<!-- tutorial-check: end -->
+<!-- workflow: end -->
 
 The last command prints `an example of the invocation of a single command`. Dry-run mode previews the operation instead of executing it. Use `--interactions` to inspect the scheduled commands and execution roles; the generated `wv-greeting-demo-configuration-data/roles.yml` contains examples of local, SSH, Docker and `tmux` roles. The remote examples are not needed here.
 
 Now replace the generated shell operation with your own procedure. It produces a small artifact, `greeting.txt`, in the current directory and describes its purpose in a help annotation:
 
-<!-- tutorial-check: workflow -->
+<!-- workflow: id=workflow-artifact tags=tutorial,workflow,local,ci:smoke,ci:regression -->
 ```bash
 cat > wv-greeting-demo-commands-data/examples_sh/sh_single_command.sh <<'SH'
 #!/bin/sh
@@ -81,7 +81,7 @@ test ! -e greeting.txt  # A preview must not produce the artifact.
 wv-greeting-demo-workflow examples_sh sh_single_command
 cat greeting.txt
 ```
-<!-- tutorial-check: end -->
+<!-- workflow: end -->
 
 The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Keep that configuration under version control; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
 
@@ -91,7 +91,7 @@ A test library contains modules, command definitions and command tests. A module
 
 Create a separate local test project (this example also works independently of the preceding tutorial). A minimal `vigilia.config` locates the specification library and identifies the project. The following standalone YAML module specifies both the exact content of a file and the exit status of the command that reads it.
 
-<!-- tutorial-check: vigilia -->
+<!-- workflow: id=vigilia-setup tags=tutorial,vigilia,local,ci:smoke,ci:regression -->
 ```bash
 vigilia_demo=$(mktemp -d)
 cd "$vigilia_demo"
@@ -123,13 +123,13 @@ printf '%s' 'hello from workflow' > greeting.txt
 vigilia --show-command-tests --reporting-directory report-inspection
 vigilia --console-type linear --output-xml-junit --reporting-directory report-pass
 ```
-<!-- tutorial-check: end -->
+<!-- workflow: end -->
 
 Inspection lists the specification without executing the tested command. The second invocation executes one command test, which should pass, and writes `report-pass/report.yml`, `report-pass/results.jsonl` and `report-pass/junit.xml`. The output and exit-code checks belong to the same test case.
 
 To see how a regression is detected, change the product rather than the specification and run the test again in a separate report directory:
 
-<!-- tutorial-check: vigilia -->
+<!-- workflow: id=vigilia-regression tags=tutorial,vigilia,local,ci:smoke,ci:regression -->
 ```bash
 printf '%s' 'unexpected greeting' > greeting.txt
 if vigilia --console-type linear --output-xml-junit --reporting-directory report-fail; then
@@ -139,7 +139,7 @@ else
     test "$?" -eq 1
 fi
 ```
-<!-- tutorial-check: end -->
+<!-- workflow: end -->
 
 The test should now fail with a nonzero exit status; inspect `report-fail/report.yml` and the diagnostic files in `report-fail/`. The same specification documents the expected behavior regardless of the actual result. For larger projects, use [module formats](docs/vigilia-test-module-file-formats.md), [tag queries](docs/tag-query.md), [test prerequisites](docs/test-specification-prerequisites.md) and [structured reporting](docs/vigilia-junit.md).
 
@@ -147,7 +147,7 @@ The test should now fail with a nonzero exit status; inspect `report-fail/report
 
 A workflow describes **how** to produce or operate a system; a test specification describes **what** the system must do. Connect the two tutorials by copying the product specification into the workflow project and letting the workflow regenerate the artifact before verification.
 
-<!-- tutorial-check: combined -->
+<!-- workflow: id=combined-recovery tags=tutorial,combined,local,ci:smoke,ci:regression -->
 ```bash
 cd "$demo_root/workflow-demo"
 cp "$vigilia_demo/vigilia.config" .
@@ -156,7 +156,7 @@ printf '%s' 'unexpected greeting' > greeting.txt
 wv-greeting-demo-workflow examples_sh sh_single_command
 vigilia --console-type linear --output-xml-junit --reporting-directory report-combined
 ```
-<!-- tutorial-check: end -->
+<!-- workflow: end -->
 
 The combined run should pass: the process replaces the stale artifact and the independent product specification verifies it. In a real project, this same separation can be applied to building a kernel, deploying firmware or configuring a device fleet and verifying the resulting system. Preserve the configurations, specifications and relevant execution evidence in their appropriate version-controlled or controlled storage locations. The examples leave the two temporary directories and project launcher links available for further exploration; when finished, remove only the tutorial directories and the corresponding `wv-greeting-demo-*` links from your user bin directory.
 
@@ -183,6 +183,7 @@ See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.m
 
 | Topic | Resources |
 | --- | --- |
+| Executable documents | [Tagged document workflows](docs/document-workflows.md) |
 | Workflow configuration | [Builtin manual](workflow-engine-manual-builtin.pdf), [example configuration](vigilia/specifications/workflow-configurations/feature-testing/README.md), [native colour coding](docs/workflow-native-colour.md) |
 | Vigilia specifications | [Module formats](docs/vigilia-test-module-file-formats.md), [tag queries](docs/tag-query.md), [test library](vigilia/specifications/) |
 | Reports and evidence | [JUnit and native results](docs/vigilia-junit.md), [run metadata](docs/vigilia-run-metadata.md), [requirements traceability](docs/vigilia-requirements-trace.md), [evidence integrity](docs/vigilia-evidence-integrity.md), [assurance policy](docs/vigilia-assurance-policy.md) |
