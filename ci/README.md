@@ -176,8 +176,15 @@ A missing selection is an error: the focused job must never silently report
 success without running tests. The same specifications remain in the full
 suite; neither list nor tag assignment affects full discovery.
 
-The focused runner executes modules serially, isolates their evidence, and
-continues after failures; it uses `ci/test.sh` as its quality gate. GitHub
+Use `bin/vigilia-modules` to list exact-selectable paths, or repeat `--module
+PATH` with that command to validate the entire selection without loading the
+executor. It shares Vigilia's discovery and exact-path validation, including
+before the bundled engine dependencies are installed. For configuration-aware
+inspection use `bin/vigilia --show-modules`.
+
+The focused runner delegates selection to that companion and serial execution
+to the workflow local stage runtime. It isolates each module's evidence and
+continues after ordinary failures; it uses `ci/test.sh` as its quality gate. GitHub
 provides focused runs via the manual **Run workflow** input; GitLab provides
 a manual Docker job in a manually started pipeline. On routine trusted pushes,
 only `full` runs. GitHub retains a single regression job on pull requests

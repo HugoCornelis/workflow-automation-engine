@@ -15,7 +15,7 @@ that the engines already implement every mechanism needed by the CI harness.
 | `ci/test.sh`, `bin/workflow-files/local-stage-execution.bash` | Generic scheduling, sequential command execution, exit propagation and logging overlap with the engine's command scheduling and `execute_command_array` API. CI also requires serial stage IDs, sidecars, monotonic timing, failure continuation and finalization even on interruption. The generic command scheduler can schedule commands and propagate a child exit code, but does not establish the CI stage lifecycle contract. | **Phase 5 (first increment):** stage definitions and continuation policy are now in `configured-workflows/ci_stage_plan.py`, and `automation-workflow ci plan` / `ci run` expose the shared process. **Phase 5b:** extract the generic local serial execution lifecycle into the workflow distribution. The CI shell retains only its bootstrap, dispatch/recording callbacks and finalization; the existing native scheduler can schedule the shared entry point. |
 | `ci/test.sh` preliminary stages; `ci/tests/test-*.py`, `test-cpan-install-strict.sh`, `test-exact-module-selection.sh`, `test-report-counters.sh` | The scripts are assertions about product behavior. The stage inventory previously duplicated which checks to execute. The Python unit tests, shell fixtures and external expectations themselves are not duplicate implementations of product behavior. | **Phase 6:** three suites now use a separate native preliminary library after bootstrap; classification and the remaining direct checks are described below. Keep assertions independent and do not require a functioning tested engine for checks of its prerequisites or recursively invoke the CI harness. |
 | `run_harness.sh` | Already delegates actual selection and execution to `bin/vigilia` using `--tags`, `--module` or `--regex-selector`. The CI profile mapping and Automake integration are project-specific policy, not a replacement selector. | Retain this thin bridge until its orchestration can be expressed without changing `make check`, the full profile, or native report semantics. |
-| `ci/docker-suite.sh`, `bin/vigilia` | The wrapper validates module paths and duplicates some exact-module selection checks. It also owns mutually exclusive selection inputs, per-module isolated runs, one build/install, Docker cleanup, evidence retention and aggregate status. The native `--module` selector is repeatable, but one multi-module run does not necessarily give the same isolation. | **Phase 7:** investigate reuse of native nonexecuting selection/inspection before dispatch. Preserve validation of the whole input before side effects, stricter input restrictions where needed, separate invocation records, and daemon resource isolation. Do not replace the suite with a single invocation merely to remove code. |
+| `ci/docker-suite.sh`, `bin/vigilia`, `bin/vigilia-modules` | The wrapper previously duplicated exact-path discovery and its serial command loop. It still owns mutually exclusive selection inputs, per-module isolated runs, one build/install, Docker cleanup, evidence retention and aggregate status. | **Phase 7:** share native module inventory and exact-path validation through a core-Perl companion, and reuse the workflow local stage lifecycle. Preserve validation before side effects, separate invocation records, and daemon resource isolation. Do not replace the suite with a single invocation merely to remove code. |
 | `ci/install-dependencies.sh`, `.github/workflows/regression-tests.yml`, `.gitlab-ci.yml`, `Makefile.am` | Runner provisioning, system dependency installation and building the tested engine must work when the engine is absent or not functional. Provider scheduling and upload are provider-specific. | Retain bootstrap in the existing build/provisioning interfaces. Later workflows may orchestrate these from a working engine, but must not become the only bootstrap route. |
 | `ci/validate-report.pl`, `ci/validate-junit.py`, `ci/validate-run-metadata.py`, `ci/execution_metadata.py` | These consume artifacts and independently reject malformed, inconsistent or unsuccessful results. For instance, JUnit validation recomputes element counts rather than trusting the generator's counters; execution metadata cross-checks separately retained sidecars. | **Retain independent verification.** In phase 8 consider making validators reusable through a generic report interface; do not make generation and acceptance depend on a single unchecked result. |
 | `ci/requirements-trace.py`, `ci/assurance-policy.py`, `ci/evidence.py`, `ci/assurance-workflow.py`, `ci/assurance-approval.py`, `ci/ci-artifact-evidence.py` | CI and the explicit assurance preparation/signing/approval workflows invoke the same standalone algorithms. Some ordering overlaps, but CI preserves failed/incomplete reports and seals available evidence, while explicit assurance preparation refuses existing outputs and stops on failed steps. Signing and independent approval have separate trust boundaries. | Reuse the standalone algorithms. In phases 5 and 8 consolidate orchestration only where the contracts agree. Never equate sealing, passing tests or policy satisfaction with independent approval. |
@@ -163,10 +163,57 @@ succeed. These reports do not participate in the main report's counters or
 requirements/assurance evaluation; hosted outer artifact sealing inventories
 all their files. See [CI usage](../ci/README.md#native-preliminary-regression-library).
 
+## Phase 7: focused Docker selection and execution
+
+The regular native selector used a shell `find` inventory and its own exact
+path checks, while the Docker wrapper independently checked suffixes, paths,
+existence and duplicates. Workflow completion independently scanned the tree.
+The new core-only `Neurospaces::Tester::ModuleSelection` module owns filesystem
+inventory, relative names, path syntax and exact membership. `bin/vigilia`
+uses this module both when validating its exact options and when discovering
+its configured specification directory. `bin/vigilia-modules` exposes that
+same inventory without loading the engine or evaluating configuration or test
+code; the workflow completion adapter also consumes it. Core Perl is already
+available when the Docker pilot starts, but `Data::Transformator` and other
+bundled dependencies of `bin/vigilia` may not be installed until the first
+CI build/install stage. Invoking full native inspection at that point would
+break bootstrap. Tags, specification validation and command selection remain
+with the native engine, not the companion.
+
+The companion lists exact-selectable paths by default and validates an entire
+explicit request before emitting it in request order. The native engine
+retains its sorted library order for multi-module execution. Discovery no
+longer invokes a shell, accepts regular files (including links to files),
+does not descend symlink directories, and fails on traversal errors. Canonical
+relative exact paths reject dot or dot-dot components, repeated slashes,
+unsupported suffixes, unsafe characters and duplicates. A `..` sequence
+inside an ordinary component (not a parent traversal) is now accepted by
+the Docker wrapper just as it is by native exact selection.
+
+`ci/docker-suite.sh` retains explicit selection-source policy and rejects an
+empty selection before any side effects. It delegates the complete selection
+to the companion before creating results directories, checking Docker or
+building. It then uses `workflow_run_local_stages` for the serial loop and
+observed outcome sidecars. Its callbacks own Docker cleanup, diagnostic
+collection and summary rows; the nested CI harness retains the build,
+execution, independent validation and evidence contract. Each module has a
+separate native run; the first builds unless `--test-only` and subsequent
+modules use `--test-only`. Ordinary failures continue, while incomplete
+lifecycle recording fails closed. The outer aggregate remains 0 for all
+successful modules, 1 for any failed module, and 2 for invalid selection,
+unavailable Docker or incomplete lifecycle. Interrupted suites retain logs
+and do not manufacture completed statuses. No provider or full-profile
+selection changes are made. See [Docker pilot](ci-docker-pilot.md#exact-path-selection).
+
+A future generic native isolated-module invocation could generalize this
+pattern to other projects, but Docker resource lifecycle and CI evidence
+collection are currently project-specific. It would require explicit policy
+for the isolation boundary and evidence aggregation; no such generalization
+is claimed in this phase.
+
 ## Subsequent work
 
-Phases 7 and 8 should preserve the isolation and independence boundaries
-above. The technical programming tutorials can be developed on the same
+Phase 8 should preserve the isolation and independence boundaries above. The technical programming tutorials can be developed on the same
 branch, using verified examples and linking them from the README.
 
 Phase 9 remains a separate investigation of command implementation symlinks in

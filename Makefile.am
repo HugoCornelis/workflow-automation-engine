@@ -89,6 +89,10 @@ EXTRA_DIST = \
 	ci/preliminary-vigilia.config \
 	ci/preliminary-specifications \
 	ci/run-preliminary-specification.sh \
+	ci/docker-suite.sh \
+	ci/docker-suite.modules \
+	ci/tests/test-docker-suite.py \
+	ci/tests/test-exact-module-selection.sh \
 	ci/tests/test-workflow-artifacts.py \
 	ci/tests/test-workflow-python-cache.py \
 	ci/tests/test-report-analysis.py

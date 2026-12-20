@@ -73,7 +73,8 @@ items track the audit and subsequent separately reviewable changes:
    [classification and gate boundaries](ci-engine-integration-audit.md#phase-6-post-bootstrap-product-knowledge)).
    Keep checks of bootstrap, selection and evidence prerequisites independent.
 5. Simplify Docker suite orchestration using native selection and execution
-   mechanisms, preserving separate-run isolation and evidence.
+   mechanisms (**implemented**; see the [shared inventory and local lifecycle](ci-engine-integration-audit.md#phase-7-focused-docker-selection-and-execution)).
+   Preserve separate-run isolation and evidence.
 6. Evaluate which report analysis and evidence utilities belong in generic
    engine interfaces while retaining independent validation.
 7. Investigate whether command-file symlinks in `~/.local/bin/` or `~/bin/`

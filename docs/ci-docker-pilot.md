@@ -73,8 +73,9 @@ suitable for this low-risk expansion.
 `ci/docker-suite.sh` executes modules **serially** and without a tag filter,
 using the existing `ci/test.sh` quality gate for every module. The first
 invocation builds and installs the checkout; later invocations use
-`ci/test.sh --test-only`. Each module is selected using an exact pathname
-suffix, so similarly named modules cannot accidentally be executed.
+`ci/test.sh --test-only`. Each module is selected using an exact path relative
+to the specification library, so similarly named modules cannot accidentally
+be executed.
 If a module fails, the suite records the failure, continues with the next
 module and eventually returns a nonzero exit status. This is intentional:
 CI artifacts must show independent results for all attempted modules.
@@ -95,9 +96,27 @@ VIGILIA_DOCKER_MODULES_FILE=/tmp/selected-modules.txt ci/docker-suite.sh
 ```
 
 Without any selected modules, the focused runner fails before running Docker;
-it does not claim an empty run passed. Paths are checked for existence and
-invalid characters. Do not run these tests on a shared Docker daemon: they
-reuse names such as `vigilia_test_container`.
+it does not claim an empty run passed. Before creating evidence directories
+or invoking Docker, it delegates validation of the whole request to
+`bin/vigilia-modules`, using the same exact-path inventory as `bin/vigilia`.
+The companion uses core Perl only, so it works before `make install` installs
+the bundled Perl dependencies. It does not evaluate configuration or test
+bodies, or apply tags; native Vigilia still performs those checks when a
+module runs. Do not run these tests on a shared Docker daemon: they reuse names
+such as `vigilia_test_container`.
+
+Inspect the available exact-selectable paths without starting a test:
+
+```sh
+bin/vigilia-modules
+bin/vigilia-modules --module 20_vigilia/30_docker.t \
+  --module 40_workflow-automator/27_schedule/summary.yml
+```
+
+The second command validates the entire request and emits the paths in the
+requested order, or returns an error without a partial list. For full
+configuration-aware inspection, use `bin/vigilia --show-modules`, optionally
+with tags or exact module paths.
 
 **GitHub:** Choose **Run workflow** and enter comma-separated paths in
 `docker_modules`; only the focused Docker job runs. **GitLab:** Start a
@@ -115,6 +134,11 @@ Each invocation creates a new directory beneath `ci-results/docker-suite/`:
 ci-results/docker-suite/run.XXXXXX/
   docker-preflight.log
   summary.tsv
+  module-1.log
+  module-1.exit-code.txt
+  module-2.log
+  module-2.exit-code.txt
+  ...
   01-20_vigilia_30_docker.t/
     module.txt
     selector.txt
@@ -352,5 +376,18 @@ relative to `vigilia/specifications/`, validated against discovered modules,
 and cannot be combined with a nondefault `--regex-selector`.
 
 `ci/docker-suite.sh` uses that exact selector through `VIGILIA_EXACT_MODULE`
-while retaining one evidence directory per module. The regex file in each
-per-module directory is retained for backward-compatible diagnostics only.
+while retaining one evidence directory per module. In new runs, `selector.txt`
+contains the exact selected path (the same value as `module.txt`); older runs
+may contain the historical regex. The runner explicitly removes an inherited
+`VIGILIA_REGEX_SELECTOR` and clears the profile for each exact invocation.
+
+The outer suite delegates serial execution to the workflow local stage
+runtime. Its `module-N.log` is also retained at the established per-module
+`console.log` path as a regular hard link while running. The runtime records
+`module-N.exit-code.txt` only after observing completion; the outer suite
+records a summary row after collecting best-effort Docker diagnostics. Both
+log paths are covered by the outer evidence inventory. A failed module does
+not skip later modules (aggregate exit 1), but a failed lifecycle callback
+stops the suite (exit 2). The caller handles interruption without inventing
+completion for an interrupted module. These changes do not make a suite safe
+on a shared Docker daemon.
