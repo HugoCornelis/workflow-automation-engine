@@ -22,6 +22,33 @@ class WorkflowAdapterTests(unittest.TestCase):
         self.ns['ci_status'](['--revision', 'a' * 40])
         self.assertEqual(self.options, [{'propagate_exit_code': 1}])
 
+    def test_ci_run_uses_shared_bootstrap_and_does_not_authorize_full(self):
+        self.ns['ci_run'](['smoke', '--test-only', '--continue-independent'])
+        self.assertEqual(self.commands.pop(), ['env VIGILIA_TEST_PROFILE=smoke bash '
+                         '"$(git rev-parse --show-toplevel)/ci/test.sh" --test-only --continue-independent'])
+        self.assertEqual(self.options.pop(), {'propagate_exit_code': 1})
+        self.ns['ci_run'](['--focused', '--test-only'])
+        self.assertEqual(self.commands.pop(), ['bash "$(git rev-parse --show-toplevel)/ci/test.sh" '
+                                               '--focused --test-only'])
+        self.ns['ci_run'](['full', '--test-only'])
+        command = self.commands.pop()[0]
+        self.assertIn('VIGILIA_TEST_PROFILE=full', command)
+        self.assertNotIn('VIGILIA_ALLOW_FULL', command)
+        with self.assertRaises(ValueError):
+            self.ns['ci_run'](['invalid'])
+
+    def test_ci_plan_is_inspection_only_and_preserves_arguments(self):
+        self.ns['ci_plan'](['--focused', '--report-directory', '/report path; $(touch unwanted)'])
+        self.assertEqual(self.commands.pop(), ['python3 "$(git rev-parse --show-toplevel)/'
+                         "configured-workflows/ci_stage_plan.py\" --focused --report-directory '/report path; $(touch unwanted)'"])
+        self.assertEqual(self.options.pop(), {'propagate_exit_code': 1})
+        self.ns['_completor_generic_expander'] = lambda obj: obj
+        for name in ('run', 'plan'):
+            result = self.ns['ci_' + name + '_completor']('ci ' + name, [], {})
+            self.assertEqual(result['operation_path'], ['ci', name])
+            self.assertIn('--test-only', result['option_descriptions'])
+            self.assertIn('ci ' + name, self.ns['ci_' + name + '_help']('ci ' + name, []))
+
     def test_schedules_without_invoking_api(self):
         self.ns['ci_artifacts_download'](['latest-successful', '--provider', 'github'])
         self.assertEqual(len(self.commands), 1)
@@ -113,6 +140,15 @@ class WorkflowAdapterTests(unittest.TestCase):
         self.assertEqual(comp['operation_path'], ['test', 'run'])
         self.assertIn('--isolate-modules', comp['positional_arguments'][0]['completions'])
         self.assertIn('--module', self.ns['test_inspect_help']('test inspect', []))
+        # Completion is a consumer of the native inventory, not a second scanner.
+        from pathlib import Path
+        import subprocess
+        root = Path(__file__).resolve().parents[2]
+        expected = subprocess.check_output([str(root / 'bin/vigilia-modules')],
+                                           cwd=root, text=True).splitlines()
+        self.assertTrue(expected)
+        self.assertEqual(self.ns['_test_module_candidates'](),
+                         {path: 'Vigilia module' for path in expected})
 
     def test_ci_status_wait_runs_and_help(self):
         for name, operation in [('runs', 'list'), ('status', 'status'), ('wait', 'wait')]:

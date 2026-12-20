@@ -27,6 +27,7 @@ use Neurospaces::Tester::ResultRecorder;
 use Neurospaces::Tester::JUnit;
 use Neurospaces::Tester::DockerProvenance ();
 use Neurospaces::Tester::DockerBuild ();
+use Neurospaces::Tester::ModuleSelection ();
 use Time::HiRes ();
 
 use POSIX qw( strftime );
@@ -645,14 +646,7 @@ sub parse_options
     if (@$option_module_paths) {
         die "$0: --module cannot be combined with --regex-selector\n"
             if $option_regex_selector ne '.*';
-        my %seen;
-        foreach my $path (@$option_module_paths) {
-            die "$0: Invalid --module path '$path'\n"
-                if $path !~ m{\A[A-Za-z0-9_./-]+\z}
-                || $path =~ m{\A/|(?:\A|/)\.\.?/|/\.\.?(/|\z)}
-                || $path !~ m{(?:\.t|\.module\.yml|/summary\.yml)\z};
-            die "$0: Duplicate --module path '$path'\n" if $seen{$path}++;
-        }
+        Neurospaces::Tester::ModuleSelection::validate_paths($option_module_paths);
     }
 
     # A Boolean expression is an alternative to the legacy OR-only --tags.
@@ -9524,25 +9518,15 @@ sub tl_construct
 
     # find the test specifications
 
-    my $module_definitions
-	= [
-	   grep
-	   {
-	       my $module_name = $_;
-
-	       $module_name =~ s(^./vigilia/specifications/)()g;
-
-	       !$filtered || ($filtered && $selected_modules->{$module_name});
-	   }
-	   map
-	   {
-	       chomp; $_;
-	   }
-	   sort
-	   `find $tests_directory 2>/dev/null -name "*.t"`,
-	   `find $tests_directory 2>/dev/null -name "*.module.yml"`,
-	   `find $tests_directory 2>/dev/null -name "summary.yml"`,
-	  ];
+    my $module_definitions = Neurospaces::Tester::ModuleSelection::discover($tests_directory);
+    if ($filtered) {
+        # Preserve the legacy positional selection contract.
+        $module_definitions = [grep {
+            my $module_name = $_;
+            $module_name =~ s(^./vigilia/specifications/)()g;
+            $selected_modules->{$module_name};
+        } @$module_definitions];
+    }
 
     # Validate file-format contracts before applying the runtime --regex-selector
     # and --tags filters. A misnamed module must never escape CI because it
@@ -9569,15 +9553,8 @@ sub tl_construct
         # Convert discovered module names to paths relative to the Vigilia
         # specification root. Missing requested modules must fail, rather
         # than silently yielding an empty/partial test selection.
-        my %discovered = map {
-            my $relative = $_;
-            $relative =~ s{\A\Q$tests_directory\E/?}{};
-            $relative =~ s{\A\./}{};
-            $relative => 1;
-        } @$module_definitions;
-        for my $path (@$option_module_paths) {
-            die "$0: --module does not exist: $path\n" unless $discovered{$path};
-        }
+        Neurospaces::Tester::ModuleSelection::require_discovered(
+            $tests_directory, $module_definitions, $option_module_paths);
     }
 
     $self->{invalid_module_filenames} = \%invalid_module_filenames;
@@ -9615,9 +9592,8 @@ sub tl_expand
 	#! as a consequence 'specific' matches all the test specifications in the specifications/ directory.
 
         if (@$option_module_paths) {
-            my $relative = $module_definition_filename;
-            $relative =~ s{\A\Q$self->{tests_directory}\E/?}{};
-            $relative =~ s{\A\./}{};
+            my $relative = Neurospaces::Tester::ModuleSelection::relative_path(
+                $self->{tests_directory}, $module_definition_filename);
             my %requested = map { $_ => 1 } @$option_module_paths;
             next unless $requested{$relative};
         }

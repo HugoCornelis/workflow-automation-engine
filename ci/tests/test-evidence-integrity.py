@@ -189,5 +189,77 @@ class SignatureTests(EvidenceFixture, unittest.TestCase):
                                                        succeeds=False).stderr)
 
 
+class DistributedReportToolsTests(EvidenceFixture, unittest.TestCase):
+    """Exercise the installed layout without Git, CI or the engine on PATH."""
+
+    def setUp(self):
+        super().setUp()
+        self.installed = self.root / "custom-prefix" / "bin"
+        self.installed.mkdir(parents=True)
+        for name in ("vigilia-validate-junit", "vigilia-validate-run-metadata", "vigilia-evidence"):
+            shutil.copy2(ROOT / "bin" / name, self.installed / name)
+        self.junit = self.report / "junit.xml"
+        self.junit.write_text(
+            '<testsuites tests="1" failures="0" errors="0" skipped="0">'
+            '<testsuite name="example" tests="1" failures="0" errors="0" skipped="0">'
+            '<testcase classname="example" name="test"/></testsuite></testsuites>\n')
+
+    def tool(self, name, *args, succeeds=True):
+        result = subprocess.run([str(self.installed / name), *map(str, args)],
+                                cwd=self.root, capture_output=True, text=True)
+        if succeeds:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+        return result
+
+    def test_installed_validators_and_legacy_evidence_interoperate(self):
+        self.tool("vigilia-validate-junit", self.junit)
+        self.tool("vigilia-validate-run-metadata", self.report / "run.json")
+        self.tool("vigilia-evidence", "seal", self.report)
+        self.assertIn("UNSIGNED", self.invoke("verify").stdout)
+        self.assertIn("UNSIGNED", self.tool("vigilia-evidence", "verify", self.report).stdout)
+        (self.report / "junit.xml").write_text("modified")
+        self.assertIn("mismatch", self.tool("vigilia-evidence", "verify", self.report,
+                                           succeeds=False).stderr)
+
+    def test_installed_tools_reject_invalid_reports_and_untrusted_signature_request(self):
+        self.junit.write_text('<testsuites tests="2" failures="0" errors="0" skipped="0"/>')
+        self.tool("vigilia-validate-junit", self.junit, succeeds=False)
+        run_path = self.report / "run.json"
+        data = json.loads(run_path.read_text())
+        data["status"] = "Running"
+        run_path.write_text(json.dumps(data))
+        self.tool("vigilia-validate-run-metadata", run_path, succeeds=False)
+        self.assertIn("invalid run metadata", self.tool("vigilia-evidence", "seal", self.report,
+                                                        succeeds=False).stderr)
+        self.assertIn("trusted --public-key", self.tool("vigilia-evidence", "verify", self.report,
+                                                       "--require-signature", succeeds=False).stderr)
+
+    def test_valid_failed_junit_is_not_a_passing_quality_gate(self):
+        self.junit.write_text(
+            '<testsuites tests="1" failures="1" errors="0" skipped="0">'
+            '<testsuite name="example" tests="1" failures="1" errors="0" skipped="0">'
+            '<testcase classname="example" name="test"><failure/></testcase>'
+            '</testsuite></testsuites>')
+        result = self.tool("vigilia-validate-junit", self.junit)
+        self.assertIn("'failures': 1", result.stdout)
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires OpenSSL for Ed25519 tests")
+    def test_legacy_seal_and_installed_signing_interoperate(self):
+        private = self.root / "private.pem"
+        public = self.root / "public.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(private)],
+                       check=True, capture_output=True)
+        subprocess.run(["openssl", "pkey", "-in", str(private), "-pubout", "-out", str(public)],
+                       check=True, capture_output=True)
+        self.invoke("seal")
+        self.tool("vigilia-evidence", "sign", self.report, "--private-key", private,
+                  "--public-key", public)
+        self.invoke("verify", "--public-key", public, "--require-signature")
+        self.tool("vigilia-evidence", "verify", self.report, "--public-key", public,
+                  "--require-signature")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

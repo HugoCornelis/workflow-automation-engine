@@ -1,0 +1,14 @@
+---
+name: artifact-workflow.module.yml
+description: Automation workflow adapters
+tags: [ci:preliminary]
+documentation:
+  purpose: Verify argument quoting, discovery, configuration loading and CI adapter scheduling.
+command_definitions:
+  - description: Run the existing independent regression suite
+    command: python3
+    arguments: [ci/tests/test-workflow-artifacts.py]
+    command_tests:
+      - description: Do the automation workflow adapters satisfy their regression checks?
+        exit_code: 0
+        timeout: 240

@@ -1,0 +1,14 @@
+---
+name: workflow-python-cache-regression.module.yml
+description: Python workflow plugin cache
+tags: [ci:preliminary]
+documentation:
+  purpose: Verify plugin fingerprints, cache invalidation and operation discovery after source changes.
+command_definitions:
+  - description: Run the existing independent regression suite
+    command: python3
+    arguments: [ci/tests/test-workflow-python-cache.py]
+    command_tests:
+      - description: Does the Python workflow plugin cache satisfy its regression checks?
+        exit_code: 0
+        timeout: 240

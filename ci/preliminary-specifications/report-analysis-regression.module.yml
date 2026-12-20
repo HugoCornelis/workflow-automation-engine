@@ -1,0 +1,14 @@
+---
+name: report-analysis-regression.module.yml
+description: CI report analysis
+tags: [ci:preliminary]
+documentation:
+  purpose: Verify revision-matched diagnostics, historical compatibility, evidence checks and protected exports.
+command_definitions:
+  - description: Run the existing independent regression suite
+    command: python3
+    arguments: [ci/tests/test-report-analysis.py]
+    command_tests:
+      - description: Does CI report analysis satisfy its regression checks?
+        exit_code: 0
+        timeout: 240

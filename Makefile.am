@@ -21,11 +21,19 @@ HTML_SOURCE_DIR = vigilia/html
 
 dist_bin_SCRIPTS = \
 	bin/vigilia \
+	bin/vigilia-modules \
+	bin/vigilia-validate-junit \
+	bin/vigilia-validate-run-metadata \
+	bin/vigilia-evidence \
 	bin/workflow \
 	bin/cpu_trace_2_timeline \
 	bin/cpu_timeline_compare \
 	bin/ftrace_2_annotated \
 	bin/cpu_timeline_2_figure
+
+# Bootstrap-compatible local stage execution API for shell workflow plugins.
+workflowruntimedir = $(datadir)/workflow-automation
+dist_workflowruntime_DATA = bin/workflow-files/local-stage-execution.bash
 
 workflowautomationtestdir=$(prefix)/neurospaces/workflow-automation
 nobase_dist_workflowautomationtest_DATA=@TEST_SPECIFICATION_FILES@
@@ -57,11 +65,15 @@ EXTRA_DIST = \
 	license.txt \
 	cpu_trace_2_timeline.md \
 	docs/vigilia-junit.md \
+	docs/vigilia-report-tools.md \
+	docs/vigilia-run-metadata.md \
+	docs/vigilia-evidence-integrity.md \
 	docs/vigilia-docker-preparation.md \
 	docs/workflow-native-colour.md \
 	ci/tests/test-workflow-native-colour.py \
 	README.md \
 	docs/document-workflows.md \
+	docs/workflow-local-stage-execution.md \
 	configured-workflows/automation-bash-completion.sh \
 	configured-workflows/automation-commands \
 	configured-workflows/automation-commands-ci.py \
@@ -76,8 +88,24 @@ EXTRA_DIST = \
 	configured-workflows/automation-configuration-data/targets.yml \
 	configured-workflows/automation-configuration-data/workflow_filenames.yml \
 	configured-workflows/document-workflows.py \
+	configured-workflows/ci_stage_plan.py \
 	configured-workflows/workflow-project.pl \
-	ci/tests/test-document-workflows.py
+	ci/tests/test-document-workflows.py \
+	ci/tests/install-automation-configuration.sh \
+	ci/preliminary-vigilia.config \
+	ci/preliminary-specifications \
+	ci/run-preliminary-specification.sh \
+	ci/docker-suite.sh \
+	ci/docker-suite.modules \
+	ci/tests/test-docker-suite.py \
+	ci/tests/test-exact-module-selection.sh \
+	ci/tests/test-workflow-artifacts.py \
+	ci/tests/test-workflow-python-cache.py \
+	ci/tests/test-report-analysis.py \
+	ci/validate-junit.py \
+	ci/validate-run-metadata.py \
+	ci/evidence.py \
+	ci/tests/test-evidence-integrity.py
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 

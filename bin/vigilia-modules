@@ -1,0 +1,47 @@
+#!/usr/bin/perl
+# Inspect the filesystem module inventory without loading the test executor.
+use strict;
+use warnings;
+use FindBin ();
+BEGIN {
+    my $source_perl = "$FindBin::Bin/../perl";
+    if (-f "$source_perl/Neurospaces/Tester/ModuleSelection.pm") {
+        require lib;
+        lib->import($source_perl);
+    }
+}
+use Getopt::Long qw(GetOptions :config no_auto_abbrev no_ignore_case);
+use Neurospaces::Tester::ModuleSelection ();
+
+my $root = './vigilia/specifications';
+my @modules;
+my $help;
+sub usage {
+    my ($fh) = @_;
+    print {$fh} "Usage: $0 [--root DIRECTORY] [--module PATH ...]\n";
+    print {$fh} "List exact-selectable module paths, or validate all requested paths and emit them in request order.\n";
+    print {$fh} "Only the file inventory is inspected; no configuration, tags or specification bodies are evaluated.\n";
+}
+if (!GetOptions('root=s' => \$root, 'module=s' => \@modules, 'help' => \$help) || @ARGV) {
+    usage(\*STDERR);
+    exit 2;
+}
+if ($help) { usage(\*STDOUT); exit 0; }
+my @selection;
+my $ok = eval {
+    Neurospaces::Tester::ModuleSelection::validate_paths(\@modules);
+    my $files = Neurospaces::Tester::ModuleSelection::discover($root);
+    if (@modules) {
+        Neurospaces::Tester::ModuleSelection::require_discovered($root, $files, \@modules);
+        @selection = @modules;
+    } else {
+        @selection = grep { Neurospaces::Tester::ModuleSelection::is_exact_path($_) }
+            map { Neurospaces::Tester::ModuleSelection::relative_path($root, $_) } @$files;
+    }
+    1;
+};
+if (!$ok) {
+    print STDERR $@ || "$0: module discovery failed\n";
+    exit 2;
+}
+print "$_\n" for @selection;

@@ -14,12 +14,20 @@ import unittest
 import yaml
 
 SOURCE = Path(__file__).resolve().parents[1] / 'docker-suite.sh'
+ROOT = SOURCE.parents[1]
+INVENTORY = ROOT / 'bin/vigilia-modules'
 MODULES = ('20_vigilia/30_docker.t',
            '20_vigilia/12_error_checking/summary.yml')
 FAKE_TEST = '''#!/usr/bin/env bash
 set -euo pipefail
 printf '%s|%s|%s|%s\\n' "$VIGILIA_EXACT_MODULE" "$*" \
     "$CI_RESULTS_DIR" "${VIGILIA_TEST_PROFILE:-<unset>}" >> "$FAKE_TEST_LOG"
+printf 'test:%s\\n' "$VIGILIA_EXACT_MODULE" >> "$FAKE_EVENT_LOG"
+if [[ -n ${VIGILIA_REGEX_SELECTOR+x} ]]; then
+    echo 'Unexpected inherited regex' >&2
+    exit 9
+fi
+printf 'module console: %s\\n' "$VIGILIA_EXACT_MODULE"
 mkdir -p "$CI_RESULTS_DIR/run.fixture/report"
 printf 'tested\\n' > "$CI_RESULTS_DIR/run.fixture/report/report.yml"
 if [[ -n "${FAKE_FAIL_SELECTOR:-}" && "$VIGILIA_EXACT_MODULE" == *"$FAKE_FAIL_SELECTOR"* ]]; then
@@ -29,10 +37,78 @@ fi
 FAKE_DOCKER = '''#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+printf 'docker:%s\\n' "$*" >> "$FAKE_EVENT_LOG"
 if [[ "${1:-}" == info && "${FAKE_DOCKER_UNAVAILABLE:-0}" == 1 ]]; then
     exit 3
 fi
 '''
+
+
+class ModuleInventoryTests(unittest.TestCase):
+    """The real bootstrap selector runs with core Perl, without Vigilia startup."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='vigilia-inventory-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / 'specifications with spaces'
+        self.root.mkdir()
+        for name in (*MODULES, 'other/summary.yml', 'a.module.yml',
+                     'a..b.t', 'not-a-module.yml', 'space name.t'):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Discovery must not execute Perl module bodies or parse YAML.
+            path.write_text('die "not to be executed";\n')
+        (self.root / 'directory.t').mkdir()
+        (self.root / 'broken.t').symlink_to('absent.t')
+        (self.root / 'alias').symlink_to('other', target_is_directory=True)
+
+    def invoke(self, *args, root=None):
+        return subprocess.run([str(INVENTORY), '--root', str(root or self.root), *args],
+                              capture_output=True, text=True, timeout=10)
+
+    def test_inventory_is_sorted_exact_selectable_and_nonexecuting(self):
+        proc = self.invoke()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), sorted((*MODULES, 'other/summary.yml',
+                                                          'a.module.yml', 'a..b.t')))
+        # Trailing slashes and an explicit relative root are valid.
+        proc = self.invoke(root=str(self.root) + '/')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), sorted((*MODULES, 'other/summary.yml',
+                                                          'a.module.yml', 'a..b.t')))
+
+    def test_exact_selection_preserves_request_order(self):
+        proc = self.invoke('--module', MODULES[0], '--module', 'a.module.yml',
+                           '--module', MODULES[1])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [MODULES[0], 'a.module.yml', MODULES[1]])
+
+    def test_invalid_or_partial_selection_emits_nothing(self):
+        for bad in ('', '../a.t', '/a.t', './a.t', 'other/../a.t',
+                    'other//summary.yml', 'other/./summary.yml', 'other/(a).t',
+                    'a.t; touch bad', 'space name.t', 'absent.t', 'directory.t',
+                    'broken.t', 'alias/summary.yml', MODULES[0]):
+            with self.subTest(bad=bad):
+                proc = self.invoke('--module=' + MODULES[0], '--module=' + bad)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stdout, '')
+                self.assertTrue(proc.stderr)
+
+    def test_missing_root_is_not_an_empty_success(self):
+        proc = self.invoke(root=self.root / 'missing')
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(proc.stdout)
+
+    def test_repository_inventory_matches_discovered_files(self):
+        # Independent filesystem enumeration checks the checked-in library;
+        # neither CI nor completion maintains a curated list of modules.
+        base = ROOT / 'vigilia/specifications'
+        paths = sorted(p.relative_to(base).as_posix() for p in base.rglob('*')
+                       if p.is_file() and (p.name.endswith(('.t', '.module.yml'))
+                                           or p.name == 'summary.yml'))
+        proc = self.invoke(root=base)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), paths)
 
 
 class DockerSuiteTests(unittest.TestCase):
@@ -43,6 +119,13 @@ class DockerSuiteTests(unittest.TestCase):
         (self.root / 'ci').mkdir()
         (self.root / 'bin').mkdir()
         shutil.copyfile(SOURCE, self.root / 'ci/docker-suite.sh')
+        shutil.copy2(INVENTORY, self.root / 'bin/vigilia-modules')
+        library = self.root / 'perl/Neurospaces/Tester'
+        library.mkdir(parents=True)
+        shutil.copy2(ROOT / 'perl/Neurospaces/Tester/ModuleSelection.pm', library)
+        runtime = self.root / 'bin/workflow-files'
+        runtime.mkdir()
+        shutil.copy2(ROOT / 'bin/workflow-files/local-stage-execution.bash', runtime)
         self.test_file = self.root / 'ci/test.sh'
         self.test_file.write_text(FAKE_TEST)
         self.test_file.chmod(0o755)
@@ -62,6 +145,8 @@ class DockerSuiteTests(unittest.TestCase):
             'CI_RESULTS_DIR': str(self.results),
             'FAKE_TEST_LOG': str(self.root / 'test.log'),
             'FAKE_DOCKER_LOG': str(self.root / 'docker.log'),
+            'FAKE_EVENT_LOG': str(self.root / 'events.log'),
+            'VIGILIA_REGEX_SELECTOR': 'inherited.*',
             'VIGILIA_TEST_PROFILE': 'regression',  # ensure no inherited tags
         })
         for key in ('VIGILIA_DOCKER_MODULES_FILE', 'VIGILIA_DOCKER_MODULES', 'FAKE_FAIL_SELECTOR',
@@ -91,8 +176,12 @@ class DockerSuiteTests(unittest.TestCase):
         subdirs = sorted(x for x in self.suite_run().iterdir()
                          if x.is_dir())
         self.assertEqual(len(subdirs), 2)
-        for directory in subdirs:
+        for index, directory in enumerate(subdirs, 1):
             self.assertTrue((directory / 'console.log').exists())
+            self.assertEqual((directory / 'console.log').read_bytes(),
+                             (self.suite_run() / f'module-{index}.log').read_bytes())
+            self.assertEqual((self.suite_run() / f'module-{index}.exit-code.txt').read_text(), '0\n')
+            self.assertEqual((directory / 'selector.txt').read_text(), MODULES[index-1] + '\n')
             self.assertTrue((directory / 'docker-containers.log').exists())
             self.assertTrue((directory / 'run.fixture/report/report.yml').exists())
 
@@ -104,6 +193,16 @@ class DockerSuiteTests(unittest.TestCase):
         summary = (self.suite_run() / 'summary.tsv').read_text()
         self.assertIn('\tFAIL\t7\t', summary)
         self.assertIn('\tPASS\t0\t', summary)
+        self.assertEqual((self.suite_run() / 'module-1.exit-code.txt').read_text(), '7\n')
+        self.assertEqual((self.suite_run() / 'module-2.exit-code.txt').read_text(), '0\n')
+        events = (self.root / 'events.log').read_text().splitlines()
+        self.assertEqual(events, ['docker:info',
+                         'docker:container rm -f vigilia_test_container', 'test:' + MODULES[0],
+                         'docker:ps -a', 'docker:network ls', 'docker:image ls',
+                         'docker:logs vigilia_test_container',
+                         'docker:container rm -f vigilia_test_container', 'test:' + MODULES[1],
+                         'docker:ps -a', 'docker:network ls', 'docker:image ls',
+                         'docker:logs vigilia_test_container'])
 
     def test_test_only_option_disables_build_for_every_module(self):
         proc = self.invoke('--test-only')
@@ -153,6 +252,56 @@ class DockerSuiteTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn('only one', proc.stderr)
         self.assertFalse((self.root / 'test.log').exists())
+
+    def test_invalid_second_module_prevents_all_side_effects(self):
+        proc = self.invoke('--module', MODULES[0], '--module', 'missing.t')
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertFalse(self.results.exists())
+        self.assertFalse((self.root / 'docker.log').exists())
+        self.assertFalse((self.root / 'test.log').exists())
+
+    def test_empty_comma_fields_are_rejected(self):
+        for selection in (',' + MODULES[0], MODULES[0] + ',', MODULES[0] + ',,' + MODULES[1]):
+            with self.subTest(selection=selection):
+                proc = self.invoke(VIGILIA_DOCKER_MODULES=selection)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertFalse(self.results.exists())
+
+    def test_lifecycle_recording_failure_stops_dispatch(self):
+        # Fail log publication after the real runtime has opened its stage log.
+        link = self.root / 'bin/ln'
+        link.write_text('#!/bin/sh\nexit 1\n')
+        link.chmod(0o755)
+        proc = self.invoke()
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn('lifecycle incomplete', proc.stderr)
+        self.assertFalse((self.root / 'test.log').exists())
+        suite = self.suite_run()
+        self.assertTrue((suite / 'module-1.log').exists())
+        self.assertFalse((suite / 'module-1.exit-code.txt').exists())
+        self.assertFalse((suite / 'module-2.log').exists())
+        self.assertEqual((suite / 'summary.tsv').read_text().splitlines(),
+                         ['module\tstatus\texit_code\tevidence'])
+
+    def test_outer_seal_retains_runtime_and_per_module_console(self):
+        proc = self.invoke()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        evidence = ROOT / 'ci/ci-artifact-evidence.py'
+        for action in ('seal', 'verify'):
+            proc = subprocess.run(['python3', str(evidence), action, str(self.results)],
+                                  cwd=ROOT, capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        import json
+        inventory = json.loads((self.results / 'ci-evidence-manifest.json').read_text())
+        entries = {item['path']: item['sha256'] for item in inventory['files']}
+        suite = self.suite_run().relative_to(self.results).as_posix()
+        console = f'{suite}/01-{MODULES[0].replace("/", "_")}/console.log'
+        self.assertEqual(entries[f'{suite}/module-1.log'], entries[console])
+        self.assertIn(f'{suite}/module-1.exit-code.txt', entries)
+        (self.suite_run() / 'module-1.log').write_text('tampered\n')
+        proc = subprocess.run(['python3', str(evidence), 'verify', str(self.results)],
+                              cwd=ROOT, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(proc.returncode, 0)
 
     def test_committed_docker_list_is_empty_and_full_only_on_trusted_push(self):
         root = SOURCE.parents[1]

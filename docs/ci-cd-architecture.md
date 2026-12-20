@@ -24,6 +24,75 @@ it does **not** deploy software or define repository branch-protection rules.
 5. Failed runs must retain diagnostic evidence. An artifact's integrity or
    correct Git revision does **not** mean its tests passed.
 
+## Component responsibilities
+
+The following responsibilities define the intended architectural boundaries;
+the current implementation below still contains CI-specific orchestration that
+will be reviewed and simplified incrementally.
+
+- **`workflow` engine:** Generic execution and process orchestration mechanisms.
+- **Workflow configurations:** Project-specific executable process knowledge,
+  including CI procedures.
+- **`vigilia` engine:** Generic test execution, verification and reporting mechanisms.
+- **Vigilia specifications:** Project-specific executable product knowledge,
+  including regression assertions.
+- **Standalone utilities:** Reusable domain-specific algorithms and independent
+  evidence validation.
+- **CI harness:** Minimal bootstrap, execution environment preparation and
+  provider-independent integration.
+- **GitHub and GitLab configurations:** Provider-specific execution environments,
+  scheduling and artifact transport.
+
+Reuse the engines' existing mechanisms rather than implementing them again in
+CI scripts, unless bootstrap requirements or independent verification justify
+an alternative. The configuration installer, for example, owns the installed
+launcher and command inventory. Test fixtures may provision isolated source
+files and homes, but delegate installation to `workflow builtin configuration_install`.
+The fixture selects the checkout's engine with `--engine-path`; see
+[installation](installation.md).
+
+### Incremental consolidation
+
+The [CI engine integration audit](ci-engine-integration-audit.md) records the
+findings and ownership decisions. Native installation (phases 1–2), the audit
+(phase 3) and stage-plan consolidation (phase 4) are implemented. The following
+items track the audit and subsequent separately reviewable changes:
+
+1. Audit CI scripts for duplicate engine functionality, distinguishing actual
+   reimplementation from orchestration and independent verification (**documented**).
+2. Consolidate CI stage definitions and dependency relationships into a single
+   authoritative representation (**implemented**; now in `configured-workflows/ci_stage_plan.py`).
+3. Migrate project-specific CI orchestration into workflow configurations where
+   appropriate (**implemented for the shared local process**: stage plan and
+   continuation policy, native `ci plan` / `ci run` entry points and the
+   [local stage execution runtime](workflow-local-stage-execution.md)). Keep
+   bootstrap and independent recording/finalization separate. Remote and
+   concurrent lifecycle semantics are outside this migration.
+4. Move eligible preliminary regression execution into Vigilia specifications
+   (**implemented for three post-bootstrap suites**; see the
+   [classification and gate boundaries](ci-engine-integration-audit.md#phase-6-post-bootstrap-product-knowledge)).
+   Keep checks of bootstrap, selection and evidence prerequisites independent.
+5. Simplify Docker suite orchestration using native selection and execution
+   mechanisms (**implemented**; see the [shared inventory and local lifecycle](ci-engine-integration-audit.md#phase-7-focused-docker-selection-and-execution)).
+   Preserve separate-run isolation and evidence.
+6. Evaluate which report analysis and evidence utilities belong in generic
+   engine interfaces (**implemented** for native JUnit, run metadata and
+   report integrity/signature companions; see [independent report tools](vigilia-report-tools.md)).
+   Keep verification independent and provider-specific analysis outside the engine.
+7. Investigate whether command-file symlinks in `~/.local/bin/` or `~/bin/`
+   remain necessary. Trace loading, discovery, completion, installation,
+   configuration upgrades, direct invocation and compatibility paths, and
+   verify both installed and uninstalled configurations without those links.
+   Distinguish the project launcher and configuration link from command-file
+   links. Do not remove the latter until tests establish the compatibility
+   consequences and any migration strategy.
+8. In a separate development cycle, investigate a builtin workflow lifecycle API
+   with role-aware execution and completion semantics, retaining the independent
+   bootstrap route.
+9. In a separate development cycle, investigate provider-native JUnit
+   visualization, secure report publication, and links from documentation to
+   revision-matched GitHub and GitLab results.
+
 ## Component and evidence flow
 
 ```text
@@ -76,7 +145,7 @@ the final command to `ci/test.sh`; it does **not** call `ci/docker-suite.sh`.
 | --- | --- |
 | Provider trigger and runner | [`.github/workflows/regression-tests.yml`](../.github/workflows/regression-tests.yml) and [`.gitlab-ci.yml`](../.gitlab-ci.yml): event/branch policy, runner, isolation, dependencies, upload. |
 | Installation | [`ci/install-dependencies.sh`](../ci/install-dependencies.sh): Ubuntu/Debian prerequisites; GitLab additionally bootstraps its job container. |
-| Common quality gate | [`ci/test.sh`](../ci/test.sh): one run, stage logs/statuses, build/install, `make check`, native report validation. |
+| Common quality gate | [`configured-workflows/ci_stage_plan.py`](../configured-workflows/ci_stage_plan.py): one authoritative stage plan, including commands, dependencies and continuation policy. [`ci/execution_metadata.py`](../ci/execution_metadata.py): execution records and independent validation. [`local-stage-execution.bash`](../bin/workflow-files/local-stage-execution.bash): reusable local lifecycle, command execution and stage sidecars. [`ci/test.sh`](../ci/test.sh): bootstrap, CI callbacks and finalization. |
 | Test selection / execution | [`run_harness.sh`](../run_harness.sh), [`bin/vigilia`](../bin/vigilia) and [`vigilia/specifications/`](../vigilia/specifications/): tag/regex selection, preparation, assertions and reporting. |
 | Incremental Docker isolation | [`ci/docker-suite.sh`](../ci/docker-suite.sh), [`ci/docker-suite.modules`](../ci/docker-suite.modules): serial, independent selected-module runs and evidence. |
 | Report acceptance | [`ci/validate-report.pl`](../ci/validate-report.pl): finished native report, positive executed-test count, zero errors. |
@@ -340,6 +409,30 @@ Repeated module paths execute together and maintain the specification order.
 that uses `ci/docker-suite.sh` for per-module evidence. An unfiltered local
 run must be requested explicitly with `--all`; no workflow wrapper should
 silently choose the full, potentially destructive Docker suite.
+
+### Local CI process workflows
+
+With the automation configuration installed, inspect or execute the same CI
+process from a working `workflow` engine:
+
+```sh
+automation-workflow ci plan -- --test-only
+automation-workflow ci run smoke --dry-run -- --test-only
+automation-workflow ci run smoke -- --test-only
+automation-workflow ci run regression -- --test-only
+```
+
+`ci plan` describes the configured stage IDs, selection reasons, prerequisites,
+commands and continuation policy; it creates no execution evidence. Use
+`--focused`, `--continue-independent` and `--require-satisfied` after `--` to
+inspect the corresponding plan. `ci run` schedules the existing shared
+entry point and retains its guards, exit status and evidence. With no profile
+argument it uses the usual selection environment. It does not submit a remote
+provider job or enable the full-run guard automatically. Providers and clean
+checkouts continue to use `ci/test.sh` directly, without requiring an installed
+engine. The entry points share the
+[local stage execution runtime](workflow-local-stage-execution.md). See
+[structured execution metadata](../ci/EXECUTION.md) for details.
 
 ### Read-only CI run operations
 

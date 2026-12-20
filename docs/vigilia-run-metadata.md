@@ -121,7 +121,7 @@ The default validator accepts missing Docker resources for non-Docker runs.
 Assurance profiles can require at least one successful resource observation:
 
 ```sh
-python3 ci/validate-run-metadata.py --require-source-executor \
+vigilia-validate-run-metadata --require-source-executor \
     --require-docker-provenance report_workflow-automation-engine/run.json
 ```
 
@@ -131,7 +131,7 @@ not independently authenticate the Docker daemon or attest image contents.
 ## Verification
 
 ```sh
-python3 ci/validate-run-metadata.py report_workflow-automation-engine/run.json
+vigilia-validate-run-metadata report_workflow-automation-engine/run.json
 ```
 
 The validator uses Python's standard library. It checks the metadata schema,
@@ -140,6 +140,9 @@ agreement of `result_counts` with the append-only journal. It accepts a
 finalized **failed** run as valid evidence, but rejects unfinished or internally
 inconsistent evidence. It does not validate the native YAML report or JUnit
 XML; those have separate validators.
+
+The installed validator is also available as `bin/vigilia-validate-run-metadata`
+in a source checkout. See [independent report tools](vigilia-report-tools.md).
 
 `ci/test.sh` runs this validator as the `validate-run-metadata` stage, along
 with `validate-report` and `validate-junit`.

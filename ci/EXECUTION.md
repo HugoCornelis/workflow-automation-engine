@@ -1,11 +1,71 @@
 # Structured CI execution metadata
 
-`ci/test.sh` owns execution orchestration. Each invocation has a fresh `run.*`
-directory and will record a versioned `ci-execution.json` alongside the existing
+`configured-workflows/ci_stage_plan.py` defines the live CI stage plan and
+continuation policy; `ci/execution_metadata.py` records and independently
+validates execution metadata. The shared workflow
+[local stage runtime](../docs/workflow-local-stage-execution.md) owns serial
+command execution, stage sidecars and first-failure exit status. `ci/test.sh`
+provides bootstrap, dispatch/recording callbacks and collection. Each
+invocation has a fresh `run.*` directory and will record a versioned `ci-execution.json` alongside the existing
 stage logs, `*.exit-code.txt`, overall `exit-code.txt` and native report.
 This describes the shared harness, not provider job wall time: dependency
 installation outside `test.sh`, Docker suite dispatch, upload and outer sealing
 are not stages of this record. Each Docker module invocation has its own record.
+
+## Shared live stage plan
+
+`stage_definitions()` is the single source of stage IDs, command argument
+vectors, selection rules, dependency edges and failure-policy groups.
+`stage_plan()` projects that definition into the execution record on `init`.
+The internal `next` action reads the live record and consults the configured
+`select_next()` policy, returning the first eligible pending stage (group,
+stage ID and argv) as NUL-delimited fields. The CI dispatch callback decodes
+these fields and passes the stage ID and argv to the local runtime, which
+executes the argument vector without `eval`; paths containing spaces or shell
+metacharacters remain literal arguments. There is no second command inventory
+or dependency graph in `ci/test.sh`.
+
+The preliminary group retains opt-in continuation, the build and selection
+checks retain fail-fast behavior, and post-test stages retain independent
+validation and sealing and first-failure exit priority. A recorder or dispatch
+failure stops further dispatch, since the live record can no longer be trusted
+to select stages. This does not turn an ordinary assertion failure into an
+orchestration failure. Automake log collection and finalization still run on exit.
+
+The phase-6 native preliminary stages retain their IDs and preliminary failure
+policy but execute after the two selection/report gates. Their dependency
+edges prevent them from running after a failed bootstrap, even with opt-in
+continuation. Each stage has a separate native report under
+`preliminary-reports/<stage>/`; the main report and assurance pipeline use
+`report/` only. See [native preliminary regressions](README.md#native-preliminary-regression-library).
+
+Historical evidence readers validate recorded stage IDs and dependencies as
+recorded; they do not compare a historical run to the current live plan.
+Historical readers do not import the current process plan. The internal dispatch
+protocol is not a public interface. To inspect the prospective plan without
+executing any stages, use:
+
+```sh
+python3 configured-workflows/ci_stage_plan.py --test-only --focused
+# Alternatively, using an installed automation configuration:
+automation-workflow ci plan -- --test-only --focused
+```
+
+The flags explicitly describe a prospective plan (not the caller's current
+selection environment). `--continue-independent` and `--require-satisfied`
+inspect the corresponding continuation policy and strict assurance command;
+`--report-directory PATH` substitutes a path for the report placeholder.
+The plan does not assert which Vigilia modules will be selected or which stages
+will succeed. To start the actual lifecycle from a working engine:
+
+```sh
+automation-workflow ci run smoke -- --test-only
+```
+
+The adapter schedules the same `ci/test.sh`; it does not duplicate its bootstrap
+or evidence collection and never authorizes a full run implicitly. See the
+[CI engine integration audit](../docs/ci-engine-integration-audit.md) for the
+local stage lifecycle migration and the remaining architectural boundaries.
 
 ## Schema version 1
 

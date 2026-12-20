@@ -1,15 +1,20 @@
 # Vigilia report evidence integrity
 
 `run.json` records run, source, executor, and Docker provenance. The companion
-`ci/evidence.py` tool **seals a finalized report** by hashing every regular file
+`vigilia-evidence` tool **seals a finalized report** by hashing every regular file
 in the reporting directory. This is post-processing: do not modify the report
 or create more evidence files after sealing.
 
 ```sh
-python3 ci/validate-run-metadata.py report_workflow-automation-engine/run.json
-python3 ci/evidence.py seal report_workflow-automation-engine
-python3 ci/evidence.py verify report_workflow-automation-engine
+vigilia-validate-run-metadata report_workflow-automation-engine/run.json
+vigilia-evidence seal report_workflow-automation-engine
+vigilia-evidence verify report_workflow-automation-engine
 ```
+
+The installed companions run independently of the test executor, from any
+project or reporting directory. From a source checkout use `bin/vigilia-evidence`
+and `bin/vigilia-validate-run-metadata`. The previous `ci/*.py` entry points
+remain compatible. See [independent report tools](vigilia-report-tools.md).
 
 `evidence-manifest.json` uses schema v1 with the run ID, SHA-256 algorithm, and
 an ordered inventory of relative paths, hashes, and byte lengths. The file is
@@ -60,7 +65,7 @@ openssl pkey -in "$HOME/.config/vigilia/signing/assurance-private.pem" \
 Sign a completed sealed report:
 
 ```sh
-python3 ci/evidence.py sign report_workflow-automation-engine \
+vigilia-evidence sign report_workflow-automation-engine \
   --private-key "$HOME/.config/vigilia/signing/assurance-private.pem" \
   --public-key "$HOME/.config/vigilia/signing/assurance-public.pem"
 ```
@@ -68,7 +73,7 @@ python3 ci/evidence.py sign report_workflow-automation-engine \
 Verify it with a separately provisioned **trusted** public key:
 
 ```sh
-python3 ci/evidence.py verify report_workflow-automation-engine \
+vigilia-evidence verify report_workflow-automation-engine \
   --public-key /trusted/location/assurance-public.pem \
   --require-signature
 ```

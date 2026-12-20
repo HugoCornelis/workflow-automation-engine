@@ -4585,15 +4585,27 @@ sub _install_script_symbolic_link_to_engine
 
     my $option_install_report = shift;
 
+    my $engine_path = shift;
+
     my $bin_path_choice = Utilities::bin_path_choice();
 
-    my $source = "/usr/local/bin/workflow";
+    my $source = defined $engine_path ? $engine_path : "/usr/local/bin/workflow";
 
     my $target = "$ENV{HOME}/$bin_path_choice/$project_name-workflow";
 
-    my $command = "ln -sf $source $target";
+    # An explicit engine selection must not silently retain a different engine.
+    # Only replace symlinks, never an existing ordinary file or directory.
+    # Keep the historical default (do not replace an existing launcher).
+    if (defined $engine_path && -e $target && !-l $target)
+    {
+        die "$global_program_name: *** Error: --engine-path refuses to replace non-symlink launcher '$target'\n";
+    }
 
-    if (not -e $target)
+    my $command = defined $engine_path
+        ? "ln -sfnT -- " . _shell_quote($source) . " " . _shell_quote($target)
+        : "ln -sf $source $target";
+
+    if (defined $engine_path || not -e $target)
     {
 	if ($global_execution_context->{options}->{option_verbose})
 	{
@@ -6191,6 +6203,7 @@ sub builtin_configuration_install
     my $option_install_bash_completion = 'by default';
     my $option_install_commands;
     my $option_install_engine = 'by default';
+    my $option_install_engine_path;
     my $option_install_force;
     my $option_install_git;
     my $option_install_grc_configuration; # accepted for legacy callers only
@@ -6203,6 +6216,7 @@ sub builtin_configuration_install
 	   "bash-completion!" => \$option_install_bash_completion,
 	   "commands!" => \$option_install_commands,
 	   "engine!" => \$option_install_engine,
+	   "engine-path=s" => \$option_install_engine_path,
 	   "force!" => \$option_install_force,
 	   "git!" => \$option_install_git,
 	   "grc-configuration!" => \$option_install_grc_configuration,
@@ -6219,6 +6233,23 @@ sub builtin_configuration_install
         die "$global_program_name: *** Error in option processing, try --help";
     }
 
+    if (defined $option_install_engine_path)
+    {
+        if (!$option_install_engine)
+        {
+            die "$global_program_name: *** Error: --engine-path cannot be combined with --no-engine\n";
+        }
+
+        require Cwd;
+        my $engine_path = length $option_install_engine_path
+            ? Cwd::abs_path($option_install_engine_path) : undef;
+        if (!defined $engine_path || !-f $engine_path || !-x $engine_path)
+        {
+            die "$global_program_name: *** Error: --engine-path must name an executable file: '$option_install_engine_path'\n";
+        }
+        $option_install_engine_path = $engine_path;
+    }
+
     my $debug = 0;
 
     if ($debug)
@@ -6231,6 +6262,7 @@ sub builtin_configuration_install
 		      option_install_bash_completion => $option_install_bash_completion,
 		      option_install_commands => $option_install_commands,
 		      option_install_engine => $option_install_engine,
+		      option_install_engine_path => $option_install_engine_path,
 		      option_install_force => $option_install_force,
 		      option_install_git => $option_install_git,
 		      option_install_grc_configuration => $option_install_grc_configuration,
@@ -6288,7 +6320,7 @@ sub builtin_configuration_install
 
     execute_shell_command($command_mkdir);
 
-    _install_script_symbolic_link_to_engine($project_name, $option_install_engine, $option_install_report);
+    _install_script_symbolic_link_to_engine($project_name, $option_install_engine, $option_install_report, $option_install_engine_path);
 
     _install_script_symbolic_link_to_configuration($project_name, $option_install_commands, $option_install_report);
 
@@ -6359,6 +6391,7 @@ sub builtin_configuration_install_completor
 				 '--bash-completion' => 'configure bash completion in .bashrc if they are not there yet',
 				 '--commands' => 'install or upgrade the command configuration to ~/bin or ~/.local/bin',
 				 '--engine' => 'create a symbolic link to the workflow engine in ~/bin or ~/.local/bin',
+				 '--engine-path' => 'select an executable engine for the project launcher',
 				 '--force' => "don't use this",
 				 '--git' => 'create a git repository for the workflow configuration',
 				 '--path-in-bashrc' => 'update .bashrc to include ~/bin or ~/.local/bin in PATH',
@@ -6383,6 +6416,11 @@ options:
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
 
     ``--engine``: create a symbolic link to the workflow engine in ~/bin or ~/.local/bin.
+
+    ``--engine-path PATH``: select an executable engine for the project launcher
+    (absolute path, or relative to the current directory). The default remains
+    /usr/local/bin/workflow; an explicit selection replaces an existing launcher
+    symlink but never a regular file or directory. Incompatible with --no-engine.
 
     ``--force``: don't use this.
 

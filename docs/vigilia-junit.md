@@ -33,6 +33,17 @@ randomized module order. Reordering *tests within a definition* or moving a
 definition changes positional identities. Duplicate identities cause the
 JUnit exporter to fail rather than silently misattribute results.
 
+## Independent JUnit validation
+
+```sh
+vigilia-validate-junit report_workflow-automation-engine/junit.xml
+```
+
+This checks the native Vigilia XML layout, testcase identities and declared
+counts independently of report generation. A structurally valid report with
+failed tests is still valid XML evidence; this command is not a passing-test
+quality gate. See [independent report tools](vigilia-report-tools.md).
+
 ## Command-line options
 
 To run tests and produce a JUnit report alongside the native report:

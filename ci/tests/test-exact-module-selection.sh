@@ -30,4 +30,28 @@ if bin/vigilia --show-command-descriptions \
     exit 1
 fi
 grep -Fq -- '--module cannot be combined' "$errors"
+# The core-only companion and native selector share the same exact-path
+# discovery contract. Companion output preserves caller order; the engine
+# retains its native library order.
+first=20_vigilia/14_tag_selection.module.yml
+second=20_vigilia/10_help/summary.yml
+selection=$(bin/vigilia-modules --module "$first" --module "$second")
+[[ $selection == "$first"$'\n'"$second" ]]
+bin/vigilia --show-command-descriptions --module "$first" --module "$second" > "$output"
+grep -Fq "$first" "$output"
+grep -Fq "$second" "$output"
+if grep -Fq '40_workflow-automator/' "$output"; then
+    echo 'Native multi-module selection included a non-requested module' >&2
+    exit 1
+fi
+for bad in "$first" '../bad.t' '20_vigilia/__no_such_module__/summary.yml'; do
+    if bin/vigilia-modules --module "$first" --module "$bad" > "$output" 2> "$errors" || [[ -s $output ]]; then
+        echo 'Companion accepted or partially emitted an invalid selection' >&2
+        exit 1
+    fi
+    if bin/vigilia --show-command-descriptions --module "$first" --module "$bad" > "$output" 2> "$errors"; then
+        echo 'Native selector accepted an invalid selection' >&2
+        exit 1
+    fi
+done
 printf 'Exact Vigilia module selection regression tests passed.\n'
