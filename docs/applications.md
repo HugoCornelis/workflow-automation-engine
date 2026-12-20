@@ -1,0 +1,54 @@
+# Applications and design principles
+
+[Back to the README](../README.md)
+
+`workflow` and `vigilia` separate two complementary forms of engineering
+knowledge. A project workflow captures the procedure and its execution
+context; a product specification captures expected behavior and provides a
+basis for verification and user-facing documentation. Both can be stored in
+Git, reviewed and evolved with the system. Neither requires AI at execution
+time, although AI can help draft, query and explain the knowledge.
+
+## Workflow configurations
+
+- **Project wrappers:** Centralize project-specific command lines for building,
+  debugging, testing and operating a system. Discover targets, operations and
+  configuration through Bash completion and generated help and manuals.
+- **Library and executable wrappers:** Integrate existing tools rather than
+  replacing them. For example, wrap Linux kernel compilation and QEMU debugging,
+  or Yocto/Buildroot builds, defconfig and recipe discovery, and emulation.
+- **Infrastructure maintenance:** Use roles for local and remote accounts,
+  SSH, Docker containers and `tmux` sessions. Coordinate inspection of processes,
+  ports, supervisors, services and container state with tools such as `ps`,
+  `lsof`, `ss`, `systemctl` and `docker ps` to understand system behavior.
+- **System integration and device fleet simulation:** Coordinate repositories,
+  version compatibility, build variants, firmware and supporting components
+  such as QEMU, Grafana and hawkBit. Capture how the pieces are assembled and
+  operated, including provisioning and failure scenarios.
+- **CI/CD orchestration:** Reuse build, verification and diagnostic operations
+  across repositories, environments and target platforms. Keep engineering
+  procedures separate from a particular CI provider's job configuration.
+
+Configurations can use shell operations and Perl or Python plugins. See the
+[extension-plugin license permission](../license-exceptions.txt) for the
+conditions under which plugins can be distributed under other licenses.
+Project-local [colour rules](workflow-native-colour.md) can highlight domain
+specific information without requiring `grc`.
+
+## Vigilia specification libraries
+
+`vigilia` was originally used for documentation and testing of the GENESIS
+neural simulation system. Its test specifications can model real use cases
+and supply source material for user manuals and tutorials as well as unit,
+regression, integration and interactive command-line verification.
+
+Modules may be grouped hierarchically and selected by tags. A specification
+library can be inspected without executing commands, converted to HTML, LaTeX
+or PDF documentation, and executed to generate native and JUnit results.
+Docker harnesses can provide isolated test environments when needed.
+
+For assurance use cases, the repository supports structured outcomes,
+requirements traceability, provenance and evidence integrity; these mechanisms
+support engineering review but do not by themselves establish qualification,
+certification or product compliance. See the [CI architecture](ci-cd-architecture.md)
+and [assurance policy](vigilia-assurance-policy.md) for details.
