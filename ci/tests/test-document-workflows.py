@@ -7,6 +7,7 @@ import runpy
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -196,6 +197,30 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertEqual((root / 'result').read_text(), 'OK')
             document.write_text(block('fail', 'local', 'exit 7'))
             run(command, expected=7)
+
+            # The local lifecycle runtime is callable from ordinary workflow
+            # plugins, including executable documents. No recursive CI run.
+            runtime = shlex.quote(str(ROOT / 'bin/workflow-files/local-stage-execution.bash'))
+            document.write_text(block('stages', 'local', f'source {runtime}\n' + r"""mkdir stage-output
+index=0
+next_stage() {
+    local -n reply=$1
+    case $index in
+        0) reply=(first bash -c 'echo failed; exit 7') ;;
+        1) reply=(second printf '%s\n' 'independent stage') ;;
+    esac
+    index=$((index + 1))
+}
+start_stage() { :; }
+finish_stage() { :; }
+workflow_run_local_stages stage-output next_stage start_stage finish_stage"""))
+            run(command[:3] + ['--dry-run'] + command[3:])
+            self.assertFalse((root / 'stage-output').exists())
+            run(command, expected=7)
+            output = root / 'stage-output'
+            self.assertEqual((output / 'first.exit-code.txt').read_text(), '7\n')
+            self.assertEqual((output / 'second.exit-code.txt').read_text(), '0\n')
+            self.assertEqual((output / 'second.log').read_text(), 'independent stage\n')
 
 
     def test_explicit_engine_selection(self):

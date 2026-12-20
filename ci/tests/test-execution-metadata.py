@@ -460,6 +460,9 @@ class HarnessTests(unittest.TestCase):
         (self.root / 'bin').mkdir()
         shutil.copyfile(SCRIPT, self.root / 'ci' / SCRIPT.name)
         shutil.copyfile(SCRIPT.parent / 'test.sh', self.root / 'ci/test.sh')
+        runtime = Path('bin/workflow-files/local-stage-execution.bash')
+        (self.root / runtime.parent).mkdir()
+        shutil.copyfile(SCRIPT.parents[1] / runtime, self.root / runtime)
         (self.root / 'configured-workflows').mkdir()
         shutil.copyfile(SCRIPT.parents[1] / 'configured-workflows/ci_stage_plan.py',
                         self.root / 'configured-workflows/ci_stage_plan.py')

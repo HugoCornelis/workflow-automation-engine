@@ -79,7 +79,6 @@ export VIGILIA_REPORT_DIR="$run_dir/report"
 mkdir -- "$VIGILIA_REPORT_DIR"
 check_started=0
 execution_ready=0
-execution_record_failed=0
 execution_metadata() {
     python3 ci/execution_metadata.py "$run_dir" "$@"
 }
@@ -129,74 +128,52 @@ fi
 execution_metadata init --build "$build" --focused "$focused" "${execution_options[@]}"
 execution_ready=1
 
-run_step() {
-    local stage=$1 rc=0
-    shift
-    if ! execution_metadata start "$stage"; then
-        execution_record_failed=1
-        return 125
+# The checkout supplies the same local stage execution runtime available to
+# installed workflow shell plugins. No installed engine is needed to bootstrap.
+source bin/workflow-files/local-stage-execution.bash
+
+ci_next_stage() {
+    local -n ci_dispatch_result=$1
+    local -a ci_dispatch=()
+    execution_metadata next > "$run_dir/.next-stage" || return 1
+    mapfile -d '' -t ci_dispatch < "$run_dir/.next-stage" || return 1
+    rm -f -- "$run_dir/.next-stage" || return 1
+    if (( ${#ci_dispatch[@]} == 0 )); then
+        ci_dispatch_result=()
+        return 0
     fi
-    printf 'CI stage: %s\n' "$stage"
-    "$@" > "$run_dir/$stage.log" 2>&1 || rc=$?
-    if ! printf '%s\n' "$rc" > "$run_dir/$stage.exit-code.txt"; then
-        execution_record_failed=1
-        (( rc != 0 )) || rc=125
-        printf 'Cannot record status for stage: %s\n' "$stage" >&2
-        return "$rc"
+    if (( ${#ci_dispatch[@]} < 3 )); then
+        echo 'Invalid CI stage dispatch' >&2
+        return 1
     fi
-    if ! execution_metadata finish "$stage" "$rc"; then
-        execution_record_failed=1
-        (( rc != 0 )) || rc=125
-        printf 'Cannot record execution metadata for stage: %s\n' "$stage" >&2
-    fi
-    if (( rc != 0 )); then
-        printf 'CI stage failed: %s (exit %s); see %s/%s.log\n' \
-            "$stage" "$rc" "$run_dir" "$stage" >&2
-    fi
-    return "$rc"
+    case ${ci_dispatch[0]} in
+        preliminary|gate|report) ;;
+        *) echo 'Invalid CI stage group' >&2; return 1 ;;
+    esac
+    ci_dispatch_result=("${ci_dispatch[@]:1}")
 }
 
-# Dispatch from the same plan used to initialize the execution record.
-# Keep bootstrap, exit status, sidecars and Automake collection in the harness.
-# The configured process plan evaluates dependencies and continuation policy.
-# Read argv without eval or word splitting.
-first_rc=0
-while :; do
-    if ! execution_metadata next > "$run_dir/.next-stage"; then
-        printf 'Cannot select next CI stage\n' >&2
-        (( first_rc != 0 )) || first_rc=125
-        exit "$first_rc"
-    fi
-    mapfile -d '' -t next < "$run_dir/.next-stage"
-    rm -f -- "$run_dir/.next-stage"
-    if (( ${#next[@]} == 0 )); then
-        break
-    fi
-    if (( ${#next[@]} < 3 )); then
-        echo 'Invalid CI stage dispatch' >&2
-        exit 125
-    fi
-    group=${next[0]}
-    stage=${next[1]}
-    case $group in
-        preliminary|gate|report) ;;
-        *) echo 'Invalid CI stage group' >&2; exit 125 ;;
-    esac
+ci_start_stage() {
+    local stage=$1
     if [[ $stage == make-check ]]; then
         # Clear generated outputs only immediately before this run so early
         # build failures cannot collect stale evidence.
-        rm -f -- run_harness.sh.log run_harness.sh.trs test-suite.log
+        rm -f -- run_harness.sh.log run_harness.sh.trs test-suite.log || return 1
+    fi
+    execution_metadata start "$stage" || return 1
+    if [[ $stage == make-check ]]; then
         check_started=1
     fi
-    rc=0
-    run_step "$stage" "${next[@]:2}" || rc=$?
-    if (( rc != 0 && first_rc == 0 )); then
-        first_rc=$rc
-    fi
-    # If recording itself failed, further stages cannot safely use the live
-    # record as an execution authority. Stop without manufacturing outcomes.
-    if (( execution_record_failed )); then
-        exit "$first_rc"
-    fi
-done
-exit "$first_rc"
+    return 0
+}
+
+ci_finish_stage() {
+    execution_metadata finish "$@"
+}
+
+# The plan determines eligibility/continuation; the runtime executes and
+# observes commands; the CI recorder independently validates transitions.
+# The caller retains the EXIT/INT/TERM traps and finalization of CI evidence.
+rc=0
+workflow_run_local_stages "$run_dir" ci_next_stage ci_start_stage ci_finish_stage CI || rc=$?
+exit "$rc"
