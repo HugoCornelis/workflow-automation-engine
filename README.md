@@ -58,7 +58,8 @@ cd "$demo_root/workflow-demo"
 workflow builtin project_start wv-greeting-demo
 workflow builtin configuration_install -- --commands --no-bash-completion
 export PATH="$HOME/.local/bin:$HOME/bin:$PATH"
-wv-greeting-demo-workflow --help-commands
+wv-greeting-demo-workflow --help-targets
+wv-greeting-demo-workflow --help-workflows
 wv-greeting-demo-workflow examples_sh sh_single_command --dry-run
 wv-greeting-demo-workflow examples_sh sh_single_command
 ```
@@ -82,7 +83,7 @@ cat greeting.txt
 ```
 <!-- tutorial-check: end -->
 
-The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Keep that configuration under version control; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-commands`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
+The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Keep that configuration under version control; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
 
 ## Getting started with `vigilia`
 
