@@ -34,8 +34,20 @@ vigilia --help
 
 `make install` also installs bundled CPAN modules (including Inline::Python
 when needed). Use a regular user for ordinary tool execution. The default
-prefix is `/usr/local`; the current project-launcher installer links to
+prefix is `/usr/local`; by default the project-launcher installer links to
 `/usr/local/bin/workflow`, so the README tutorial assumes that default.
+To install a project configuration using an alternative engine, run from its
+configuration directory:
+
+```bash
+/path/to/workflow builtin configuration_install -- \
+    --commands --engine-path /path/to/workflow --no-bash-completion
+```
+
+The explicit path must identify an executable file. It replaces an existing
+project launcher symlink, but refuses to replace a regular file or directory.
+It cannot be combined with `--no-engine`. No system-wide installation is
+needed for the launcher, although the engine still requires its dependencies.
 The generic GNU build options are described in [INSTALL](../INSTALL).
 
 ## Optional capabilities
