@@ -157,9 +157,9 @@ run_step() {
 }
 
 # Dispatch from the same plan used to initialize the execution record.
-# Keep bootstrap, exit policy, sidecars and Automake collection in the harness.
-# The recorder evaluates dependencies; no command inventory or dependency
-# graph is maintained here. Read argv without eval or word splitting.
+# Keep bootstrap, exit status, sidecars and Automake collection in the harness.
+# The configured process plan evaluates dependencies and continuation policy.
+# Read argv without eval or word splitting.
 first_rc=0
 while :; do
     if ! execution_metadata next > "$run_dir/.next-stage"; then
@@ -198,12 +198,6 @@ while :; do
     if (( execution_record_failed )); then
         exit "$first_rc"
     fi
-    if (( rc != 0 )); then
-        case $group in
-            preliminary) if (( ! continue_independent )); then exit "$first_rc"; fi ;;
-            gate) exit "$first_rc" ;;
-            report) ;; # Independent validation and sealing may still run.
-        esac
-    fi
+
 done
 exit "$first_rc"

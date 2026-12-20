@@ -155,6 +155,64 @@ class ExecutionTests(unittest.TestCase):
         m.finalize(data, 0)
         m.validate(data)
 
+    def test_project_policy_stops_failed_gates_and_preliminary_by_default(self):
+        for continuation in (False, True):
+            selection = dict(fixture()['selection'], build=True, focused=False,
+                             continue_independent=continuation)
+            data = m.new_record(SHA, 'local', 'explicit', selection, m.stage_plan(True, False))
+            m.start(data, 'cpan-regression')
+            m.finish(data, 'cpan-regression', 7)
+            if continuation:
+                self.assertEqual(m.next_stage(data, '/tmp/report')[1], 'execution-metadata-regression')
+            else:
+                self.assertEqual(m.next_stage(data, '/tmp/report'), ())
+        for continuation in (False, True):
+            selection = dict(fixture()['selection'], build=True, continue_independent=continuation)
+            data = m.new_record(SHA, 'local', 'explicit', selection, m.stage_plan(True, True))
+            m.start(data, 'sudo-check')
+            m.finish(data, 'sudo-check', 4)
+            self.assertEqual(m.next_stage(data, '/tmp/report'), ())
+
+    def test_plan_inspection_matches_dispatch_without_execution(self):
+        import json
+        plan = m.live_plan()
+        for build in (False, True):
+            for focused in (False, True):
+                for continuation in (False, True):
+                    description = plan.describe_plan(build, focused, '/report path', True, continuation)
+                    self.assertEqual(description['kind'], 'ci-stage-plan')
+                    self.assertEqual([(s['stage'], s['selected'], s['selection_reason'], s['dependencies'])
+                                      for s in description['stages']], m.stage_plan(build, focused))
+                    selection = dict(fixture()['selection'], build=build, focused=focused,
+                                     continue_independent=continuation)
+                    data = m.new_record(SHA, 'local', 'explicit', selection, m.stage_plan(build, focused))
+                    for stage in description['stages']:
+                        if not stage['selected']:
+                            continue
+                        self.assertEqual(m.next_stage(data, '/report path', True),
+                                         (stage['group'], stage['stage'], *stage['argv']))
+                        m.start(data, stage['stage'])
+                        m.finish(data, stage['stage'], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = SCRIPT.parents[1] / 'configured-workflows/ci_stage_plan.py'
+            output = subprocess.check_output([sys.executable, str(path), '--test-only', '--focused'],
+                                             cwd=tmp, text=True)
+            self.assertEqual(json.loads(output), plan.describe_plan(False, True, '<report-directory>'))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_historical_verification_does_not_load_current_configuration(self):
+        from unittest.mock import patch
+        data = fixture()
+        m.start(data, 'check')
+        m.finish(data, 'check', 0)
+        m.finalize(data, 0)
+        with patch.object(m, 'live_plan', side_effect=AssertionError('live plan must not load')):
+            m.validate(data)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / m.NAME
+                m.atomic_write(path, data)
+                self.assertEqual(m.load(path), data)
+
     def test_invalid_records(self):
         for change in (lambda d: d.update(schema_version=True),
                        lambda d: d.update(revision='wrong'),
@@ -186,6 +244,9 @@ class HarnessTests(unittest.TestCase):
         (self.root / 'bin').mkdir()
         shutil.copyfile(SCRIPT, self.root / 'ci' / SCRIPT.name)
         shutil.copyfile(SCRIPT.parent / 'test.sh', self.root / 'ci/test.sh')
+        (self.root / 'configured-workflows').mkdir()
+        shutil.copyfile(SCRIPT.parents[1] / 'configured-workflows/ci_stage_plan.py',
+                        self.root / 'configured-workflows/ci_stage_plan.py')
         stub = """#!/bin/sh
 name=${0##*/}
 if [ "$name" = python3 ] && [ "$1" = ci/execution_metadata.py ]; then

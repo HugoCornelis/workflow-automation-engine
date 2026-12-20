@@ -243,105 +243,36 @@ def verify_records(names, read, *, revision=None, provider=None):
                           lambda name, limit: read(prefix + name, limit), revision=revision, provider=provider)
 
 
-# This is the current shared CI process definition, including executable argv.
-# Keep historical evidence validation independent of the current definition:
-# only initialization and dispatch of a live run consult this plan.
-PRELIMINARY = (
-    ('cpan-regression', ('bash', 'ci/tests/test-cpan-install-strict.sh')),
-    ('execution-metadata-regression', ('python3', 'ci/tests/test-execution-metadata.py')),
-    ('artifact-regression', ('python3', 'ci/tests/test-download-artifacts.py')),
-    ('artifact-workflow', ('python3', 'ci/tests/test-workflow-artifacts.py')),
-    ('workflow-native-colour-regression', ('python3', 'ci/tests/test-workflow-native-colour.py')),
-    ('workflow-python-cache-regression', ('python3', 'ci/tests/test-workflow-python-cache.py')),
-    ('docker-build-regression', ('python3', 'ci/tests/test-docker-build.py')),
-    ('docker-network-regression', ('python3', 'ci/tests/test-docker-network.py')),
-    ('docker-suite-regression', ('python3', 'ci/tests/test-docker-suite.py')),
-    ('report-analysis-regression', ('python3', 'ci/tests/test-report-analysis.py')),
-    ('junit-regression', ('python3', 'ci/tests/test-junit-report.py')),
-    ('run-metadata-regression', ('python3', 'ci/tests/test-run-metadata.py')),
-    ('evidence-integrity-regression', ('python3', 'ci/tests/test-evidence-integrity.py')),
-    ('ci-artifact-evidence-regression', ('python3', 'ci/tests/test-ci-artifact-evidence.py')),
-    ('evidence-keys-regression', ('python3', 'ci/tests/test-evidence-keys.py')),
-    ('requirements-trace-regression', ('python3', 'ci/tests/test-requirements-trace.py')),
-    ('assurance-policy-regression', ('python3', 'ci/tests/test-assurance-policy.py')),
-    ('assurance-orchestration-regression', ('python3', 'ci/tests/test-assurance-orchestration.py')),
-    ('docker-file-content-regression', ('python3', 'ci/tests/test-vigilia-file-content.py')),
-)
-BUILD = (
-    ('sudo-check', ('sudo', '-n', 'true')),
-    ('autogen', ('./autogen.sh',)),
-    ('configure', ('./configure',)),
-    ('build', ('make',)),
-    ('install', ('sudo', '-n', 'env', 'CPAN_INSTALL_STRICT_TESTS=1', 'make', 'install')),
-)
-SELECTION_CHECKS = (
-    ('module-selection-regression', ('bash', 'ci/tests/test-exact-module-selection.sh')),
-    ('report-counters', ('bash', 'ci/tests/test-report-counters.sh')),
-)
+def live_plan():
+    """Load project policy only when initializing or dispatching a live run.
 
-
-def stage_definitions(build, focused, report_dir='', require_satisfied=False):
-    """Ordered graph with argv and failure-policy group for each stage."""
-    plan = []
-
-    def add(name, argv, group='report', selected=True, reason='selected', passed=(), finished=()):
-        deps = ([{'stage': stage, 'condition': 'passed'} for stage in passed] +
-                [{'stage': stage, 'condition': 'finished'} for stage in finished])
-        plan.append((name, selected, reason, deps if selected else [], group, argv))
-
-    for name, argv in PRELIMINARY:
-        add(name, argv, 'preliminary', not focused, 'focused mode' if focused else 'selected')
-    gate = () if focused else tuple(name for name, _ in PRELIMINARY)
-    for name, argv in BUILD:
-        add(name, argv, 'gate', build, 'selected' if build else 'test-only', passed=gate)
-        if build:
-            gate = (name,)
-    for name, argv in SELECTION_CHECKS:
-        add(name, argv, 'gate', not focused, 'focused mode' if focused else 'selected', passed=gate)
-    if not focused:
-        gate = tuple(name for name, _ in SELECTION_CHECKS)
-    add('make-check', ('make', 'check'), passed=gate)
-    add('validate-report', ('perl', 'ci/validate-report.pl', report_dir + '/report.yml'), finished=('make-check',))
-    add('validate-junit', ('python3', 'ci/validate-junit.py', report_dir + '/junit.xml'), finished=('make-check',))
-    add('validate-run-metadata', ('python3', 'ci/validate-run-metadata.py', report_dir + '/run.json'), finished=('make-check',))
-    for action, prerequisite in (('generate', 'validate-run-metadata'), ('verify', 'requirements-generate')):
-        add('requirements-' + action, ('python3', 'ci/requirements-trace.py', action,
-            report_dir, '--catalog', 'ci/requirements/catalog.json'), passed=(prerequisite,))
-    for action, prerequisite in (('generate', 'requirements-verify'), ('verify', 'assurance-generate')):
-        argv = ('python3', 'ci/assurance-policy.py', action, report_dir,
-                '--policy', 'ci/requirements/assurance-policy.json', '--catalog', 'ci/requirements/catalog.json')
-        if action == 'verify' and require_satisfied:
-            argv += ('--require-satisfied',)
-        add('assurance-' + action, argv, passed=(prerequisite,))
-    # Seal whatever native evidence exists, even after unsuccessful tests
-    # or policy validation. This is not a successful assurance decision.
-    add('evidence-seal', ('python3', 'ci/evidence.py', 'seal', report_dir), finished=('make-check',))
-    add('evidence-verify', ('python3', 'ci/evidence.py', 'verify', report_dir), passed=('evidence-seal',))
-    return plan
+    Evidence readers deliberately do not load or depend on today's workflow
+    configuration when verifying historical records.
+    """
+    from importlib.util import module_from_spec, spec_from_file_location
+    path = Path(__file__).resolve().parents[1] / 'configured-workflows/ci_stage_plan.py'
+    spec = spec_from_file_location('workflow_ci_stage_plan', path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def stage_plan(build, focused):
     """Metadata projection; external installation is not an observed success."""
-    return [definition[:4] for definition in stage_definitions(build, focused)]
+    return [definition[:4] for definition in live_plan().stage_definitions(build, focused)]
 
 
 def next_stage(data, report_dir, require_satisfied=False):
-    """Return the next eligible stage's group, name and argv, or nothing.
-
-    Only the live harness calls this function. Do not compare historical
-    execution records with today's plan during evidence validation.
-    """
+    """Check the live record against the project policy before dispatch."""
     require(not data['finalized'], 'record already finalized')
     selection = data['selection']
-    definitions = stage_definitions(selection['build'], selection['focused'], report_dir, require_satisfied)
+    plan = live_plan()
+    definitions = plan.stage_definitions(selection['build'], selection['focused'], report_dir, require_satisfied)
     recorded = [(s['stage'], s['selected'], s['selection_reason'], s['dependencies']) for s in data['stages']]
     require(recorded == [d[:4] for d in definitions], 'live record does not match stage plan')
-    prior = {s['stage']: s for s in data['stages']}
-    require(not any(s['status'] == 'running' for s in prior.values()), 'another stage is running')
-    for name, _, _, deps, group, argv in definitions:
-        if prior[name]['status'] == 'pending' and all(dependency_satisfied(dep, prior) for dep in deps):
-            return (group, name, *argv)
-    return ()
+    statuses = {s['stage']: s['status'] for s in data['stages']}
+    require('running' not in statuses.values(), 'another stage is running')
+    return plan.select_next(definitions, statuses, selection['continue_independent'])
 
 
 def start(data, name):
