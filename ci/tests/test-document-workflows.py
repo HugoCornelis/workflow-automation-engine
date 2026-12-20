@@ -159,10 +159,6 @@ class InstalledAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='wv-document-adapter-') as tmp:
             root = Path(tmp)
             home = root / 'home'
-            home.mkdir()
-            configuration = root / 'configured-workflows'
-            shutil.copytree(ROOT / 'configured-workflows', configuration,
-                            ignore=shutil.ignore_patterns('__pycache__', 'cache', '_Inline'))
             env = dict(os.environ, HOME=str(home), WORKFLOW_NO_COLOR='1', TERM='dumb',
                        PATH=f'{home}/.local/bin:{home}/bin:/usr/local/bin:' + os.environ['PATH'])
             def run(args, cwd=ROOT, expected=0):
@@ -170,11 +166,11 @@ class InstalledAdapterTests(unittest.TestCase):
                                         capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 return result.stdout
-            run(['/usr/local/bin/workflow', 'builtin', 'configuration_install', '--',
-                 '--commands', '--no-bash-completion'], configuration)
+            run(['bash', str(ROOT / 'ci/tests/install-automation-configuration.sh'), str(root)])
             launcher = shutil.which('automation-workflow', path=env['PATH'])
             self.assertIsNotNone(launcher)
-            self.assertIn(Path(launcher).parent, (home / '.local/bin', home / 'bin'))
+            self.assertEqual(Path(launcher), home / '.local/bin/automation-workflow')
+            self.assertEqual(Path(launcher).resolve(), (ROOT / 'bin/workflow').resolve())
             workflows = run([launcher, '--help-workflows'])
             for op in OPERATIONS:
                 self.assertIn('documentation workflow_' + op, workflows)
@@ -190,6 +186,66 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertEqual((root / 'result').read_text(), 'OK')
             document.write_text(block('fail', 'local', 'exit 7'))
             run(command, expected=7)
+
+
+    def test_explicit_engine_selection(self):
+        with tempfile.TemporaryDirectory(prefix='wv-engine-selection-') as tmp:
+            root = Path(tmp)
+            home = root / 'home'
+            configuration = root / 'configured-workflows'
+            engine = ROOT / 'bin/workflow'
+            env = dict(os.environ, HOME=str(home), WORKFLOW_NO_COLOR='1', TERM='dumb',
+                       PATH=f'{home}/.local/bin:{home}/bin:' + os.environ['PATH'])
+            subprocess.run(['bash', str(ROOT / 'ci/tests/install-automation-configuration.sh'), str(root)],
+                           cwd=ROOT, env=env, check=True, capture_output=True, timeout=60)
+            launcher = home / '.local/bin/automation-workflow'
+            self.assertEqual(launcher.resolve(), engine.resolve())
+
+            def install(*options, ok=True, diagnostic=None, dry_run=False):
+                args = [str(engine), 'builtin', 'configuration_install']
+                if dry_run:
+                    args.append('--dry-run')
+                result = subprocess.run(args + ['--', '--commands', '--no-bash-completion', *options],
+                                        cwd=configuration, env=env, capture_output=True, text=True, timeout=60)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode == 0, ok, output)
+                if diagnostic:
+                    self.assertIn(diagnostic, output)
+
+            # Use a relative path with shell metacharacters, resolved by the installer.
+            alternate = root / "alternate engine's copy"
+            shutil.copy2(engine, alternate)
+            relative = '../' + alternate.name
+            install('--engine-path', relative, dry_run=True)
+            self.assertEqual(launcher.resolve(), engine.resolve())
+            install('--engine-path', relative, '--report')
+            self.assertEqual(launcher.resolve(), engine.resolve())
+            install('--engine-path', relative)
+            self.assertEqual(launcher.resolve(), alternate)
+            install('--engine-path', str(engine))
+            self.assertEqual(launcher.resolve(), engine.resolve())
+
+            non_executable = root / 'not-executable'
+            non_executable.write_text('not an executable')
+            for invalid in (root / 'absent', non_executable, root):
+                install('--engine-path', str(invalid), ok=False, diagnostic='must name an executable file')
+                self.assertEqual(launcher.resolve(), engine.resolve())
+            install('--engine-path', str(engine), '--no-engine', ok=False,
+                    diagnostic='cannot be combined with --no-engine')
+            self.assertEqual(launcher.resolve(), engine.resolve())
+
+            launcher.unlink()
+            launcher.write_text('preserve ordinary file')
+            install('--engine-path', str(engine), ok=False, diagnostic='refuses to replace non-symlink launcher')
+            self.assertFalse(launcher.is_symlink())
+            self.assertEqual(launcher.read_text(), 'preserve ordinary file')
+            launcher.unlink()
+            install('--no-engine')
+            self.assertFalse(launcher.is_symlink())
+            install()
+            self.assertEqual(os.readlink(launcher), '/usr/local/bin/workflow')
+            install('--engine-path', str(engine))
+            self.assertEqual(launcher.resolve(), engine.resolve())
 
 
 if __name__ == '__main__':

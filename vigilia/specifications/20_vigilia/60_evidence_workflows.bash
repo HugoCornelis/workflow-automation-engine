@@ -7,14 +7,11 @@ cd "$(git rev-parse --show-toplevel)"
 
 work=$(mktemp -d /tmp/vigilia-evidence-workflows.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-# Use the actual project-specific engine/configuration from this checkout.
-# Do not depend on a developer's installed aliases or modify their HOME.
-mkdir "$work/bin"
-ln -s "$PWD/bin/workflow" "$work/bin/automation-workflow"
-cp "$PWD"/configured-workflows/automation-{configuration,commands,commands-documentation,commands-git-rewrite.py,commands-ci.py} "$work/bin/"
-mkdir "$work/bin/automation-configuration-data"
-cp "$PWD"/configured-workflows/automation-configuration-data/*.yml "$work/bin/automation-configuration-data/"
-export PATH="$work/bin:$PATH"
+# Provision isolated sources and install through the actual checkout engine.
+# Keep all subsequent workflow calls in the disposable home as well.
+bash ci/tests/install-automation-configuration.sh "$work"
+export HOME="$work/home"
+export PATH="$HOME/.local/bin:$PATH"
 keys="$work/keys"
 report="$work/test-report"
 outer="$work/ci-bundle"

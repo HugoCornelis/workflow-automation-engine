@@ -77,7 +77,8 @@ EXTRA_DIST = \
 	configured-workflows/automation-configuration-data/workflow_filenames.yml \
 	configured-workflows/document-workflows.py \
 	configured-workflows/workflow-project.pl \
-	ci/tests/test-document-workflows.py
+	ci/tests/test-document-workflows.py \
+	ci/tests/install-automation-configuration.sh
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 
