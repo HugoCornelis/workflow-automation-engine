@@ -9,6 +9,24 @@ assertions at revision `43bb8aa85c76`; this inventory remains a description
 of technical prerequisites, not a guarantee about future changes. The current provider/job architecture is documented in
 [CI/CD architecture and operation](ci-cd-architecture.md).
 
+## README tutorial regression
+
+The new `20_vigilia/16_readme_tutorials.module.yml` adds a local command test
+beyond the historical 36-module inventory below. It runs the marked shell
+blocks from the README in an isolated temporary home and workspace, using the
+matching installed executables at the default prefix, Bash and Python 3.
+It requires neither Docker nor a live AI service. It is selected by
+`ci:smoke`, `ci:regression` and the unfiltered `full` profile; the separate
+nested failing example is expected, and the outer test succeeds only if its
+journal and JUnit results have the documented outcomes. The historical CI
+counts below do not describe the new revision. Hosted validation is pending.
+
+The README test uses the shared [document workflow processor](document-workflows.md).
+The local `20_vigilia/17_document_workflows.module.yml` regression verifies the
+processor and installed automation configuration using Bash, Python 3 and the
+matching workflow engine. It also belongs to `ci:smoke`, `ci:regression` and
+the unfiltered full suite.
+
 The authoritative test material is the specification itself. A module used
 to generate a manual or tutorial must also remain part of the unfiltered test
 knowledge base; documentation-specific tags must not remove it from testing.

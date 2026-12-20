@@ -57,9 +57,27 @@ EXTRA_DIST = \
 	license.txt \
 	cpu_trace_2_timeline.md \
 	docs/vigilia-junit.md \
-	docs/vigilia-docker-preparation.md
+	docs/vigilia-docker-preparation.md \
 	docs/workflow-native-colour.md \
-	ci/tests/test-workflow-native-colour.py
+	ci/tests/test-workflow-native-colour.py \
+	README.md \
+	docs/document-workflows.md \
+	configured-workflows/automation-bash-completion.sh \
+	configured-workflows/automation-commands \
+	configured-workflows/automation-commands-ci.py \
+	configured-workflows/automation-commands-document-workflows.py \
+	configured-workflows/automation-commands-documentation \
+	configured-workflows/automation-commands-git-rewrite.py \
+	configured-workflows/automation-configuration \
+	configured-workflows/automation-configuration-data/build_servers.yml \
+	configured-workflows/automation-configuration-data/ci_artifacts.yml \
+	configured-workflows/automation-configuration-data/node_configuration.yml \
+	configured-workflows/automation-configuration-data/target_servers.yml \
+	configured-workflows/automation-configuration-data/targets.yml \
+	configured-workflows/automation-configuration-data/workflow_filenames.yml \
+	configured-workflows/document-workflows.py \
+	configured-workflows/workflow-project.pl \
+	ci/tests/test-document-workflows.py
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 

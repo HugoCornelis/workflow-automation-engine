@@ -1,8 +1,18 @@
-Contributing
-============
+# Contributing
 
-Unless you explicitly state otherwise, any contribution intentionally
-submitted for inclusion in the work by you shall be licensed as in
-[license.txt](license.txt).
+Contributions to `workflow` and `vigilia` are welcome. Unless you explicitly
+state otherwise, any contribution intentionally submitted for inclusion in
+the work by you shall be licensed as in [license.txt](license.txt).
+See also the [extension-plugin license permission](license-exceptions.txt).
 
-See [the readme](README.md#contributing) for contribution workflow suggestions.
+Work from a current checkout, make focused commits, and submit a GitHub pull
+request or GitLab merge request describing the motivation, changes and tests.
+New features and bug fixes should include unit and/or integration tests that
+exercise the behavior, including relevant failure cases. Keep user-facing
+help and documentation consistent with changes to the implementation.
+
+Follow the [installation guide](docs/installation.md) and the
+[CI validation guide](ci/README.md) to select appropriate local tests. The full
+suite needs a disposable environment. Include the relevant test results with
+the proposed change, and do not include credentials or sensitive execution
+artifacts. Report security issues privately as described in [SECURITY.md](SECURITY.md).
