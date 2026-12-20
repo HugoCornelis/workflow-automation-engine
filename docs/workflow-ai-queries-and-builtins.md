@@ -1,132 +1,161 @@
-# Useful AI Queries and `builtin_ai_*` Commands for the `workflow` Engine
+# AI queries and proposed AI extensions for the `workflow` engine
+
+[Back to the README](../README.md)
 
 The most valuable use of AI in `workflow` is not “ask anything”; it is turning the generated manual, dry-run output, lint output, stack traces, and source snippets into actionable workflow knowledge.
 
-The current primitive is essentially:
+## Implemented commands
+
+Query an existing PDF with `ai_document_query`:
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Can you summarize the purpose of this project?"
 ```
 
-That is useful, but it should be treated as the low-level transport. Higher-level `builtin_ai_*` commands can wrap it with stronger prompts and more deterministic output.
+Alternatively, `ai_query` generates (or reuses the cached PDF of) the
+current project's workflow manual, then queries it. It takes the question,
+not a PDF filename:
+
+```bash
+workflow builtin ai_query "What operations are available in this project?"
+```
+
+Use the project-specific `<project>-workflow` launcher when querying a project
+configuration. Both commands support `--api-key`, `--base-url`, `--model`,
+`--purpose` and `--stream-live` (pass builtin-specific options after `--`).
+Use the `OPENAI_API_KEY` environment variable or the supported token storage
+rather than exposing a key in shell history. PDF generation requires the
+optional tools described in the [installation guide](installation.md).
+Both commands send documents and prompts to the configured endpoint: review
+and authorize the data before uploading it. `--dry-run` and inspection modes
+do not generate/upload the manual or make the request.
+
+A PDF generated from `vigilia` specifications can also be supplied to
+`ai_document_query`. Use the source specifications and structured test results
+as the authoritative material, not the model's interpretation. Review and test
+any proposed workflow or specification before execution.
+
+These are useful low-level query operations. Higher-level `builtin_ai_*`
+commands in the proposal section below could wrap them with stronger prompts
+and more structured output; they are not currently implemented.
 
 OpenAI’s current file-input flow supports this pattern: upload a file, then reference the resulting `file_id` as an `input_file` in the Responses API. For commands that need parseable output, Structured Outputs are worth considering because they constrain model responses to a supplied JSON schema instead of relying on free-form text.
 
-## Useful Queries for the Current `builtin_ai_query`
+## Useful queries for the current `ai_document_query`
 
 ### 1. Orientation Queries
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Explain the workflow engine in terms of targets, operations, builtins, roles, scheduling, and interactions. Assume I know Perl but not this codebase."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Give me a conceptual map of the workflow engine. List the main command groups and explain when I would use each one."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "What are the safest first five commands for a new user to run, and why?"
 ```
 
 ### 2. Command Discovery
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "I want to find where a workflow command is implemented. Which workflow command should I use, and what is the exact command line?"
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "I want to inspect available workflow commands related to Docker. Which commands are relevant? Give examples."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "I want to generate project documentation. Which builtin commands are involved and in what order should I run them?"
 ```
 
 ### 3. Operational Runbooks
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Write a runbook for adding a new workflow command, including help text, bash completions, lint checks, and manual regeneration."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Write a runbook for debugging why a workflow command does not appear in bash completion."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Write a runbook for renaming a workflow project while preserving references and avoiding destructive changes."
 ```
 
 ### 4. Safety and Dry-Run Interpretation
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Which commands may change files, Git history, Docker state, remote hosts, or project configuration? Classify them by risk."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Explain how --dry-run, --interactions, and command scheduling interact. Give examples of how to preview changes safely."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Before running project_rename, what should I inspect, back up, or dry-run?"
 ```
 
 ### 5. Developer-Maintenance Queries
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "How should a new builtin command be structured? Include the main sub, _completions sub, and _help sub."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "What conventions does this project use for command names, target names, operation names, and help generation?"
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Find likely inconsistencies, missing documentation, or confusing command names in the manual."
 ```
 
 ### 6. Test-Generation Queries
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
-  "Propose command-line tests for builtin ai_query. Include success cases, missing argument cases, nonexistent PDF, missing query, and --dry-run behavior."
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
+  "Propose command-line tests for builtin ai_document_query and ai_query. Cover missing arguments, nonexistent PDF for ai_document_query, missing query, and --dry-run behavior."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Generate a YAML command_tests block for verifying that builtin lint reports missing help and completion functions."
 ```
 
 ### 7. Documentation-Improvement Queries
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
-  "Rewrite the builtin ai_query help page so it explains API key setup, PDF upload, model selection, and expected YAML output."
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
+  "Rewrite the builtin ai_document_query help page so it explains API key setup, PDF upload, model selection, and expected YAML output."
 ```
 
 ```bash
-workflow builtin ai_query workflow-engine-manual-builtin.pdf \
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
   "Identify commands whose help text is too terse. Suggest improved help text."
 ```
 
-## Useful `builtin_ai_*` Commands
+## Proposed `builtin_ai_*` commands (not implemented)
 
-The following commands would provide a practical AI layer on top of the existing `workflow` command model.
+The following commands are design proposals, not available commands. The examples and illustrative response schemas in the remainder of this document are design sketches, not runnable workflow or vigilia specifications.
 
 | Perl sub | CLI shape | Purpose |
 |---|---|---|
@@ -242,18 +271,18 @@ Useful output:
 
 ```yaml
 command_tests:
-  - description: "ai_query rejects missing PDF filename"
-    command: "workflow builtin ai_query"
+  - description: "ai_document_query rejects missing PDF filename"
+    command: "workflow builtin ai_document_query"
     expected_stderr_regex: "expects the PDF filename"
     expected_exit_code: 1
 
-  - description: "ai_query rejects nonexistent PDF"
-    command: "workflow builtin ai_query does-not-exist.pdf 'question'"
+  - description: "ai_document_query rejects nonexistent PDF"
+    command: "workflow builtin ai_document_query does-not-exist.pdf 'question'"
     expected_stderr_regex: "PDF file does not exist"
     expected_exit_code: 1
 
-  - description: "ai_query does not upload during dry-run"
-    command: "workflow --dry-run builtin ai_query manual.pdf 'question'"
+  - description: "ai_document_query does not upload during dry-run"
+    command: "workflow --dry-run builtin ai_document_query manual.pdf 'question'"
     expected_stdout_regex: ""
     expected_stderr_not_regex: "uploading"
 ```

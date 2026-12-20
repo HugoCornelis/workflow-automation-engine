@@ -28,7 +28,7 @@ The workflow automation engine offers the following functions:
 To use this configuration, install the workflow automation engine
 and its prerequisites by following the instructions available at:
 
-https://github.com/HugoCornelis/workflow-automation-engine/blob/master/README.md
+[the repository installation guide](../../../../docs/installation.md)
 
 Typical prerequisites are `yaml` related libraries and
 developer tools such as `automake`.
@@ -77,7 +77,8 @@ one of the shown workflows to understand what these operations would
 do if executed without options:
 
 ```
-<fill in your project specific examples here>
+feature-testing-workflow build operation1 --dry-run
+feature-testing-workflow build operation1 --interactions
 ```
 
 You are ready to use this configuration.  Don't forget to use bash
