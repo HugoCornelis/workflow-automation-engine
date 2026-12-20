@@ -374,7 +374,7 @@ class ImplementationLinkPolicyTests(unittest.TestCase):
             self.assertTrue((bindir / locator).is_symlink())
 
     def test_cleanup_builtin_requires_explicit_apply_and_execution(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(prefix="wv dry run's ") as tmp:
             root = Path(tmp).resolve()
             home, source = root / 'home', root / 'source'
             bindir = home / 'bin'
@@ -405,11 +405,18 @@ class ImplementationLinkPolicyTests(unittest.TestCase):
             '''
             def cleanup(execute, dry_run, *options, operation='configuration_implementation_links_cleanup'):
                 return self.perl(self.cleanup_helpers + ['_init_workflow_filenames_configured',
-                                 'builtin_configuration_implementation_links_cleanup'], program,
+                                 '_shell_quote', 'builtin_configuration_implementation_links_cleanup'], program,
                                  home, source, name, operation, int(execute), int(dry_run), *options)
             self.assertIn('Would remove:', cleanup(True, False)['output'])
-            self.assertIn('Would remove:', cleanup(False, True, '--apply')['output'])
-            self.assertIn('Would remove:', cleanup(True, True, '--apply')['output'])
+            for execute in (False, True):
+                command = cleanup(execute, True, '--apply')['output']
+                self.assertEqual(shlex.split(command), ['unlink', '--', str(link)])
+                self.assertTrue(link.is_symlink())
+            self.assertEqual(cleanup(False, True)['output'], command)
+            # Replay the literal command in this disposable fixture.
+            subprocess.run(['bash', '-c', command], check=True)
+            self.assertFalse(link.is_symlink())
+            link.symlink_to(source / name)
             self.assertEqual(cleanup(False, False, '--apply')['output'], '')
             self.assertEqual(cleanup(True, False, '--apply', operation='.*')['output'], '')
             self.assertFalse(cleanup(True, False, '--apply', 'unexpected')['success'])
@@ -630,7 +637,9 @@ workflow_run_local_stages stage-output next_stage start_stage finish_stage"""))
                     self.assertIn(str(path), preview)
                 self.assertNotIn(str(preserved), preview)
                 self.assertNotIn(str(stale), preview)
-                self.assertIn('Would remove:', run(cleanup + ['--dry-run', '--', '--apply']))
+                dry = run(cleanup + ['--dry-run', '--', '--apply'])
+                self.assertEqual([shlex.split(line) for line in dry.splitlines() if line.startswith('unlink -- ')],
+                                 [['unlink', '--', str(path)] for path in legacy[:-1]])
                 self.assertTrue(all(path.is_symlink() for path in legacy))
                 self.assertIn('Removed:', run(cleanup + ['--', '--apply']))
                 self.assertTrue(all(not path.is_symlink() for path in legacy[:-1]))

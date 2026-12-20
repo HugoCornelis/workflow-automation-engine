@@ -86,12 +86,17 @@ listed candidates:
 automation-workflow builtin configuration_implementation_links_cleanup -- --apply
 ```
 
-The global dry-run option remains non-destructive, even with `--apply`:
+The global dry-run option prints literal, shell-quoted `unlink -- PATH`
+commands without executing them, even with `--apply`:
 
 ```bash
 automation-workflow builtin configuration_implementation_links_cleanup \
     --dry-run -- --apply
 ```
+
+The printed commands can be copied into a shell, but doing so bypasses the
+builtin's final ownership and identity recheck. Prefer the builtin for actual
+cleanup.
 
 The operation may also be invoked as `workflow builtin ...` from the project's
 source configuration directory. It checks both `~/bin` and `~/.local/bin`,

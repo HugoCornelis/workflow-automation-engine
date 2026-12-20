@@ -6286,7 +6286,8 @@ sub _implementation_link_cleanup_remove
         unless defined $current && $current->{target} eq $candidate->{target}
             && $current->{device} == $candidate->{device}
             && $current->{inode} == $candidate->{inode};
-    unlink($current->{path}) or die "Cannot remove implementation link $current->{path}: $!\n";
+    system("unlink", "--", $current->{path}) == 0
+        or die "Cannot remove implementation link $current->{path}: status $?\n";
 }
 
 
@@ -6326,13 +6327,17 @@ sub builtin_configuration_implementation_links_cleanup
             _implementation_link_cleanup_remove($candidate, $source, $project);
             print "Removed: $candidate->{path}\n";
         }
+        elsif ($dry_run)
+        {
+            print "unlink -- " . _shell_quote($candidate->{path}) . "\n";
+        }
         else
         {
             print "Would remove: $candidate->{path} -> $candidate->{target}\n";
         }
     }
     print "No verified implementation links found.\n" unless @$candidates;
-    print "Preview only; use -- --apply to remove verified links.\n" unless $apply && $execute && !$dry_run;
+    print "Preview only; use -- --apply to remove verified links.\n" unless $dry_run || ($apply && $execute);
     return '';
 }
 
@@ -6355,7 +6360,8 @@ sub builtin_configuration_implementation_links_cleanup_help
 
     Invoke for one installed project, or from its source configuration directory.
     Without options, only list removal candidates. Use -- --apply to remove them;
-    the global --dry-run option always previews instead of removing.
+    the global --dry-run option prints literal shell commands without removing.
+    Manually executing those commands bypasses the builtin ownership recheck.
 
     Only registered, existing regular implementation files with matching direct
     symbolic links and a matching configuration locator in ~/bin or ~/.local/bin

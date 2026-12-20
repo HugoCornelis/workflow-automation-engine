@@ -117,7 +117,9 @@ Operation: builtin configuration_implementation_links_cleanup
 Preview or explicitly remove verified legacy implementation links for a
 single project. Invoke the installed project launcher, or invoke ``workflow``
 from its source configuration directory. Without options this is a preview;
-``-- --apply`` removes verified links unless global ``--dry-run`` is active.
+``-- --apply`` removes verified links unless global ``--dry-run`` is active,
+which prints literal shell-quoted unlink commands. Manual execution bypasses
+the final ownership recheck.
 Only registered, existing regular implementation files with a matching direct
 symlink and a matching configuration locator in the user bin directory are
 eligible. Source files, locators, launchers, ordinary files, foreign, dangling
