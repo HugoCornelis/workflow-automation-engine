@@ -102,13 +102,58 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(states['sudo-check'], 'blocked')
         self.assertEqual(states['make-check'], 'blocked')
 
-    def test_plan_matches_harness(self):
-        import re
-        script = (SCRIPT.parent / 'test.sh').read_text()
-        actual = re.findall(r'^\s*run_(?:step|preliminary) ([a-z0-9-]+) ', script, re.M)
-        planned = [s[0] for s in m.stage_plan(True, False)]
-        self.assertEqual(actual, planned)
-        self.assertEqual(len(planned), len(set(planned)))
+    def test_stage_dispatch_matches_selected_plan(self):
+        for build in (False, True):
+            for focused in (False, True):
+                with self.subTest(build=build, focused=focused):
+                    selection = dict(fixture()['selection'], build=build, focused=focused)
+                    plan = m.stage_plan(build, focused)
+                    self.assertEqual(len(plan), 36)
+                    self.assertEqual(len({s[0] for s in plan}), 36)
+                    data = m.new_record(SHA, 'local', 'explicit', selection, plan)
+                    names = []
+                    while dispatch := m.next_stage(data, '/tmp/report with spaces', True):
+                        group, name, *argv = dispatch
+                        names.append(name)
+                        self.assertIn(group, ('preliminary', 'gate', 'report'))
+                        if name == 'install':
+                            self.assertEqual(argv, ['sudo', '-n', 'env', 'CPAN_INSTALL_STRICT_TESTS=1', 'make', 'install'])
+                        if name == 'validate-report':
+                            self.assertEqual(argv, ['perl', 'ci/validate-report.pl', '/tmp/report with spaces/report.yml'])
+                        if name == 'assurance-verify':
+                            self.assertEqual(argv[-1], '--require-satisfied')
+                        m.start(data, name)
+                        with self.assertRaisesRegex(ValueError, 'another stage is running'):
+                            m.next_stage(data, '/tmp/report')
+                        m.finish(data, name, 0)
+                    self.assertEqual(names, [s[0] for s in plan if s[1]])
+                    self.assertEqual(len(names), 10 + 5 * build + 21 * (not focused))
+                    m.finalize(data, 0)
+                    with self.assertRaisesRegex(ValueError, 'already finalized'):
+                        m.next_stage(data, '/tmp/report')
+
+    def test_dispatch_respects_failed_dependencies(self):
+        data = m.new_record(SHA, 'local', 'explicit', fixture()['selection'], m.stage_plan(False, True))
+        dispatched = []
+        while dispatch := m.next_stage(data, '/tmp/report'):
+            _, name, *argv = dispatch
+            dispatched.append(name)
+            self.assertNotIn('--require-satisfied', argv)
+            m.start(data, name)
+            m.finish(data, name, 3 if name == 'validate-run-metadata' else 0)
+        self.assertEqual(dispatched, ['make-check', 'validate-report', 'validate-junit',
+                                     'validate-run-metadata', 'evidence-seal', 'evidence-verify'])
+        m.finalize(data, 3)
+
+    def test_historical_records_are_not_bound_to_current_plan(self):
+        data = fixture()
+        m.start(data, 'check')
+        m.finish(data, 'check', 0)
+        m.validate(data)
+        with self.assertRaisesRegex(ValueError, 'does not match stage plan'):
+            m.next_stage(data, '/tmp/report')
+        m.finalize(data, 0)
+        m.validate(data)
 
     def test_invalid_records(self):
         for change in (lambda d: d.update(schema_version=True),
@@ -144,6 +189,9 @@ class HarnessTests(unittest.TestCase):
         stub = """#!/bin/sh
 name=${0##*/}
 if [ "$name" = python3 ] && [ "$1" = ci/execution_metadata.py ]; then
+    if [ "${3:-}" = next ] && [ "$DISPATCH_RC" != 0 ]; then
+        exit "$DISPATCH_RC"
+    fi
     exec "$REAL_PYTHON" "$@"
 fi
 if [ "$name" = git ]; then
@@ -156,15 +204,27 @@ if [ "$name" = make ] && [ "${1:-}" = check ]; then
     : > test-suite.log
 fi
 key=${1##*/}
+if [ "$name" = sudo ] && [ "${2:-}" = true ]; then
+    exit "$SUDO_RC"
+fi
 if [ -n "$CANCEL_KEY" ] && [ "$key" = "$CANCEL_KEY" ]; then
     kill -TERM "$PPID"
     exit 143
 fi
 printf '%s\\n' "$name:$key" >> "$FAKE_COMMANDS"
+if [ "$key" = validate-report.pl ]; then
+    printf '%s\\n' "$2" > "$FAKE_COMMANDS.report-path"
+fi
+if [ "$key" = assurance-policy.py ] && [ "$2" = verify ]; then
+    printf '%s\\n' "$@" > "$FAKE_COMMANDS.assurance-argv"
+fi
 case "$key" in
     test-cpan-install-strict.sh) exit "$CPAN_RC" ;;
     test-download-artifacts.py) exit "$ARTIFACT_RC" ;;
     check) exit "$CHECK_RC" ;;
+    validate-report.pl) exit "$REPORT_RC" ;;
+    validate-junit.py) exit "$JUNIT_RC" ;;
+    requirements-trace.py) exit "$REQUIREMENTS_RC" ;;
     ci/validate-run-metadata.py|validate-run-metadata.py) exit "$METADATA_RC" ;;
 esac
 exit 0
@@ -184,13 +244,14 @@ exit 0
         self.env.update(PATH=str(self.root / 'bin') + ':' + self.env['PATH'],
                         REAL_PYTHON=sys.executable, FAKE_SHA=SHA, FAKE_COMMANDS=str(self.root / 'commands'),
                         CI_RESULTS_DIR=str(self.root / 'results'), VIGILIA_REGEX_SELECTOR='.*',
-                        VIGILIA_EXECUTION_PROVIDER='local', CPAN_RC='0', ARTIFACT_RC='0', CHECK_RC='0', METADATA_RC='0', CANCEL_KEY='')
+                        VIGILIA_EXECUTION_PROVIDER='local', CPAN_RC='0', ARTIFACT_RC='0', CHECK_RC='0', METADATA_RC='0', CANCEL_KEY='',
+                        SUDO_RC='0', REPORT_RC='0', JUNIT_RC='0', REQUIREMENTS_RC='0', DISPATCH_RC='0')
         self.bash = shutil.which('bash')
 
     def invoke(self, *args, **changes):
         result = subprocess.run([self.bash, 'ci/test.sh', *args], cwd=self.root,
                                 env=dict(self.env, **changes), capture_output=True, text=True, timeout=120)
-        runs = list((self.root / 'results').glob('run.*'))
+        runs = list(Path(changes.get('CI_RESULTS_DIR', self.env['CI_RESULTS_DIR'])).glob('run.*'))
         self.assertEqual(len(runs), 1, result.stdout + result.stderr)
         run = runs[0]
         data = m.load(run / m.NAME)
@@ -235,6 +296,47 @@ exit 0
         self.assertEqual(stages['requirements-generate']['status'], 'blocked')
         self.assertEqual(stages['assurance-generate']['status'], 'blocked')
         self.assertEqual(stages['evidence-verify']['status'], 'passed')
+
+    def test_build_gate_failure_does_not_collect_stale_logs(self):
+        (self.root / 'run_harness.sh.log').write_text('stale')
+        result, stages, data = self.invoke('--focused', SUDO_RC='4')
+        self.assertEqual(result.returncode, 4)
+        self.assertEqual(stages['sudo-check']['status'], 'failed')
+        self.assertEqual(stages['make-check']['status'], 'blocked')
+        self.assertEqual((self.root / 'run_harness.sh.log').read_text(), 'stale')
+        run = next((self.root / 'results').glob('run.*'))
+        self.assertFalse((run / 'run_harness.sh.log').exists())
+
+    def test_report_failure_priority_and_independent_evidence(self):
+        result, stages, data = self.invoke('--focused', '--test-only', REPORT_RC='4', JUNIT_RC='5', REQUIREMENTS_RC='6')
+        self.assertEqual(result.returncode, 4)
+        self.assertEqual(stages['validate-junit']['exit_code'], 5)
+        self.assertEqual(stages['requirements-generate']['exit_code'], 6)
+        self.assertEqual(stages['requirements-verify']['status'], 'blocked')
+        self.assertEqual(stages['assurance-generate']['status'], 'blocked')
+        self.assertEqual(stages['evidence-verify']['status'], 'passed')
+
+    def test_dispatch_preserves_literal_paths_and_strict_policy(self):
+        root = self.root / 'results with spaces; $(touch unwanted)'
+        result, stages, data = self.invoke('--focused', '--test-only', CI_RESULTS_DIR=str(root),
+                                          VIGILIA_ASSURANCE_REQUIRE_SATISFIED='1')
+        self.assertEqual(result.returncode, 0)
+        run = next(root.glob('run.*'))
+        self.assertEqual((self.root / 'commands.report-path').read_text().splitlines(),
+                         [str(run / 'report/report.yml')])
+        self.assertEqual((self.root / 'commands.assurance-argv').read_text().splitlines(),
+                         ['ci/assurance-policy.py', 'verify', str(run / 'report'), '--policy',
+                          'ci/requirements/assurance-policy.json', '--catalog',
+                          'ci/requirements/catalog.json', '--require-satisfied'])
+        self.assertFalse((self.root / 'unwanted').exists())
+        self.assertFalse((run / '.next-stage').exists())
+
+    def test_dispatch_failure_stops_without_running_stages(self):
+        result, stages, data = self.invoke('--focused', '--test-only', DISPATCH_RC='1')
+        self.assertEqual(result.returncode, 125)
+        self.assertEqual(stages['make-check']['status'], 'not-run')
+        self.assertEqual(stages['validate-report']['status'], 'blocked')
+        self.assertFalse((self.root / 'commands').exists())
 
     def test_term_records_interrupted_stage_without_fabricated_duration(self):
         result, stages, data = self.invoke('--focused', '--test-only', CANCEL_KEY='check')

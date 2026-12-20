@@ -88,6 +88,7 @@ collect() {
     local rc=$? f
     trap - EXIT
     set +e
+    rm -f -- "$run_dir/.next-stage" || { (( rc != 0 )) || rc=1; }
     if (( check_started )); then
         for f in run_harness.sh.log run_harness.sh.trs test-suite.log; do
             if [[ -f "$f" ]]; then
@@ -155,129 +156,54 @@ run_step() {
     return "$rc"
 }
 
-# Only the preliminary regression group may continue after an independent
-# failure. Do not cross the quality gate, and stop on recording failures.
-preliminary_rc=0
-run_preliminary() {
-    local rc=0
-    run_step "$@" || rc=$?
+# Dispatch from the same plan used to initialize the execution record.
+# Keep bootstrap, exit policy, sidecars and Automake collection in the harness.
+# The recorder evaluates dependencies; no command inventory or dependency
+# graph is maintained here. Read argv without eval or word splitting.
+first_rc=0
+while :; do
+    if ! execution_metadata next > "$run_dir/.next-stage"; then
+        printf 'Cannot select next CI stage\n' >&2
+        (( first_rc != 0 )) || first_rc=125
+        exit "$first_rc"
+    fi
+    mapfile -d '' -t next < "$run_dir/.next-stage"
+    rm -f -- "$run_dir/.next-stage"
+    if (( ${#next[@]} == 0 )); then
+        break
+    fi
+    if (( ${#next[@]} < 3 )); then
+        echo 'Invalid CI stage dispatch' >&2
+        exit 125
+    fi
+    group=${next[0]}
+    stage=${next[1]}
+    case $group in
+        preliminary|gate|report) ;;
+        *) echo 'Invalid CI stage group' >&2; exit 125 ;;
+    esac
+    if [[ $stage == make-check ]]; then
+        # Clear generated outputs only immediately before this run so early
+        # build failures cannot collect stale evidence.
+        rm -f -- run_harness.sh.log run_harness.sh.trs test-suite.log
+        check_started=1
+    fi
+    rc=0
+    run_step "$stage" "${next[@]:2}" || rc=$?
+    if (( rc != 0 && first_rc == 0 )); then
+        first_rc=$rc
+    fi
+    # If recording itself failed, further stages cannot safely use the live
+    # record as an execution authority. Stop without manufacturing outcomes.
+    if (( execution_record_failed )); then
+        exit "$first_rc"
+    fi
     if (( rc != 0 )); then
-        if (( preliminary_rc == 0 )); then preliminary_rc=$rc; fi
-        if (( ! continue_independent || execution_record_failed )); then
-            exit "$preliminary_rc"
-        fi
+        case $group in
+            preliminary) if (( ! continue_independent )); then exit "$first_rc"; fi ;;
+            gate) exit "$first_rc" ;;
+            report) ;; # Independent validation and sealing may still run.
+        esac
     fi
-    return 0
-}
-
-# The full CI quality gate runs these regression stages once. Focused module
-# investigations are intentionally narrower: each still builds (unless
-# --test-only), executes make check and validates its own native report.
-if (( ! focused )); then
-    run_preliminary cpan-regression bash ci/tests/test-cpan-install-strict.sh
-    run_preliminary execution-metadata-regression python3 ci/tests/test-execution-metadata.py
-    run_preliminary artifact-regression python3 ci/tests/test-download-artifacts.py
-    run_preliminary artifact-workflow python3 ci/tests/test-workflow-artifacts.py
-    run_preliminary workflow-native-colour-regression python3 ci/tests/test-workflow-native-colour.py
-    run_preliminary workflow-python-cache-regression python3 ci/tests/test-workflow-python-cache.py
-    run_preliminary docker-build-regression python3 ci/tests/test-docker-build.py
-    run_preliminary docker-network-regression python3 ci/tests/test-docker-network.py
-    run_preliminary docker-suite-regression python3 ci/tests/test-docker-suite.py
-    run_preliminary report-analysis-regression python3 ci/tests/test-report-analysis.py
-    run_preliminary junit-regression python3 ci/tests/test-junit-report.py
-    run_preliminary run-metadata-regression python3 ci/tests/test-run-metadata.py
-    run_preliminary evidence-integrity-regression python3 ci/tests/test-evidence-integrity.py
-    run_preliminary ci-artifact-evidence-regression python3 ci/tests/test-ci-artifact-evidence.py
-    run_preliminary evidence-keys-regression python3 ci/tests/test-evidence-keys.py
-    run_preliminary requirements-trace-regression python3 ci/tests/test-requirements-trace.py
-    run_preliminary assurance-policy-regression python3 ci/tests/test-assurance-policy.py
-    run_preliminary assurance-orchestration-regression python3 ci/tests/test-assurance-orchestration.py
-    run_preliminary docker-file-content-regression python3 ci/tests/test-vigilia-file-content.py
-    if (( preliminary_rc != 0 )); then
-        exit "$preliminary_rc"
-    fi
-fi
-
-if (( build )); then
-    run_step sudo-check sudo -n true
-    run_step autogen ./autogen.sh
-    run_step configure ./configure
-    run_step build make
-    # Put the strict mode inside the sudo environment: sudo commonly
-    # discards caller environment variables.
-    run_step install sudo -n env CPAN_INSTALL_STRICT_TESTS=1 make install
-fi
-
-# The native report and exact-module selector tests require installed modules.
-if (( ! focused )); then
-    run_step module-selection-regression bash ci/tests/test-exact-module-selection.sh
-    run_step report-counters bash ci/tests/test-report-counters.sh
-fi
-
-# These are generated Automake outputs. Clear them only immediately before
-# this run so that early build failures cannot collect stale evidence.
-rm -f -- run_harness.sh.log run_harness.sh.trs test-suite.log
-check_started=1
-check_rc=0
-report_rc=0
-run_step make-check make check || check_rc=$?
-run_step validate-report perl ci/validate-report.pl "$VIGILIA_REPORT_DIR/report.yml" || report_rc=$?
-junit_rc=0
-run_step validate-junit python3 ci/validate-junit.py "$VIGILIA_REPORT_DIR/junit.xml" || junit_rc=$?
-metadata_rc=0
-run_step validate-run-metadata python3 ci/validate-run-metadata.py "$VIGILIA_REPORT_DIR/run.json" || metadata_rc=$?
-# Build a self-contained catalog snapshot and a conservative traceability
-# report before sealing. Partial-profile jobs may contain unexecuted links;
-# policy gating on full verification is an explicit separate decision.
-requirements_rc=0
-if (( metadata_rc == 0 )); then
-    run_step requirements-generate python3 ci/requirements-trace.py generate \
-        "$VIGILIA_REPORT_DIR" --catalog ci/requirements/catalog.json || requirements_rc=$?
-    if (( requirements_rc == 0 )); then
-        run_step requirements-verify python3 ci/requirements-trace.py verify \
-            "$VIGILIA_REPORT_DIR" --catalog ci/requirements/catalog.json || requirements_rc=$?
-    fi
-fi
-# Policy evaluation is descriptive by default: a filtered smoke job is not an
-# approved assurance claim. Explicit assurance jobs may enforce completeness.
-assurance_rc=0
-if (( metadata_rc == 0 && requirements_rc == 0 )); then
-    run_step assurance-generate python3 ci/assurance-policy.py generate \
-        "$VIGILIA_REPORT_DIR" --policy ci/requirements/assurance-policy.json \
-        --catalog ci/requirements/catalog.json || assurance_rc=$?
-    if (( assurance_rc == 0 )); then
-        assurance_args=()
-        if [[ ${VIGILIA_ASSURANCE_REQUIRE_SATISFIED:-0} == 1 ]]; then
-            assurance_args+=(--require-satisfied)
-        fi
-        run_step assurance-verify python3 ci/assurance-policy.py verify \
-            "$VIGILIA_REPORT_DIR" --policy ci/requirements/assurance-policy.json \
-            --catalog ci/requirements/catalog.json "${assurance_args[@]}" || assurance_rc=$?
-    fi
-fi
-evidence_rc=0
-run_step evidence-seal python3 ci/evidence.py seal "$VIGILIA_REPORT_DIR" || evidence_rc=$?
-if (( evidence_rc == 0 )); then
-    run_step evidence-verify python3 ci/evidence.py verify "$VIGILIA_REPORT_DIR" || evidence_rc=$?
-fi
-
-# Keep make's original nonzero status even if report validation also fails.
-if (( check_rc != 0 )); then
-    exit "$check_rc"
-fi
-if (( report_rc != 0 )); then
-    exit "$report_rc"
-fi
-if (( junit_rc != 0 )); then
-    exit "$junit_rc"
-fi
-if (( metadata_rc != 0 )); then
-    exit "$metadata_rc"
-fi
-if (( requirements_rc != 0 )); then
-    exit "$requirements_rc"
-fi
-if (( assurance_rc != 0 )); then
-    exit "$assurance_rc"
-fi
-exit "$evidence_rc"
+done
+exit "$first_rc"
