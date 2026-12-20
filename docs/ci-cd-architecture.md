@@ -53,12 +53,15 @@ The fixture selects the checkout's engine with `--engine-path`; see
 
 ### Incremental consolidation
 
-The remaining work should be performed in separately reviewable changes:
+The [CI engine integration audit](ci-engine-integration-audit.md) records the
+findings and ownership decisions. Native installation (phases 1–2), the audit
+(phase 3) and stage-plan consolidation (phase 4) are implemented. The following
+items track the audit and subsequent separately reviewable changes:
 
 1. Audit CI scripts for duplicate engine functionality, distinguishing actual
-   reimplementation from orchestration and independent verification.
+   reimplementation from orchestration and independent verification (**documented**).
 2. Consolidate CI stage definitions and dependency relationships into a single
-   authoritative representation.
+   authoritative representation (**implemented** in `ci/execution_metadata.py`).
 3. Migrate project-specific CI orchestration into workflow configurations where
    appropriate, preserving failure, finalization and evidence semantics.
 4. Evaluate moving preliminary regression execution into Vigilia specifications,
@@ -127,7 +130,7 @@ the final command to `ci/test.sh`; it does **not** call `ci/docker-suite.sh`.
 | --- | --- |
 | Provider trigger and runner | [`.github/workflows/regression-tests.yml`](../.github/workflows/regression-tests.yml) and [`.gitlab-ci.yml`](../.gitlab-ci.yml): event/branch policy, runner, isolation, dependencies, upload. |
 | Installation | [`ci/install-dependencies.sh`](../ci/install-dependencies.sh): Ubuntu/Debian prerequisites; GitLab additionally bootstraps its job container. |
-| Common quality gate | [`ci/test.sh`](../ci/test.sh): one run, stage logs/statuses, build/install, `make check`, native report validation. |
+| Common quality gate | [`ci/execution_metadata.py`](../ci/execution_metadata.py): one authoritative stage plan, including commands and dependencies. [`ci/test.sh`](../ci/test.sh): bootstrap, serial dispatch, stage logs/statuses, failure handling and finalization. |
 | Test selection / execution | [`run_harness.sh`](../run_harness.sh), [`bin/vigilia`](../bin/vigilia) and [`vigilia/specifications/`](../vigilia/specifications/): tag/regex selection, preparation, assertions and reporting. |
 | Incremental Docker isolation | [`ci/docker-suite.sh`](../ci/docker-suite.sh), [`ci/docker-suite.modules`](../ci/docker-suite.modules): serial, independent selected-module runs and evidence. |
 | Report acceptance | [`ci/validate-report.pl`](../ci/validate-report.pl): finished native report, positive executed-test count, zero errors. |

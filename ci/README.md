@@ -112,8 +112,10 @@ Run only one job at a time per checkout and system installation.
 
 ## Strict CPAN test regression
 
-`ci/test.sh` always runs `ci/tests/test-cpan-install-strict.sh` before build
-or installation. It uses a temporary fixture tarball and mocked `make` and
+In non-focused mode, the shared CI stage plan runs
+`ci/tests/test-cpan-install-strict.sh` before build or installation. See
+[execution metadata](EXECUTION.md) for the authoritative stage plan and
+execution semantics. It uses a temporary fixture tarball and mocked `make` and
 `sudo` commands; it does not install packages, access the network, or modify
 the host. It covers default warning behavior, explicit strict/permissive
 settings, a successful test run, and failing build, test, and install steps.

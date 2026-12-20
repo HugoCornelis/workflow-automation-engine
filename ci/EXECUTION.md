@@ -1,11 +1,36 @@
 # Structured CI execution metadata
 
-`ci/test.sh` owns execution orchestration. Each invocation has a fresh `run.*`
+`ci/execution_metadata.py` defines the live CI stage plan; `ci/test.sh` owns
+bootstrap, serial execution, exit policy and collection. Each invocation has a fresh `run.*`
 directory and will record a versioned `ci-execution.json` alongside the existing
 stage logs, `*.exit-code.txt`, overall `exit-code.txt` and native report.
 This describes the shared harness, not provider job wall time: dependency
 installation outside `test.sh`, Docker suite dispatch, upload and outer sealing
 are not stages of this record. Each Docker module invocation has its own record.
+
+## Shared live stage plan
+
+`stage_definitions()` is the single source of stage IDs, command argument
+vectors, selection rules, dependency edges and failure-policy groups.
+`stage_plan()` projects that definition into the execution record on `init`.
+The internal `next` action reads the live record and returns the first eligible
+pending stage (group, stage ID and argv) as NUL-delimited fields. The shell
+executes the argument vector without `eval`; paths containing spaces or shell
+metacharacters remain literal arguments. There is no second command inventory
+or dependency graph in `ci/test.sh`.
+
+The preliminary group retains opt-in continuation, the build and selection
+checks retain fail-fast behavior, and post-test stages retain independent
+validation and sealing and first-failure exit priority. A recorder or dispatch
+failure stops further dispatch, since the live record can no longer be trusted
+to select stages. This does not turn an ordinary assertion failure into an
+orchestration failure. Automake log collection and finalization still run on exit.
+
+Historical evidence readers validate recorded stage IDs and dependencies as
+recorded; they do not compare a historical run to the current live plan.
+The new dispatch action is a bootstrap implementation detail rather than a new
+public automation-workflow interface. See the [CI engine integration audit](../docs/ci-engine-integration-audit.md)
+for the subsequent migration plan.
 
 ## Schema version 1
 
