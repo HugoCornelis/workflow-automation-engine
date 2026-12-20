@@ -80,12 +80,10 @@ items track the audit and subsequent separately reviewable changes:
    report integrity/signature companions; see [independent report tools](vigilia-report-tools.md)).
    Keep verification independent and provider-specific analysis outside the engine.
 7. Investigate whether command-file symlinks in `~/.local/bin/` or `~/bin/`
-   remain necessary. Trace loading, discovery, completion, installation,
-   configuration upgrades, direct invocation and compatibility paths, and
-   verify both installed and uninstalled configurations without those links.
-   Distinguish the project launcher and configuration link from command-file
-   links. Do not remove the latter until tests establish the compatibility
-   consequences and any migration strategy.
+   remain necessary (**implemented as a source audit and opt-in link-free
+   installation**; see [phase 9](ci-engine-integration-audit.md#phase-9-command-implementation-link-investigation)).
+   Retain the launcher and configuration locator. Keep the legacy default
+   and existing links until compatibility is established.
 8. In a separate development cycle, investigate a builtin workflow lifecycle API
    with role-aware execution and completion semantics, retaining the independent
    bootstrap route.

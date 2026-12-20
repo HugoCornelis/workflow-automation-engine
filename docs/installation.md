@@ -50,6 +50,29 @@ It cannot be combined with `--no-engine`. No system-wide installation is
 needed for the launcher, although the engine still requires its dependencies.
 The generic GNU build options are described in [INSTALL](../INSTALL).
 
+## Optional implementation links
+
+The installed project launcher and configuration locator identify the source
+configuration. Current native workflow loading resolves the registered Perl
+and Python implementation files there, and shell workflows use the source
+`-commands-data` directory. A fresh installation can therefore opt out of
+creating individual `-commands*` links in the user bin directory:
+
+```bash
+workflow builtin configuration_install -- \
+    --commands --no-implementation-links --no-bash-completion
+```
+
+For an alternative engine, also specify `--engine-path PATH`. The historical
+`--commands` behavior remains the default; `--implementation-links` explicitly
+enables it. The opt-out does not delete existing links or change source files.
+Repeat `--no-implementation-links` for subsequent installation calls. This
+is not an uninstall or cleanup command. Do not remove the project launcher
+or configuration locator. Existing scripts that directly address installed
+implementation links, or older workflow engine releases, may still need them.
+Use a fresh project/home to evaluate the link-free layout first; no manual
+cleanup is required. See the [phase 9 investigation](ci-engine-integration-audit.md#phase-9-command-implementation-link-investigation).
+
 ## Optional capabilities
 
 - **Bash completion:** Install `bash-completion` if desired. The build supports

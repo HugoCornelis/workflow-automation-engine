@@ -232,19 +232,68 @@ layer. Their trust or project-specific contracts do not belong in the test
 executor. The native report integrity algorithm remains reusable by those
 consumers without a second implementation. See [independent report tools](vigilia-report-tools.md).
 
+## Phase 9: command implementation link investigation
+
+The installed project launcher (`<project>-workflow`) and configuration
+locator (`<project>-configuration`) still form the normal installed project
+interface. The latter resolves to the source directory in
+`FieldProject::_init_get_field_project_configuration()`. Normal workflow
+loading in `_workflow_operations_initialize()` uses
+`_init_workflow_filenames_configured('true-paths')`, resolving the registered
+filenames against that **source directory**, not the user bin directory.
+The configuration may expose either `workflow_filenames` or the legacy
+`command_filenames` key. The latter is also normalized in
+`operation_filenames_file_read()` (including its legacy YAML filename
+fallback); whether a particular old project loads its legacy YAML file is
+still the responsibility of that project's configuration loader.
+
+The call-site audit in `bin/workflow` establishes the following boundaries:
+
+| Capability | Source of information / dependency |
+| --- | --- |
+| Native configuration and plugin loading | Launcher/locator and registered source paths; Python and Perl loaders read the source files. |
+| Shell workflows | Source `-commands-data` directory; not user-bin implementation links. |
+| Help, target and operation completion | Loaded operations and source configuration. |
+| Project discovery | `workflow_project_list_generate()` lists `*workflow` in both user bin directories. |
+| File completion and known filenames | `_completor_workflow_filename_completions()` and `builtin_workflow_filenames_known()` read the source registry. |
+| Editing, adding, renaming or removing implementation files | Source directory and registry. Individual maintenance does not require or update legacy links. |
+| Configuration archive | `builtin_configuration_archive()` traverses the source directory. |
+| Installation | `_install_script_symbolic_link_to_commands_configured()` creates legacy links from the registry; the locator uses `_init_workflow_filenames_found('full-paths-configuration')`. Its command-file scan has no other current caller. |
+| Whole-project rename | `builtin_project_rename()` historically removed registered user-bin entries and installed new links. This is the remaining native lifecycle dependency. |
+| External scripts and direct invocation | Not discoverable exhaustively from this repository; a user may rely on a legacy implementation link or an old engine. |
+
+`configuration_install -- --commands --no-implementation-links` now opts out
+of creating implementation links while installing the locator and (unless
+otherwise disabled) the launcher. The historical default is unchanged, and
+opting out does not remove any existing files or symlinks. `--implementation-links`
+explicitly enables the old behavior. This is an invocation option, not a
+persisted configuration setting; repeat it for upgrades. A whole-project
+rename detects an installed launcher/locator pair with no registered
+implementation entries in the selected bin directory, keeps that layout,
+and reinstalls with the original selected engine. It removes only registered
+implementation symlinks resolving to the old source files, not missing
+entries, ordinary files or links to other sources. Existing stale/unregistered
+links are not swept up automatically. Mixed installations retain the legacy
+layout; the installer still uses its existing bin-directory selection rule.
+
+The disposable automation configuration used by document, evidence and
+assurance integration tests opts out of implementation links. Additional
+native regressions exercise generated Perl, Python and shell workflows from
+an unrelated working directory under both `~/bin` and `~/.local/bin`, including
+help, completion, editing, archive, file maintenance, upgrade and project
+rename. The historical default is separately exercised by existing
+installation/rename tests and the explicit-engine regression. These native
+checks must pass before changing any default. External consumers and older
+engine versions remain a compatibility concern, so this phase does not
+remove existing links, introduce a migration/uninstall operation or change
+the default. See [installation options](installation.md#optional-implementation-links).
+
 ## Subsequent work
 
 The technical programming tutorials can be developed on the same branch,
-using verified examples and linking them from the README.
-
-Phase 9 remains a separate investigation of command implementation symlinks in
-`~/.local/bin/` and `~/bin/`. `_init_workflow_filenames_configured()` and
-`_init_workflow_filenames_found()` in `bin/workflow` are distinct paths to audit.
-Test loading, discovery, upgrades, renaming, removal, completion, direct use and
-compatibility with both bin-directory conventions before deciding whether links
-can be removed. The project launcher and configuration link must be treated
-separately. No command-file symlink semantics are changed by this audit.
-
+using verified examples and linking them from the README. A possible future
+default change or cleanup of legacy links should be independently reviewed
+after the link-free mode has been validated; no automatic deletion is planned.
 
 ### Deferred development cycles
 
