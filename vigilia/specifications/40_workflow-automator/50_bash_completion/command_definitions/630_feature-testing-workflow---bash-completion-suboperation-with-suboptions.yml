@@ -2,6 +2,6 @@
 command: "feature-testing-workflow --bash-completion 'feature-testing-workflow builtin configuration_install -- --' 4 60"
 command_tests:
   - description: feature-testing-workflow --bash-completion suboperation with suboptions
-    read: bash-completion --commands --engine --engine-path --force --git --path-in-bashrc --report
+    read: bash-completion --commands --engine --engine-path --force --git --implementation-links --no-implementation-links --path-in-bashrc --report
     timeout: 5
 description: feature-testing-workflow --bash-completion suboperation with suboptions

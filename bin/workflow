@@ -6202,6 +6202,7 @@ sub builtin_configuration_install
     my $option_install_aliasses; # accepted for legacy callers only
     my $option_install_bash_completion = 'by default';
     my $option_install_commands;
+    my $option_install_implementation_links = 1;
     my $option_install_engine = 'by default';
     my $option_install_engine_path;
     my $option_install_force;
@@ -6215,6 +6216,7 @@ sub builtin_configuration_install
 	   "aliasses!" => \$option_install_aliasses,
 	   "bash-completion!" => \$option_install_bash_completion,
 	   "commands!" => \$option_install_commands,
+	   "implementation-links!" => \$option_install_implementation_links,
 	   "engine!" => \$option_install_engine,
 	   "engine-path=s" => \$option_install_engine_path,
 	   "force!" => \$option_install_force,
@@ -6261,6 +6263,7 @@ sub builtin_configuration_install
 		      option_install_aliasses => $option_install_aliasses,
 		      option_install_bash_completion => $option_install_bash_completion,
 		      option_install_commands => $option_install_commands,
+		      option_install_implementation_links => $option_install_implementation_links,
 		      option_install_engine => $option_install_engine,
 		      option_install_engine_path => $option_install_engine_path,
 		      option_install_force => $option_install_force,
@@ -6275,7 +6278,7 @@ sub builtin_configuration_install
     # need to take these actions:
     #
     # 1. Install to ~/bin or ~/.local/bin: symbolic link for the workflow engine with correct name and the configuration of the project
-    # 2. Install to ~/bin or ~/.local/bin: symbolic links for commands
+    # 2. Optionally install legacy symbolic links for command implementation files
     # 3. Install to .bashrc: text addition for bash completion
     # 4. Create and populate the git repository
 
@@ -6326,7 +6329,12 @@ sub builtin_configuration_install
 
     # _install_script_symbolic_link_to_commands_in_commands_directory($project_name, $option_install_commands, $option_install_report);
 
-    _install_script_symbolic_link_to_commands_configured($project_name, $option_install_commands, $option_install_report);
+    # The source configuration is authoritative for loading workflows. Keep
+    # legacy links by default; opting out does not delete existing files.
+    if ($option_install_implementation_links)
+    {
+        _install_script_symbolic_link_to_commands_configured($project_name, $option_install_commands, $option_install_report);
+    }
 
     _warn_legacy_colour_aliases($project_name);
 
@@ -6394,6 +6402,8 @@ sub builtin_configuration_install_completor
 				 '--engine-path' => 'select an executable engine for the project launcher',
 				 '--force' => "don't use this",
 				 '--git' => 'create a git repository for the workflow configuration',
+				 '--implementation-links' => 'create legacy workflow implementation links (default)',
+				 '--no-implementation-links' => 'omit new command implementation links; retain the configuration locator',
 				 '--path-in-bashrc' => 'update .bashrc to include ~/bin or ~/.local/bin in PATH',
 				 '--report' => 'report on what is being done',
 				},
@@ -6414,6 +6424,11 @@ options:
     ``--bash-completion``: configure bash completion in .bashrc if they are not there yet.
 
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
+
+    ``--no-implementation-links``: install the configuration locator with --commands,
+    but omit new symbolic links to individual workflow implementation files.
+    Existing links are not removed. The historical default (--implementation-links)
+    remains unchanged. Repeat the opt-out on subsequent installation calls.
 
     ``--engine``: create a symbolic link to the workflow engine in ~/bin or ~/.local/bin.
 
@@ -8092,6 +8107,38 @@ options:
 }
 
 
+# Inspect the existing installation before executing any source renames.
+# Never infer ownership of implementation entries from their names alone.
+sub _project_rename_implementation_layout
+{
+    my ($bin_directory, $sources_directory, $project_name, $workflow_filenames) = @_;
+    require Cwd;
+
+    my $has_entries = 0;
+    my @owned_links;
+    foreach my $workflow (@$workflow_filenames)
+    {
+        my $filename = $workflow->{filename};
+        my $path = "$bin_directory/$filename";
+        next unless -e $path || -l $path;
+        $has_entries = 1;
+        next unless -l $path;
+        my $target = Cwd::abs_path($path);
+        my $source = Cwd::abs_path("$sources_directory/$filename");
+        next unless defined $target && defined $source && $target eq $source;
+        push @owned_links, { directory => $bin_directory, filename => $filename };
+    }
+
+    # An installed launcher/locator pair with no registered implementation
+    # entries is link-free. Preserve the selected engine in that case.
+    my $launcher = "$bin_directory/$project_name-workflow";
+    my $locator = "$bin_directory/$project_name-configuration";
+    my $engine = !$has_entries && -l $launcher && -x $launcher && -r $locator
+        ? Cwd::abs_path($launcher) : undef;
+    return { implementation_links => \@owned_links, link_free_engine => $engine };
+}
+
+
 sub builtin_project_rename
 {
     my $arguments = shift || [];
@@ -8313,7 +8360,7 @@ sub builtin_project_rename
     # note that we remove and then install, so a renamed project does
     # not remain in its old location
 
-    my $bin_path_choice = Utilities::bin_path_choice();
+    my $bin_path_choice = "$ENV{HOME}/" . Utilities::bin_path_choice();
 
     my $bin_path_choices
 	= {
@@ -8331,6 +8378,10 @@ sub builtin_project_rename
 	}
     }
 
+    my $layout = _project_rename_implementation_layout
+        ($bin_path_choice, $sources_configuration_directory, $old_project_name, $workflow_filenames);
+    my $rename_engine = $layout->{link_free_engine};
+
     my $project_bin_files
 	= [
 	   map
@@ -8347,20 +8398,7 @@ sub builtin_project_rename
 	   "$old_project_name-workflow",
 	  ];
 
-    my $home_bin_workflow_filenames
-	= [
-	   map
-	   {
-	       my $result
-		   = {
-		      directory => $bin_path_choice,
-		      filename => $_->{filename},
-		     };
-
-	       $result;
-	   }
-	   @$workflow_filenames,
-     	  ];
+    my $home_bin_workflow_filenames = $layout->{implementation_links};
 
     my $commands_remove
 	= [
@@ -8389,10 +8427,20 @@ sub builtin_project_rename
 
     my $aliasses = "--no-aliasses";
 
+    my $reinstall = "workflow builtin configuration_install -- --commands $aliasses";
+    if (defined $rename_engine)
+    {
+        # Use the same engine as the installed link-free project, not a
+        # possibly older system-wide workflow on PATH.
+        $reinstall = _shell_quote($rename_engine)
+            . " builtin configuration_install -- --commands $aliasses --no-implementation-links --engine-path "
+            . _shell_quote($rename_engine);
+    }
+
     my $commands_reinstall_scripts
 	= [
 	   "cd $sources_configuration_directory",
-	   "workflow builtin configuration_install -- --commands $aliasses",
+	   $reinstall,
 	  ];
 
     execute_shell_command_array($commands_reinstall_scripts);
