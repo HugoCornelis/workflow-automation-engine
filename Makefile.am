@@ -22,6 +22,9 @@ HTML_SOURCE_DIR = vigilia/html
 dist_bin_SCRIPTS = \
 	bin/vigilia \
 	bin/vigilia-modules \
+	bin/vigilia-validate-junit \
+	bin/vigilia-validate-run-metadata \
+	bin/vigilia-evidence \
 	bin/workflow \
 	bin/cpu_trace_2_timeline \
 	bin/cpu_timeline_compare \
@@ -95,7 +98,11 @@ EXTRA_DIST = \
 	ci/tests/test-exact-module-selection.sh \
 	ci/tests/test-workflow-artifacts.py \
 	ci/tests/test-workflow-python-cache.py \
-	ci/tests/test-report-analysis.py
+	ci/tests/test-report-analysis.py \
+	ci/validate-junit.py \
+	ci/validate-run-metadata.py \
+	ci/evidence.py \
+	ci/tests/test-evidence-integrity.py
 
 am__tar = ${AMTAR} chf - --format=posix "$$tardir"
 
