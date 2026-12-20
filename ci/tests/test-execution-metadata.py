@@ -232,6 +232,222 @@ class ExecutionTests(unittest.TestCase):
             m.validate(fixture(), 'b' * 40)
 
 
+class LocalStageRuntimeTests(unittest.TestCase):
+    """Exercise the shared workflow runtime without a CI plan or Perl engine."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='workflow-local-stages-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.output = self.root / 'output with spaces; $(touch unwanted)'
+        self.output.mkdir()
+        self.runtime = SCRIPT.parents[1] / 'bin/workflow-files/local-stage-execution.bash'
+
+    def invoke(self, script, **changes):
+        env = dict(os.environ, RUNTIME=str(self.runtime), OUTPUT=str(self.output),
+                   EVENTS=str(self.root / 'events'), **changes)
+        return subprocess.run(['bash', '-c', 'set -euo pipefail\nsource "$RUNTIME"\n' + script],
+                              cwd=self.root, env=env, capture_output=True, text=True, timeout=30)
+
+    def events(self):
+        return (self.root / 'events').read_text().splitlines()
+
+    def test_literal_argv_order_and_first_failure(self):
+        result = self.invoke(r"""
+index=0
+next() {
+    local -n reply=$1
+    case $index in
+        0) reply=(first bash -c 'printf "%s\n" "$1"; exit 7' _ 'literal ; $(touch unwanted)') ;;
+        1) reply=(second bash -c 'echo diagnostic >&2; exit 9') ;;
+        2) reply=(third printf '%s\n' '');;
+    esac
+    index=$((index + 1))
+}
+start() { printf 'start %s\n' "$1" >> "$EVENTS"; }
+finish() {
+    # The independent status must exist before the finish callback runs.
+    [[ $(cat "$OUTPUT/$1.exit-code.txt") == "$2" ]] || return 1
+    printf 'finish %s %s\n' "$1" "$2" >> "$EVENTS"
+}
+workflow_run_local_stages "$OUTPUT" next start finish Demo
+""")
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(self.events(), ['start first', 'finish first 7', 'start second',
+                                         'finish second 9', 'start third', 'finish third 0'])
+        self.assertEqual((self.output / 'first.log').read_text(), 'literal ; $(touch unwanted)\n')
+        self.assertEqual((self.output / 'second.log').read_text(), 'diagnostic\n')
+        self.assertEqual((self.output / 'third.log').read_text(), '\n')
+        self.assertFalse((self.root / 'unwanted').exists())
+
+    def test_empty_dispatch_and_missing_command(self):
+        result = self.invoke(r"""
+next() { :; }
+never() { return 1; }
+workflow_run_local_stages "$OUTPUT" next never never
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.output.iterdir()), [])
+        result = self.invoke(r"""
+index=0
+next() {
+    local -n reply=$1
+    if (( index == 0 )); then reply=(missing /nonexistent/workflow-stage-command); fi
+    index=$((index + 1))
+}
+start() { :; }
+finish() { printf '%s %s\n' "$1" "$2" > "$EVENTS"; }
+workflow_run_local_stages "$OUTPUT" next start finish
+""")
+        self.assertEqual(result.returncode, 127, result.stderr)
+        self.assertEqual(self.events(), ['missing 127'])
+        self.assertEqual((self.output / 'missing.exit-code.txt').read_text(), '127\n')
+
+    def test_invalid_dispatch_never_executes(self):
+        for args in ('../escape touch unwanted', 'bad', 'bad ""'):
+            with self.subTest(args=args):
+                result = self.invoke(f"""
+next() {{ local -n reply=$1; reply=({args}); }}
+never() {{ touch unwanted; }}
+workflow_run_local_stages "$OUTPUT" next never never
+""")
+                self.assertEqual(result.returncode, 125, result.stderr)
+                self.assertEqual(list(self.output.iterdir()), [])
+                self.assertFalse((self.root / 'unwanted').exists())
+
+    def test_existing_output_and_duplicate_refused(self):
+        result = self.invoke(r"""
+next() { local -n reply=$1; reply=(repeat printf original); }
+start() { printf 'start %s\n' "$1" >> "$EVENTS"; }
+finish() { printf 'finish %s %s\n' "$1" "$2" >> "$EVENTS"; }
+workflow_run_local_stages "$OUTPUT" next start finish
+""")
+        self.assertEqual(result.returncode, 125, result.stderr)
+        self.assertEqual(self.events(), ['start repeat', 'finish repeat 0'])
+        self.assertEqual((self.output / 'repeat.log').read_text(), 'original')
+        result = self.invoke(r"""
+next() { local -n reply=$1; reply=(repeat touch unwanted); }
+never() { touch unwanted; }
+workflow_run_local_stages "$OUTPUT" next never never
+""")
+        self.assertEqual(result.returncode, 125, result.stderr)
+        self.assertFalse((self.root / 'unwanted').exists())
+        self.assertEqual((self.output / 'repeat.log').read_text(), 'original')
+
+    def test_callback_failures_stop_without_inventing_outcomes(self):
+        for boundary, expected in (('next', 125), ('start', 125), ('finish', 7), ('status', 7)):
+            with self.subTest(boundary=boundary):
+                for path in self.output.iterdir():
+                    if path.is_dir():
+                        path.rmdir()
+                    else:
+                        path.unlink()
+                events = self.root / 'events'
+                events.unlink(missing_ok=True)
+                result = self.invoke(r"""
+index=0
+next() {
+    [[ $BOUNDARY != next ]] || return 3
+    local -n reply=$1
+    if (( index == 0 )); then
+        reply=(first bash -c 'echo ran; if [[ $BOUNDARY == status ]]; then mkdir "$OUTPUT/first.exit-code.txt"; fi; exit 7')
+    else
+        reply=(later touch unwanted)
+    fi
+    index=$((index + 1))
+}
+start() { [[ $BOUNDARY != start ]]; }
+finish() { printf 'finish %s %s\n' "$1" "$2" >> "$EVENTS"; [[ $BOUNDARY != finish ]]; }
+workflow_run_local_stages "$OUTPUT" next start finish
+""", BOUNDARY=boundary)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertFalse((self.root / 'unwanted').exists())
+                self.assertFalse((self.output / 'later.log').exists())
+                if boundary in ('next', 'start'):
+                    self.assertFalse((self.output / 'first.exit-code.txt').exists())
+                    self.assertFalse(events.exists())
+                elif boundary == 'finish':
+                    self.assertEqual(self.events(), ['finish first 7'])
+                    self.assertEqual((self.output / 'first.exit-code.txt').read_text(), '7\n')
+                else:
+                    self.assertFalse(events.exists())
+
+    def test_recording_failure_after_success_is_nonzero(self):
+        for boundary in ('finish', 'status'):
+            with self.subTest(boundary=boundary):
+                for path in self.output.iterdir():
+                    if path.is_dir():
+                        path.rmdir()
+                    else:
+                        path.unlink()
+                result = self.invoke(r"""
+index=0
+next() {
+    local -n reply=$1
+    if (( index == 0 )); then
+        reply=(first bash -c 'if [[ $BOUNDARY == status ]]; then mkdir "$OUTPUT/first.exit-code.txt"; fi; exit 0')
+    else
+        reply=(later touch unwanted)
+    fi
+    index=$((index + 1))
+}
+start() { :; }
+finish() { return 1; }
+workflow_run_local_stages "$OUTPUT" next start finish
+""", BOUNDARY=boundary)
+                self.assertEqual(result.returncode, 125, result.stderr)
+                self.assertFalse((self.root / 'unwanted').exists())
+                self.assertFalse((self.output / 'later.log').exists())
+                if boundary == 'finish':
+                    self.assertEqual((self.output / 'first.exit-code.txt').read_text(), '0\n')
+
+    def test_existing_symlink_is_not_followed(self):
+        target = self.root / 'protected'
+        target.write_text('preserve')
+        (self.output / 'probe.log').symlink_to(target)
+        result = self.invoke(r"""
+next() { local -n reply=$1; reply=(probe touch unwanted); }
+never() { touch unwanted; }
+workflow_run_local_stages "$OUTPUT" next never never
+""")
+        self.assertEqual(result.returncode, 125, result.stderr)
+        self.assertEqual(target.read_text(), 'preserve')
+        self.assertFalse((self.root / 'unwanted').exists())
+
+    def test_infrastructure_failure_after_success_and_after_prior_failure(self):
+        for previous in (0, 6):
+            with self.subTest(previous=previous):
+                for path in self.output.iterdir():
+                    path.unlink()
+                result = self.invoke(r"""
+index=0
+next() {
+    local -n reply=$1
+    if (( index == 0 )); then reply=(first bash -c 'exit "$PREVIOUS"');
+    else return 1; fi
+    index=$((index + 1))
+}
+start() { :; }
+finish() { :; }
+workflow_run_local_stages "$OUTPUT" next start finish
+""", PREVIOUS=str(previous))
+                self.assertEqual(result.returncode, previous or 125, result.stderr)
+                self.assertEqual((self.output / 'first.exit-code.txt').read_text(), f'{previous}\n')
+
+    def test_caller_signal_trap_retains_incomplete_stage(self):
+        result = self.invoke(r"""
+trap 'printf "interrupted\n" >> "$EVENTS"; exit 143' TERM
+next() { local -n reply=$1; reply=(cancel bash -c 'kill -TERM "$PPID"; exit 143'); }
+start() { printf 'start %s\n' "$1" >> "$EVENTS"; }
+finish() { printf 'unexpected finish\n' >> "$EVENTS"; }
+workflow_run_local_stages "$OUTPUT" next start finish
+""")
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertEqual(self.events(), ['start cancel', 'interrupted'])
+        self.assertTrue((self.output / 'cancel.log').exists())
+        self.assertFalse((self.output / 'cancel.exit-code.txt').exists())
+
+
 # Use the actual Bash entry point and recorder, but substitute every tested
 # command. No installation, Docker daemon or real Vigilia execution occurs.
 @unittest.skipIf(os.geteuid() == 0, 'ci/test.sh requires a non-root caller')

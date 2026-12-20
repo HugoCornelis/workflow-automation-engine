@@ -27,6 +27,10 @@ dist_bin_SCRIPTS = \
 	bin/ftrace_2_annotated \
 	bin/cpu_timeline_2_figure
 
+# Bootstrap-compatible local stage execution API for shell workflow plugins.
+workflowruntimedir = $(datadir)/workflow-automation
+dist_workflowruntime_DATA = bin/workflow-files/local-stage-execution.bash
+
 workflowautomationtestdir=$(prefix)/neurospaces/workflow-automation
 nobase_dist_workflowautomationtest_DATA=@TEST_SPECIFICATION_FILES@
 
