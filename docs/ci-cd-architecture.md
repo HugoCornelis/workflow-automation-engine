@@ -24,6 +24,57 @@ it does **not** deploy software or define repository branch-protection rules.
 5. Failed runs must retain diagnostic evidence. An artifact's integrity or
    correct Git revision does **not** mean its tests passed.
 
+## Component responsibilities
+
+The following responsibilities define the intended architectural boundaries;
+the current implementation below still contains CI-specific orchestration that
+will be reviewed and simplified incrementally.
+
+- **`workflow` engine:** Generic execution and process orchestration mechanisms.
+- **Workflow configurations:** Project-specific executable process knowledge,
+  including CI procedures.
+- **`vigilia` engine:** Generic test execution, verification and reporting mechanisms.
+- **Vigilia specifications:** Project-specific executable product knowledge,
+  including regression assertions.
+- **Standalone utilities:** Reusable domain-specific algorithms and independent
+  evidence validation.
+- **CI harness:** Minimal bootstrap, execution environment preparation and
+  provider-independent integration.
+- **GitHub and GitLab configurations:** Provider-specific execution environments,
+  scheduling and artifact transport.
+
+Reuse the engines' existing mechanisms rather than implementing them again in
+CI scripts, unless bootstrap requirements or independent verification justify
+an alternative. The configuration installer, for example, owns the installed
+launcher and command inventory. Test fixtures may provision isolated source
+files and homes, but delegate installation to `workflow builtin configuration_install`.
+The fixture selects the checkout's engine with `--engine-path`; see
+[installation](installation.md).
+
+### Incremental consolidation
+
+The remaining work should be performed in separately reviewable changes:
+
+1. Audit CI scripts for duplicate engine functionality, distinguishing actual
+   reimplementation from orchestration and independent verification.
+2. Consolidate CI stage definitions and dependency relationships into a single
+   authoritative representation.
+3. Migrate project-specific CI orchestration into workflow configurations where
+   appropriate, preserving failure, finalization and evidence semantics.
+4. Evaluate moving preliminary regression execution into Vigilia specifications,
+   without making bootstrap tests depend on an unavailable engine.
+5. Simplify Docker suite orchestration using native selection and execution
+   mechanisms, preserving separate-run isolation and evidence.
+6. Evaluate which report analysis and evidence utilities belong in generic
+   engine interfaces while retaining independent validation.
+7. Investigate whether command-file symlinks in `~/.local/bin/` or `~/bin/`
+   remain necessary. Trace loading, discovery, completion, installation,
+   configuration upgrades, direct invocation and compatibility paths, and
+   verify both installed and uninstalled configurations without those links.
+   Distinguish the project launcher and configuration link from command-file
+   links. Do not remove the latter until tests establish the compatibility
+   consequences and any migration strategy.
+
 ## Component and evidence flow
 
 ```text

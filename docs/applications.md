@@ -9,6 +9,9 @@ basis for verification and user-facing documentation. Both can be stored in
 Git, reviewed and evolved with the system. Neither requires AI at execution
 time, although AI can help draft, query and explain the knowledge.
 
+For the responsibilities of the engines, configurations, specifications and
+CI infrastructure, see [component responsibilities](ci-cd-architecture.md#component-responsibilities).
+
 ## Workflow configurations
 
 - **Project wrappers:** Centralize project-specific command lines for building,
