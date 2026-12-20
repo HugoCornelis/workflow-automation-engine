@@ -6,7 +6,7 @@ These pages are for engineers who have completed the [first examples](../../READ
 | --- | --- | --- |
 | [Workflow extension programming](workflow-extension-programming.md) | Python, Perl, shell, arguments, help, completion | Implement a parameterized operation |
 | [Workflow execution and composition](workflow-execution-and-composition.md) | Roles, scheduling, exports, reusable packages, outcome-dependent execution | Inspect and execute a role-based procedure |
-| [Vigilia specification development](vigilia-specification-development.md) | Exact, regex, interactive and artifact checks, tags, reports | Define and verify product behavior |
+| [Vigilia specification development](vigilia-specification-development.md) | Exact, regex, interactive and artifact checks, tags, reports, manual generation | Define, publish and verify product behavior |
 | [Executable technical documentation](../document-workflows.md) | Named and tagged procedures in Markdown | Select, extract and execute documentation |
 | [AI-assisted engineering](ai-assisted-engineering.md) | Drafting, knowledge queries and review | Verify a proposed change without an AI account |
 | [Integrated engineering example](integrated-engineering-example.md) | Build, verify, diagnose and seal | Exercise a complete C project lifecycle |
