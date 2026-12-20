@@ -21,6 +21,12 @@ nested failing example is expected, and the outer test succeeds only if its
 journal and JUnit results have the documented outcomes. The historical CI
 counts below do not describe the new revision. Hosted validation is pending.
 
+The README test uses the shared [document workflow processor](document-workflows.md).
+The local `20_vigilia/17_document_workflows.module.yml` regression verifies the
+processor and installed automation configuration using Bash, Python 3 and the
+matching workflow engine. It also belongs to `ci:smoke`, `ci:regression` and
+the unfiltered full suite.
+
 The authoritative test material is the specification itself. A module used
 to generate a manual or tutorial must also remain part of the unfiltered test
 knowledge base; documentation-specific tags must not remove it from testing.

@@ -1,0 +1,21 @@
+---
+name: 20_vigilia/17_document_workflows.module.yml
+description: Tagged executable document workflows
+tags:
+  - ci:smoke
+  - ci:regression
+  - tutorial
+documentation:
+  purpose: Verify the shared document processor and its automation-workflow interface.
+  explanation: |
+    Exercise discovery, tags, selection, extraction, syntax checking and explicit
+    execution, including malformed documents, unmarked examples, failure status
+    and shared shell state. Install a temporary automation configuration to
+    verify discovery and scheduling through the actual installed engine.
+command_definitions:
+  - description: Exercise the tagged document workflow processor
+    command: env WV_DOCUMENT_REAL_ENGINE=1 python3 ci/tests/test-document-workflows.py
+    command_tests:
+      - description: Are document workflows safely selected and correctly exposed through automation-workflow?
+        exit_code: 0
+        timeout: 240
