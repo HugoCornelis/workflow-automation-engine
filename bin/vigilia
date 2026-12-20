@@ -5988,58 +5988,53 @@ sub file_content_read
 
     my $filename = shift;
 
-    my $content;
-
-    # either application_output ...
+    my $error = "$description cannot open file $filename";
 
     if ($type eq 'application_output')
     {
-	# When the command under test runs inside a harness (for example a
-	# Docker container, possibly treated as a remote), an
-	# 'application_output_file' it produced lives there, not here, so
-	# read it through the harness instead of failing.
+        my $harness = $execution_context->harness_current();
 
-	my $harness = $execution_context->harness_current();
+        if ($harness)
+        {
+            # A harness owns the application filesystem. Never substitute a
+            # same-named host file when a harness read fails or is unsupported.
+            if ($harness->can('hs_file_content_read'))
+            {
+                my $command_definition = $execution_context->get_command_definition();
+                my $content = $harness->hs_file_content_read($filename, $command_definition, $execution_context);
 
-	if ($harness
-	    and $harness->can('hs_file_content_read'))
-	{
-	    my $command_definition = $execution_context->get_command_definition();
+                return ($content, undef) if defined $content;
+            }
 
-	    $content = $harness->hs_file_content_read($filename, $command_definition, $execution_context);
+            return (undef, $error);
+        }
 
-	    if (defined $content)
-	    {
-		return ($content, undef);
-	    }
-	}
+        # Without a harness, ec_construct_command_line executes the command
+        # locally. Read its output file in the local working directory.
     }
 
-    # ... or 'expected_output'
+    # Reference artifacts always reside on the host. Read both local types
+    # literally (no two-argument open interpretation) and preserve bytes.
+    my $file;
 
-    else
+    return (undef, $error) if !open($file, '<:raw', $filename);
+
+    my $content = '';
+    my $buffer;
+    my $count;
+
+    while (defined($count = read($file, $buffer, 65536)) && $count)
     {
-	use IO::File;
-
-	my $file = IO::File->new("<$filename");
-
-	if ($file)
-	{
-	    local $/; # enable 'slurp' mode
-
-	    $content = <$file>;
-
-	    $file->close();
-
-	    return ($content, undef);
-	}
+        $content .= $buffer;
     }
 
+    my $closed = close($file);
 
-    # Propagate read errors to ct_run_complete() rather than reporting them
-    # independently. The final test outcome will be one JUnit <error> case.
-    return (undef, "$description cannot open file $filename");
+    return (undef, $error) if !defined($count) || !$closed;
 
+    # An empty file is valid output. Report failures through ct_run_complete()
+    # so each read failure remains one command-test execution error.
+    return ($content, undef);
 }
 
 
