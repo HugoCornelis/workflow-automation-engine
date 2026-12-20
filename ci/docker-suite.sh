@@ -46,6 +46,10 @@ elif [[ -n ${VIGILIA_DOCKER_MODULES:-} ]]; then
     # GitHub workflow_dispatch and GitLab pipeline variables accept a simple
     # comma-separated list, independent of a tracked module-selection file.
     selection=${VIGILIA_DOCKER_MODULES//$'\n'/,}
+    if [[ $selection == ,* || $selection == *, || $selection == *,,* ]]; then
+        echo 'Empty Docker suite module path in selection.' >&2
+        exit 2
+    fi
     IFS=, read -r -a raw_modules <<< "$selection"
 else
     if [[ ! -f $modules_file ]]; then
@@ -58,33 +62,22 @@ else
     done < "$modules_file"
 fi
 
-# Validate the entire selection before running anything.
-declare -a modules=()
-declare -A visited=()
-for module in "${raw_modules[@]}"; do
-    if [[ ! $module =~ ^[a-zA-Z0-9_./-]+$ ]] ||
-       [[ $module == /* ]] || [[ $module == *..* ]] ||
-       [[ $module == *'/./'* ]]; then
-        printf 'Invalid Docker suite module path: %s\n' "$module" >&2
-        exit 2
-    fi
-    case $module in
-        *.t|*.module.yml|*/summary.yml) ;;
-        *) printf 'Unsupported module filename: %s\n' "$module" >&2; exit 2 ;;
-    esac
-    if [[ ! -f $repository_root/vigilia/specifications/$module ]]; then
-        printf 'Docker suite module does not exist: %s\n' "$module" >&2
-        exit 2
-    fi
-    if [[ -n ${visited[$module]:-} ]]; then
-        printf 'Duplicate Docker suite module: %s\n' "$module" >&2
-        exit 2
-    fi
-    visited[$module]=1
-    modules+=("$module")
-done
-if (( ${#modules[@]} == 0 )); then
+# Require an explicit selection. The core-only Vigilia inventory validates
+# the entire request before any Docker or build side effects. It deliberately
+# does not load test/configuration code: bundled Perl dependencies may not yet
+# be installed. Keep the requested order for isolated execution.
+if (( ${#raw_modules[@]} == 0 )); then
     echo 'Docker suite requires at least one explicitly selected module (--module, VIGILIA_DOCKER_MODULES or VIGILIA_DOCKER_MODULES_FILE).' >&2
+    exit 2
+fi
+inventory_args=()
+for module in "${raw_modules[@]}"; do
+    inventory_args+=("--module=$module")
+done
+selection=$(bin/vigilia-modules "${inventory_args[@]}") || exit 2
+mapfile -t modules <<< "$selection"
+if (( ${#modules[@]} != ${#raw_modules[@]} )); then
+    echo 'Incomplete Docker suite module inventory' >&2
     exit 2
 fi
 
@@ -105,43 +98,54 @@ if ! docker info > "$suite_root/docker-preflight.log" 2>&1; then
 fi
 
 printf 'module\tstatus\texit_code\tevidence\n' > "$suite_root/summary.tsv"
+# Reuse the generic local lifecycle for serial execution, observed status,
+# logging and refusal to continue after lifecycle errors. Docker policy and
+# the per-module evidence layout stay here, not in the workflow runtime.
+source bin/workflow-files/local-stage-execution.bash
 failed=0
 index=0
-for module in "${modules[@]}"; do
-    (( index += 1 ))
-    # Paths were restricted above. Use index plus path to avoid collisions
-    # between modules that have the same basename (e.g. summary.yml).
-    directory_name=$(printf '%02d-%s' "$index" "${module//\//_}")
+completed=0
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+docker_suite_next() {
+    local -n dispatch=$1
+    dispatch=()
+    (( index < ${#modules[@]} )) || return 0
+    module=${modules[index]}
+    index=$((index + 1))
+    directory_name=$(printf '%02d-%s' "$index" "${module//\//_}") || return 1
     module_root="$suite_root/$directory_name"
-    mkdir -p -- "$module_root"
-    printf '%s\n' "$module" > "$module_root/module.txt"
-
-    # Vigilia compares a regex against the discovered module pathname, not
-    # just the basename. Dots are quoted, and the end anchor disambiguates
-    # similarly named modules. Selection is untagged, as in the local suite.
-    selector="${module//./[.]}\$"
-    printf '%s\n' "$selector" > "$module_root/selector.txt"
-
-    args=(--focused)
+    local -a args=(--focused)
     if (( test_only || index > 1 )); then
         args+=(--test-only)
     fi
+    # An inherited regex must not conflict with or narrow exact selection.
+    dispatch=("module-$index" env -u VIGILIA_REGEX_SELECTOR
+              VIGILIA_TEST_PROFILE='' "VIGILIA_EXACT_MODULE=$module"
+              "CI_RESULTS_DIR=$module_root" ./ci/test.sh "${args[@]}")
+}
 
-    printf 'Docker suite %d/%d: %s\n' "$index" "${#modules[@]}" "$module"
-    # A prior module may have left a running container with this legacy
-    # name. Keep the preceding diagnostics, then start from a clean container.
+docker_suite_start() {
+    local stage=$1
+    mkdir -- "$module_root" || return 1
+    printf '%s\n' "$module" > "$module_root/module.txt" || return 1
+    # selector.txt now records the actual exact selector, not a legacy regex.
+    printf '%s\n' "$module" > "$module_root/selector.txt" || return 1
+    # The runtime has already opened its log. Retain the established per-module
+    # console path even if interrupted, without a symlink or extra live writer.
+    ln -- "$suite_root/$stage.log" "$module_root/console.log" || return 1
+    printf 'Docker suite %d/%d: %s\n' "$index" "${#modules[@]}" "$module" || return 1
+    # A previous module may have left this legacy container name in use.
+    # Absence is normal; cleanup and diagnostic failures remain best-effort.
     docker container rm -f vigilia_test_container \
         > "$module_root/docker-cleanup.log" 2>&1 || true
+    return 0
+}
 
-    rc=0
-    env VIGILIA_TEST_PROFILE='' \
-        VIGILIA_EXACT_MODULE="$module" \
-        CI_RESULTS_DIR="$module_root" \
-        ./ci/test.sh "${args[@]}" \
-        > "$module_root/console.log" 2>&1 || rc=$?
-
-    # Preserve diagnostics for this module before the next module reuses
-    # vigilia_test_container. Never let diagnostic collection mask the rc.
+docker_suite_finish() {
+    local stage=$1 rc=$2 status
+    # Preserve diagnostics before the next module reuses Docker resources.
     docker ps -a > "$module_root/docker-containers.log" 2>&1 || true
     docker network ls > "$module_root/docker-networks.log" 2>&1 || true
     docker image ls > "$module_root/docker-images.log" 2>&1 || true
@@ -154,10 +158,20 @@ for module in "${modules[@]}"; do
         tail -n 40 "$module_root/console.log" >&2 || true
     fi
     printf '%s\t%s\t%d\t%s\n' "$module" "$status" "$rc" "$directory_name" \
-        >> "$suite_root/summary.tsv"
+        >> "$suite_root/summary.tsv" || return 1
     printf 'Docker suite %-4s %s (exit %d; %s)\n' \
-        "$status" "$module" "$rc" "$module_root"
-done
+        "$status" "$module" "$rc" "$module_root" || return 1
+    completed=$((completed + 1))
+    return 0
+}
 
+rc=0
+workflow_run_local_stages "$suite_root" docker_suite_next docker_suite_start docker_suite_finish 'Docker suite' || rc=$?
 cat "$suite_root/summary.tsv"
+# Retain the suite's public aggregate status (1 for any failed module).
+# An incomplete lifecycle is an infrastructure error, not a passed suite.
+if (( completed != ${#modules[@]} || (rc != 0 && failed == 0) )); then
+    echo 'Docker suite lifecycle incomplete; see retained evidence.' >&2
+    exit 2
+fi
 exit "$failed"
