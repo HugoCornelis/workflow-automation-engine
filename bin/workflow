@@ -6202,7 +6202,7 @@ sub builtin_configuration_install
     my $option_install_aliasses; # accepted for legacy callers only
     my $option_install_bash_completion = 'by default';
     my $option_install_commands;
-    my $option_install_implementation_links = 1;
+    my $option_install_implementation_links = 0;
     my $option_install_engine = 'by default';
     my $option_install_engine_path;
     my $option_install_force;
@@ -6330,7 +6330,7 @@ sub builtin_configuration_install
     # _install_script_symbolic_link_to_commands_in_commands_directory($project_name, $option_install_commands, $option_install_report);
 
     # The source configuration is authoritative for loading workflows. Keep
-    # legacy links by default; opting out does not delete existing files.
+    # legacy links only on explicit request; the default never deletes files.
     if ($option_install_implementation_links)
     {
         _install_script_symbolic_link_to_commands_configured($project_name, $option_install_commands, $option_install_report);
@@ -6402,8 +6402,8 @@ sub builtin_configuration_install_completor
 				 '--engine-path' => 'select an executable engine for the project launcher',
 				 '--force' => "don't use this",
 				 '--git' => 'create a git repository for the workflow configuration',
-				 '--implementation-links' => 'create legacy workflow implementation links (default)',
-				 '--no-implementation-links' => 'omit new command implementation links; retain the configuration locator',
+				 '--implementation-links' => 'create legacy workflow implementation links explicitly',
+				 '--no-implementation-links' => 'omit new command implementation links (default); retain the configuration locator',
 				 '--path-in-bashrc' => 'update .bashrc to include ~/bin or ~/.local/bin in PATH',
 				 '--report' => 'report on what is being done',
 				},
@@ -6425,10 +6425,10 @@ options:
 
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
 
-    ``--no-implementation-links``: install the configuration locator with --commands,
-    but omit new symbolic links to individual workflow implementation files.
-    Existing links are not removed. The historical default (--implementation-links)
-    remains unchanged. Repeat the opt-out on subsequent installation calls.
+    ``--implementation-links``: explicitly create legacy command implementation
+    links with --commands (for older consumers). By default, or with
+    --no-implementation-links, only the configuration locator is installed with
+    --commands. Existing implementation links are not removed.
 
     ``--engine``: create a symbolic link to the workflow engine in ~/bin or ~/.local/bin.
 
@@ -8428,6 +8428,11 @@ sub builtin_project_rename
     my $aliasses = "--no-aliasses";
 
     my $reinstall = "workflow builtin configuration_install -- --commands $aliasses";
+    if (@{$layout->{implementation_links}})
+    {
+        # Preserve a verified legacy installation across project renaming.
+        $reinstall .= " --implementation-links";
+    }
     if (defined $rename_engine)
     {
         # Use the same engine as the installed link-free project, not a

@@ -198,7 +198,7 @@ class ImplementationLinkPolicyTests(unittest.TestCase):
                                                source, bindir, key, *names),
                                      [str(source / name) for name in names])
 
-    def test_installation_policy_keeps_locator_and_defaults_to_legacy_links(self):
+    def test_installation_policy_keeps_locator_and_defaults_to_source_based_loading(self):
         program = r"""
             our $global_execution_context = { options => {}, variables => { global_execute_scheduled_commands => 1 } };
             our $global_program_name = 'workflow';
@@ -215,7 +215,8 @@ class ImplementationLinkPolicyTests(unittest.TestCase):
             print JSON::PP::encode_json(\@calls);
         """
         for options, expected in (
-            ([], ['engine', 'locator', 'implementation']),
+            ([], ['engine', 'locator']),
+            (['--implementation-links'], ['engine', 'locator', 'implementation']),
             (['--no-implementation-links'], ['engine', 'locator']),
             (['--no-implementation-links', '--implementation-links'], ['engine', 'locator', 'implementation']),
         ):
@@ -360,13 +361,16 @@ workflow_run_local_stages stage-output next_stage start_stage finish_stage"""))
             # Installation is still compatible with legacy links. Preview and
             # report modes must not create them; opting out does not delete
             # links which already exist.
-            install('--no-engine', dry_run=True)
-            install('--no-engine', '--report')
+            install('--no-engine', '--implementation-links', dry_run=True)
+            install('--no-engine', '--implementation-links', '--report')
             self.assertEqual(list(launcher.parent.glob('automation-commands*')), [])
             install('--no-engine')
+            self.assertEqual(list(launcher.parent.glob('automation-commands*')), [])
+            install('--no-engine', '--implementation-links')
             links = {path.name: os.readlink(path) for path in launcher.parent.glob('automation-commands*')}
             self.assertIn('automation-commands-ci.py', links)
             self.assertIn('automation-commands-document-workflows.py', links)
+            install('--no-engine')
             install('--no-engine', '--no-implementation-links')
             self.assertEqual({path.name: os.readlink(path)
                               for path in launcher.parent.glob('automation-commands*')}, links)
@@ -436,7 +440,7 @@ workflow_run_local_stages stage-output next_stage start_stage finish_stage"""))
 
                 run([engine, 'builtin', 'project_start', project], cwd=source)
                 install = [engine, 'builtin', 'configuration_install', '--', '--commands',
-                           '--no-implementation-links', '--no-bash-completion', '--engine-path', engine]
+                           '--no-bash-completion', '--engine-path', engine]
                 run(install, cwd=source)
                 self.assertEqual(launcher.resolve(), engine.resolve())
                 self.assertEqual(locator.resolve(), source / locator.name)

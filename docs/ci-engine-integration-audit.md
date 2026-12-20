@@ -262,38 +262,30 @@ The call-site audit in `bin/workflow` establishes the following boundaries:
 | Whole-project rename | `builtin_project_rename()` historically removed registered user-bin entries and installed new links. This is the remaining native lifecycle dependency. |
 | External scripts and direct invocation | Not discoverable exhaustively from this repository; a user may rely on a legacy implementation link or an old engine. |
 
-`configuration_install -- --commands --no-implementation-links` now opts out
-of creating implementation links while installing the locator and (unless
-otherwise disabled) the launcher. The historical default is unchanged, and
-opting out does not remove any existing files or symlinks. `--implementation-links`
-explicitly enables the old behavior. This is an invocation option, not a
-persisted configuration setting; repeat it for upgrades. A whole-project
-rename detects an installed launcher/locator pair with no registered
-implementation entries in the selected bin directory, keeps that layout,
-and reinstalls with the original selected engine. It removes only registered
-implementation symlinks resolving to the old source files, not missing
-entries, ordinary files or links to other sources. Existing stale/unregistered
-links are not swept up automatically. Mixed installations retain the legacy
-layout; the installer still uses its existing bin-directory selection rule.
+Phases 9a and 9b established the source-based layout and added explicit
+`--no-implementation-links` support. Following successful native integration
+validation, phase 9c makes this layout the default. `--implementation-links`
+explicitly requests the old layout; existing links are never removed by
+installation. Whole-project rename preserves a verified legacy installation
+by explicitly requesting implementation links when registered, owned links
+were present; otherwise it does not create them. The link-free launcher/locator
+pair retains its selected engine. Stale/unregistered links and foreign entries
+are not swept up automatically. The installer continues to use its existing
+bin-directory selection rule.
 
-The disposable automation configuration used by document, evidence and
-assurance integration tests opts out of implementation links. Additional
-native regressions exercise generated Perl, Python and shell workflows from
-an unrelated working directory under both `~/bin` and `~/.local/bin`, including
+The disposable automation configuration and generated-project regressions
+now exercise the new default, including Perl, Python and shell operations,
 help, completion, editing, archive, file maintenance, upgrade and project
-rename. The historical default is separately exercised by existing
-installation/rename tests and the explicit-engine regression. These native
-checks must pass before changing any default. External consumers and older
-engine versions remain a compatibility concern, so this phase does not
-remove existing links, introduce a migration/uninstall operation or change
-the default. See [installation options](installation.md#optional-implementation-links).
+rename under both user bin conventions. Installer output assertions reflect
+the new layout, with an explicit legacy rename fixture and explicit-engine
+regression retaining coverage for the compatibility option. External scripts
+and older engine versions may still depend on implementation links.
+See [installation options](installation.md#optional-implementation-links).
 
 ## Subsequent work
 
 The technical programming tutorials can be developed on the same branch,
-using verified examples and linking them from the README. A possible future
-default change or cleanup of legacy links should be independently reviewed
-after the link-free mode has been validated; no automatic deletion is planned.
+using verified examples and linking them from the README. Explicit cleanup of legacy links is a separate change; no automatic deletion is planned.
 
 ### Deferred development cycles
 

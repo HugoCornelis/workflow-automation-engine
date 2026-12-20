@@ -123,6 +123,11 @@ options:
 
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
 
+    ``--implementation-links``: explicitly create legacy command implementation
+    links with --commands. By default, or with --no-implementation-links, only
+    the configuration locator is installed with --commands. Existing links
+    are not removed.
+
     ``--engine``: create a symbolic link to the workflow engine in ~/bin or ~/.local/bin.
 
     ``--force``: don't use this.

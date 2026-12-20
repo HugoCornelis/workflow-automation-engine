@@ -53,25 +53,21 @@ The generic GNU build options are described in [INSTALL](../INSTALL).
 ## Optional implementation links
 
 The installed project launcher and configuration locator identify the source
-configuration. Current native workflow loading resolves the registered Perl
-and Python implementation files there, and shell workflows use the source
-`-commands-data` directory. A fresh installation can therefore opt out of
-creating individual `-commands*` links in the user bin directory:
+configuration. Native workflow loading resolves the registered Perl and Python
+implementation files there; shell workflows use the source `-commands-data`
+directory. By default, configuration installation does not create individual
+`-commands*` links in the user bin directory:
 
 ```bash
-workflow builtin configuration_install -- \
-    --commands --no-implementation-links --no-bash-completion
+workflow builtin configuration_install -- --commands --no-bash-completion
 ```
 
-For an alternative engine, also specify `--engine-path PATH`. The historical
-`--commands` behavior remains the default; `--implementation-links` explicitly
-enables it. The opt-out does not delete existing links or change source files.
-Repeat `--no-implementation-links` for subsequent installation calls. This
-is not an uninstall or cleanup command. Do not remove the project launcher
-or configuration locator. Existing scripts that directly address installed
-implementation links, or older workflow engine releases, may still need them.
-Use a fresh project/home to evaluate the link-free layout first; no manual
-cleanup is required. See the [phase 9 investigation](ci-engine-integration-audit.md#phase-9-command-implementation-link-investigation).
+For an alternative engine, also specify `--engine-path PATH`.
+`--no-implementation-links` explicitly selects the default; `--implementation-links`
+requests the historical layout, for example when external scripts or older
+engines depend on these links. The default does not remove existing links or
+change source files. Retain the launcher and configuration locator. See the
+[phase 9 investigation](ci-engine-integration-audit.md#phase-9-command-implementation-link-investigation).
 
 ## Optional capabilities
 

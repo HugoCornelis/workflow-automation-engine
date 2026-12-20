@@ -25,7 +25,7 @@ export PATH="$HOME/.local/bin:$PATH"
 (
     cd -- "$work/configured-workflows"
     "$repository/bin/workflow" builtin configuration_install -- \
-        --commands --no-implementation-links --engine-path "$repository/bin/workflow" --no-bash-completion
+        --commands --engine-path "$repository/bin/workflow" --no-bash-completion
 )
 # Do not let a missing fixture launcher silently fall back to an installed one.
 launcher="$HOME/.local/bin/automation-workflow"
