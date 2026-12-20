@@ -174,6 +174,16 @@ class InstalledAdapterTests(unittest.TestCase):
             workflows = run([launcher, '--help-workflows'])
             for op in OPERATIONS:
                 self.assertIn('documentation workflow_' + op, workflows)
+            # The native CI entry points schedule the same configured process.
+            # Inspect and preview only: recursively running CI here would run this test again.
+            self.assertIn('ci plan', workflows)
+            self.assertIn('ci run', workflows)
+            plan = run([launcher, 'ci', 'plan', '--', '--test-only', '--focused'])
+            self.assertIn('"kind": "ci-stage-plan"', plan)
+            self.assertIn('"stage": "make-check"', plan)
+            run([launcher, 'ci', 'run', 'smoke', '--dry-run', '--', '--test-only'])
+            # Rejected bootstrap arguments must preserve the actual status.
+            run([launcher, 'ci', 'run', 'smoke', '--', '--invalid-option'], expected=2)
             document = root / "trusted example's.md"
             document.write_text(block('probe', 'local', 'printf "OK" > result'))
             command = [launcher, 'documentation', 'workflow_list', str(document), '--', '--format', 'json']

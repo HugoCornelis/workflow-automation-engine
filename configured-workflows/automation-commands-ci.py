@@ -176,6 +176,72 @@ def ci_artifacts_report_help(command, argv):
     return f'{command}: Summarize the latest downloaded verification manifest.\n'
 
 
+# The complete CI lifecycle can be started from a working workflow engine,
+# but providers and clean checkouts keep the engine-independent bootstrap.
+# Both paths use the same configured plan and recorder, not two pipelines.
+def _ci_local_schedule(program, arguments):
+    command = program
+    if arguments:
+        command += ' ' + ' '.join(shlex.quote(str(arg)) for arg in arguments)
+    execute_command_array([command], {'propagate_exit_code': 1})
+
+
+def ci_run(argv):
+    arguments = list(argv or [])
+    prefix = ''
+    if arguments and not arguments[0].startswith('-'):
+        profile = arguments.pop(0)
+        if profile not in ('smoke', 'regression', 'full'):
+            raise ValueError('CI profile must be smoke, regression or full')
+        prefix = 'env VIGILIA_TEST_PROFILE=' + profile + ' '
+    # test.sh owns environment validation, the non-root/full-run guards,
+    # exit sidecars and traps. Never enable VIGILIA_ALLOW_FULL implicitly.
+    _ci_local_schedule(prefix + 'bash "$(git rev-parse --show-toplevel)/ci/test.sh"', arguments)
+
+
+def ci_plan(argv):
+    _ci_local_schedule('python3 "$(git rev-parse --show-toplevel)/configured-workflows/ci_stage_plan.py"', argv)
+
+
+def ci_run_help(command, argv):
+    return (f'{command}: Execute the shared CI lifecycle and retain its evidence.\n'
+            '  Optional profile: smoke|regression|full; otherwise use the existing selection environment.\n'
+            '  --test-only, --focused, --continue-independent (after --).\n'
+            '  Full requires VIGILIA_ALLOW_FULL=1 and an isolated Docker runner; never run as root.\n'
+            '  Focused requires explicit selection and no profile. Use ci plan to inspect stages.\n')
+
+
+def ci_plan_help(command, argv):
+    return (f'{command}: Inspect the prospective CI stage plan as JSON; execute nothing.\n'
+            '  --test-only, --focused, --continue-independent, --require-satisfied,\n'
+            '  --report-directory PATH (after --); flags describe the prospective plan.\n'
+            '  The plan is not execution evidence. Test selection within make check belongs to Vigilia.\n')
+
+
+def _ci_local_completor(operation, argv, analysis):
+    options = {
+        '--test-only': 'Do not build or install',
+        '--focused': 'Exclude preliminary and selection checks',
+        '--continue-independent': 'Continue independent preliminary checks',
+    }
+    positional = []
+    if operation == 'plan':
+        options.update({'--require-satisfied': 'Require satisfied assurance policy',
+                        '--report-directory': 'Prospective report directory'})
+    else:
+        positional = [{'completions': {'smoke': 'Smoke suite', 'regression': 'Regression suite',
+                                      'full': 'Complete suite (requires isolated runner)'}}]
+    return _ci_complete(['ci', operation], argv, analysis, options, positional)
+
+
+def ci_run_completor(command, argv, analysis):
+    return _ci_local_completor('run', argv, analysis)
+
+
+def ci_plan_completor(command, argv, analysis):
+    return _ci_local_completor('plan', argv, analysis)
+
+
 # Test knowledge-base operations. Vigilia alone owns the selection rules;
 # these thin adapters perform no regex matching and execute no test at load
 # time. The standalone focused suite is reserved for explicit isolation.
