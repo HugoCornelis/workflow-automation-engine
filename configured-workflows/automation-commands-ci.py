@@ -309,17 +309,15 @@ def test_run(argv):
 
 
 def _test_module_candidates():
-    # Best-effort local completions; they are not another selection engine.
-    # Vigilia validates each requested path at execution time.
+    # Best-effort completion from the same core-only inventory as Vigilia.
     from pathlib import Path
     import subprocess
     try:
         root = Path(subprocess.run(['git', 'rev-parse', '--show-toplevel'],
                                    check=True, capture_output=True, text=True).stdout.strip())
-        base = root / 'vigilia/specifications'
-        paths = (p.relative_to(base).as_posix() for p in base.rglob('*') if p.is_file())
-        return {p: 'Vigilia module' for p in paths
-                if p.endswith(('.t', '.module.yml')) or p.endswith('/summary.yml')}
+        paths = subprocess.run([str(root / 'bin/vigilia-modules')], cwd=root,
+                               check=True, capture_output=True, text=True).stdout.splitlines()
+        return {p: 'Vigilia module' for p in paths}
     except (OSError, subprocess.SubprocessError, ValueError):
         return {}
 

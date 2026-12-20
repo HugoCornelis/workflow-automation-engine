@@ -140,6 +140,15 @@ class WorkflowAdapterTests(unittest.TestCase):
         self.assertEqual(comp['operation_path'], ['test', 'run'])
         self.assertIn('--isolate-modules', comp['positional_arguments'][0]['completions'])
         self.assertIn('--module', self.ns['test_inspect_help']('test inspect', []))
+        # Completion is a consumer of the native inventory, not a second scanner.
+        from pathlib import Path
+        import subprocess
+        root = Path(__file__).resolve().parents[2]
+        expected = subprocess.check_output([str(root / 'bin/vigilia-modules')],
+                                           cwd=root, text=True).splitlines()
+        self.assertTrue(expected)
+        self.assertEqual(self.ns['_test_module_candidates'](),
+                         {path: 'Vigilia module' for path in expected})
 
     def test_ci_status_wait_runs_and_help(self):
         for name, operation in [('runs', 'list'), ('status', 'status'), ('wait', 'wait')]:

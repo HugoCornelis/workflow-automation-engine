@@ -14,6 +14,8 @@ import unittest
 import yaml
 
 SOURCE = Path(__file__).resolve().parents[1] / 'docker-suite.sh'
+ROOT = SOURCE.parents[1]
+INVENTORY = ROOT / 'bin/vigilia-modules'
 MODULES = ('20_vigilia/30_docker.t',
            '20_vigilia/12_error_checking/summary.yml')
 FAKE_TEST = '''#!/usr/bin/env bash
@@ -33,6 +35,73 @@ if [[ "${1:-}" == info && "${FAKE_DOCKER_UNAVAILABLE:-0}" == 1 ]]; then
     exit 3
 fi
 '''
+
+
+class ModuleInventoryTests(unittest.TestCase):
+    """The real bootstrap selector runs with core Perl, without Vigilia startup."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='vigilia-inventory-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / 'specifications with spaces'
+        self.root.mkdir()
+        for name in (*MODULES, 'other/summary.yml', 'a.module.yml',
+                     'a..b.t', 'not-a-module.yml', 'space name.t'):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Discovery must not execute Perl module bodies or parse YAML.
+            path.write_text('die "not to be executed";\n')
+        (self.root / 'directory.t').mkdir()
+        (self.root / 'broken.t').symlink_to('absent.t')
+        (self.root / 'alias').symlink_to('other', target_is_directory=True)
+
+    def invoke(self, *args, root=None):
+        return subprocess.run([str(INVENTORY), '--root', str(root or self.root), *args],
+                              capture_output=True, text=True, timeout=10)
+
+    def test_inventory_is_sorted_exact_selectable_and_nonexecuting(self):
+        proc = self.invoke()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), sorted((*MODULES, 'other/summary.yml',
+                                                          'a.module.yml', 'a..b.t')))
+        # Trailing slashes and an explicit relative root are valid.
+        proc = self.invoke(root=str(self.root) + '/')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), sorted((*MODULES, 'other/summary.yml',
+                                                          'a.module.yml', 'a..b.t')))
+
+    def test_exact_selection_preserves_request_order(self):
+        proc = self.invoke('--module', MODULES[0], '--module', 'a.module.yml',
+                           '--module', MODULES[1])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [MODULES[0], 'a.module.yml', MODULES[1]])
+
+    def test_invalid_or_partial_selection_emits_nothing(self):
+        for bad in ('', '../a.t', '/a.t', './a.t', 'other/../a.t',
+                    'other//summary.yml', 'other/./summary.yml', 'other/(a).t',
+                    'a.t; touch bad', 'space name.t', 'absent.t', 'directory.t',
+                    'broken.t', 'alias/summary.yml', MODULES[0]):
+            with self.subTest(bad=bad):
+                proc = self.invoke('--module=' + MODULES[0], '--module=' + bad)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stdout, '')
+                self.assertTrue(proc.stderr)
+
+    def test_missing_root_is_not_an_empty_success(self):
+        proc = self.invoke(root=self.root / 'missing')
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(proc.stdout)
+
+    def test_repository_inventory_matches_discovered_files(self):
+        # Independent filesystem enumeration checks the checked-in library;
+        # neither CI nor completion maintains a curated list of modules.
+        base = ROOT / 'vigilia/specifications'
+        paths = sorted(p.relative_to(base).as_posix() for p in base.rglob('*')
+                       if p.is_file() and (p.name.endswith(('.t', '.module.yml'))
+                                           or p.name == 'summary.yml'))
+        proc = self.invoke(root=base)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), paths)
 
 
 class DockerSuiteTests(unittest.TestCase):

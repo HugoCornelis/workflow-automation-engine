@@ -21,6 +21,7 @@ HTML_SOURCE_DIR = vigilia/html
 
 dist_bin_SCRIPTS = \
 	bin/vigilia \
+	bin/vigilia-modules \
 	bin/workflow \
 	bin/cpu_trace_2_timeline \
 	bin/cpu_timeline_compare \
