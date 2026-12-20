@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Verify the actual technical tutorial documents, not duplicated examples."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+PROCESSOR = ROOT / 'configured-workflows/document-workflows.py'
+DOCS = ROOT / 'docs/tutorials'
+TUTORIALS = {
+    'workflow-extension-programming': ['project', 'python-plugin', 'completion', 'perl-and-shell'],
+    'workflow-execution-and-composition': ['setup', 'inspection', 'packages'],
+    'vigilia-specification-development': ['product', 'verify'],
+    'ai-assisted-engineering': ['reviewed-change'],
+    'integrated-engineering-example': ['build', 'specification', 'regression', 'recovery'],
+}
+
+
+def run(operation, path, *args, **kwargs):
+    return subprocess.run([sys.executable, str(PROCESSOR), operation, str(path), *args],
+                          cwd=ROOT, check=True, **kwargs)
+
+
+def check(name, execute):
+    path = DOCS / (name + '.md')
+    result = run('list', path, '--format', 'json', capture_output=True, text=True)
+    blocks = json.loads(result.stdout)
+    if [block['id'] for block in blocks] != TUTORIALS[name]:
+        raise ValueError(f'{path}: missing, extra or reordered tutorial blocks')
+    for block in blocks:
+        if not {'tutorial', 'local', 'ci:smoke', 'ci:regression'} <= set(block['tags']):
+            raise ValueError(f'{path}: incorrect tutorial tags on {block["id"]}')
+    run('validate', path, '--tags', 'tutorial')
+    if execute:
+        # Prefer the same installed tools as the introductory README test.
+        # The document processor supplies an isolated temporary HOME and cwd.
+        env = dict(os.environ, PATH='/usr/local/bin:' + os.environ['PATH'],
+                   WORKFLOW_NO_COLOR='1', TERM='dumb', LC_ALL='C.UTF-8',
+                   NEUROSPACES_HARNESS_OPTION_EMAIL='0')
+        run('execute', path, '--tags', 'tutorial', '--trusted', env=env, timeout=180)
+    print(f'{name}: {"executed" if execute else "validated"}', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--validate-only', action='store_true')
+    parser.add_argument('--tutorial', choices=TUTORIALS)
+    args = parser.parse_args()
+    for name in ([args.tutorial] if args.tutorial else TUTORIALS):
+        check(name, not args.validate_only)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,41 @@
+---
+name: 20_vigilia/18_technical_tutorials.module.yml
+description: Executable technical programming tutorials
+tags: [tutorial, ci:smoke, ci:regression]
+documentation:
+  purpose: Keep the technical tutorial examples consistent with the installed engines.
+  explanation: |
+    Validate the expected marked block inventory and execute the real tutorial
+    documents with a temporary HOME and workspace. No remote, Docker or live AI
+    operation is included in these local exercises.
+command_definitions:
+  - description: Workflow extension programming
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial workflow-extension-programming
+    command_tests:
+      - description: Can a reader implement and discover Python, Perl and shell workflows?
+        exit_code: 0
+        timeout: 200
+  - description: Workflow execution and composition
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial workflow-execution-and-composition
+    command_tests:
+      - description: Can a reader inspect and compose a local role-based workflow?
+        exit_code: 0
+        timeout: 200
+  - description: Vigilia specification development
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial vigilia-specification-development
+    command_tests:
+      - description: Can a reader verify output, exit status, interaction and artifacts?
+        exit_code: 0
+        timeout: 200
+  - description: Reviewed AI-assisted engineering example
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial ai-assisted-engineering
+    command_tests:
+      - description: Can the reviewed proposal be verified without a live AI request?
+        exit_code: 0
+        timeout: 200
+  - description: Integrated engineering lifecycle
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial integrated-engineering-example
+    command_tests:
+      - description: Can a reader build, detect a regression, recover and verify evidence?
+        exit_code: 0
+        timeout: 200

@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import runpy
+import re
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tarfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -153,6 +155,276 @@ class AdapterTests(unittest.TestCase):
         self.assertIn(ADAPTER.name, (ADAPTER.parent / 'automation-configuration-data/workflow_filenames.yml').read_text())
 
 
+class ImplementationLinkPolicyTests(unittest.TestCase):
+    """Exercise production policy helpers without loading non-core Perl dependencies."""
+
+    def perl(self, names, program, *args):
+        source = (ROOT / 'bin/workflow').read_text()
+        functions = []
+        for name in names:
+            match = re.search(r'^sub ' + re.escape(name) + r'\n\{.*?^\}', source, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            functions.append(match.group())
+        result = subprocess.run(['perl', '-MJSON::PP', '-e', '\n'.join(functions) + '\n' + program,
+                                 '--', *map(str, args)], text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_registered_source_paths_do_not_depend_on_installed_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source'
+            source.mkdir()
+            bindir = root / 'bin'
+            bindir.mkdir()
+            names = ['probe-commands', 'probe-commands-python.py']
+            for name in names:
+                (source / name).write_text('implementation')
+            # Even a same-named foreign implementation in the user bin
+            # directory must not influence the configured source paths.
+            (bindir / names[0]).write_text('foreign implementation')
+            program = r"""
+                our $global_field_project_configuration = {
+                    field_project_name => 'probe', sources_configuration_directory => shift @ARGV,
+                    search_path_workflow_executable_directory => shift @ARGV,
+                };
+                our $global_technical_project_configuration = { (shift @ARGV) => [@ARGV] };
+                our $global_execution_context = { options => {} };
+                print JSON::PP::encode_json(_init_workflow_filenames_configured('true-paths'));
+            """
+            for key in ('workflow_filenames', 'command_filenames'):
+                with self.subTest(key=key):
+                    self.assertEqual(self.perl(['_init_workflow_filenames_configured'], program,
+                                               source, bindir, key, *names),
+                                     [str(source / name) for name in names])
+
+    def test_installation_policy_keeps_locator_and_defaults_to_source_based_loading(self):
+        program = r"""
+            our $global_execution_context = { options => {}, variables => { global_execute_scheduled_commands => 1 } };
+            our $global_program_name = 'workflow';
+            our @calls;
+            sub FieldProject::_init_get_field_project_configuration { { field_project_name => 'probe' } }
+            sub Utilities::bin_path_choice { 'bin' }
+            sub execute_shell_command { }
+            sub execute_shell_command_array { }
+            sub _install_script_symbolic_link_to_engine { push @calls, 'engine' }
+            sub _install_script_symbolic_link_to_configuration { push @calls, 'locator' }
+            sub _install_script_symbolic_link_to_commands_configured { push @calls, 'implementation' }
+            sub _warn_legacy_colour_aliases { }
+            builtin_configuration_install([@ARGV]);
+            print JSON::PP::encode_json(\@calls);
+        """
+        for options, expected in (
+            ([], ['engine', 'locator']),
+            (['--implementation-links'], ['engine', 'locator', 'implementation']),
+            (['--no-implementation-links'], ['engine', 'locator']),
+            (['--no-implementation-links', '--implementation-links'], ['engine', 'locator', 'implementation']),
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self.perl(['builtin_configuration_install'], program,
+                                           '--commands', '--no-bash-completion', *options), expected)
+
+    def test_rename_layout_preserves_foreign_entries_and_link_free_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, bindir = root / 'source', root / 'bin'
+            source.mkdir()
+            bindir.mkdir()
+            engine = root / 'engine'
+            engine.write_text('#!/bin/sh\nexit 0\n')
+            engine.chmod(0o755)
+            locator = source / 'probe-configuration'
+            locator.touch()
+            (bindir / 'probe-workflow').symlink_to(engine)
+            (bindir / locator.name).symlink_to(locator)
+            names = ['probe-commands', 'probe-commands-python.py', 'probe-commands-other']
+            for name in names:
+                (source / name).touch()
+            program = r"""
+                my ($bin, $source, @names) = @ARGV;
+                my @files = map { { filename => $_ } } @names;
+                print JSON::PP::encode_json(_project_rename_implementation_layout($bin, $source, 'probe', \@files));
+            """
+            def inspect():
+                return self.perl(['_project_rename_implementation_layout'], program, bindir, source, *names)
+            self.assertEqual(inspect(), {'link_free_engine': str(engine), 'implementation_links': []})
+            (bindir / names[0]).symlink_to(source / names[0])
+            (bindir / names[1]).write_text('unrelated regular file')
+            (bindir / names[2]).symlink_to(engine)
+            self.assertEqual(inspect(), {'link_free_engine': None, 'implementation_links': [
+                {'directory': str(bindir), 'filename': names[0]}]})
+            (bindir / names[0]).unlink()
+            (bindir / names[1]).unlink()
+            (bindir / names[2]).unlink()
+            (bindir / names[2]).symlink_to(root / 'missing')
+            # A dangling legacy entry must not be mistaken for a fresh,
+            # link-free installation, or be removed without ownership proof.
+            self.assertEqual(inspect(), {'link_free_engine': None, 'implementation_links': []})
+
+
+    cleanup_helpers = ['_implementation_link_points_to', '_implementation_link_cleanup_candidate',
+                       '_implementation_links_cleanup_inventory', '_implementation_link_cleanup_remove']
+
+    def test_cleanup_inventory_requires_registry_and_matching_locator(self):
+        with tempfile.TemporaryDirectory(prefix="wv cleanup's ") as tmp:
+            root = Path(tmp).resolve()
+            home, source, other = (root / name for name in ('home', 'source', 'other'))
+            for path in (home, source, other):
+                path.mkdir()
+            directories = (home / 'bin', home / '.local/bin')
+            for directory in directories:
+                directory.mkdir(parents=True)
+            locator = 'probe-configuration'
+            for path in (source, other):
+                (path / locator).write_text('configuration')
+            names = ['probe-commands', 'probe-commands-python.py', 'probe-commands-foreign',
+                     'probe-commands-regular', 'probe-commands-dangling', 'probe-commands-chain',
+                     'probe-commands-directory', 'probe-commands-source-link']
+            for name in names[:4] + [names[5]]:
+                (source / name).write_text('implementation')
+            (source / names[6]).mkdir()
+            (source / names[7]).symlink_to(source / names[0])
+            (other / names[2]).write_text('foreign implementation')
+            (other / 'probe-commands-unregistered').write_text('unregistered')
+            (source / 'probe-commands-unregistered').write_text('unregistered')
+            first, second = directories
+            (first / locator).symlink_to(source / locator)
+            (second / locator).symlink_to(other / locator)
+            (first / names[0]).symlink_to(source / names[0])
+            (first / names[1]).symlink_to(os.path.relpath(source / names[1], first))
+            (first / names[2]).symlink_to(other / names[2])
+            (first / names[3]).write_text('ordinary file')
+            (first / names[4]).symlink_to(source / names[4])
+            (first / 'intermediate').symlink_to(source / names[5])
+            (first / names[5]).symlink_to(first / 'intermediate')
+            (first / names[6]).symlink_to(source / names[6])
+            (first / names[7]).symlink_to(source / names[0])
+            (first / 'probe-commands-unregistered').symlink_to(source / 'probe-commands-unregistered')
+            (first / 'probe-workflow').symlink_to(source / names[0])
+            (second / names[0]).symlink_to(source / names[0])
+            def inventory():
+                return self.perl(self.cleanup_helpers, r'''
+                    my ($home, $source, @names) = @ARGV;
+                    print JSON::PP::encode_json(_implementation_links_cleanup_inventory(
+                        $home, $source, 'probe', \@names));
+                ''', home, source, *names, names[0], '../probe-commands', 'other-commands')
+            self.assertEqual([entry['path'] for entry in inventory()],
+                             [str(first / name) for name in names[:2]])
+            (second / locator).unlink()
+            (second / locator).symlink_to(source / locator)
+            self.assertEqual([entry['path'] for entry in inventory()],
+                             [str(first / name) for name in names[:2]] + [str(second / names[0])])
+            # A redirected directory must not be traversed, even if it
+            # contains a matching locator and registered implementation.
+            redirected = home / 'redirected'
+            second.rename(redirected)
+            second.symlink_to(redirected, target_is_directory=True)
+            self.assertEqual([entry['path'] for entry in inventory()],
+                             [str(first / name) for name in names[:2]])
+            for name in names[:2]:
+                self.assertTrue((first / name).is_symlink())
+
+    def test_cleanup_rechecks_link_identity_and_locator_before_unlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home, source = root / 'home', root / 'source'
+            bindir = home / 'bin'
+            bindir.mkdir(parents=True)
+            source.mkdir()
+            name = 'probe-commands'
+            (source / name).write_text('source content')
+            locator = 'probe-configuration'
+            (source / locator).write_text('configuration')
+            (bindir / locator).symlink_to(source / locator)
+            link = bindir / name
+            link.symlink_to(source / name)
+            program = r'''
+                my ($home, $source, $name, $action) = @ARGV;
+                my $entries = _implementation_links_cleanup_inventory($home, $source, 'probe', [$name]);
+                die 'expected one candidate' unless @$entries == 1;
+                my $candidate = $entries->[0];
+                if ($action eq 'replace') {
+                    rename($candidate->{path}, "$candidate->{path}.old") or die $!;
+                    symlink($candidate->{target}, $candidate->{path}) or die $!;
+                } elsif ($action eq 'regular') {
+                    unlink($candidate->{path}) or die $!;
+                    open(my $fh, '>', $candidate->{path}) or die $!;
+                    print $fh 'preserve'; close($fh);
+                } elsif ($action eq 'locator') {
+                    unlink("$home/bin/probe-configuration") or die $!;
+                }
+                my $success = eval { _implementation_link_cleanup_remove($candidate, $source, 'probe'); 1 };
+                print JSON::PP::encode_json({success => !!$success, error => "$@"});
+            '''
+            def remove(action):
+                return self.perl(self.cleanup_helpers, program, home, source, name, action)
+            self.assertFalse(remove('replace')['success'])
+            self.assertTrue(link.is_symlink())
+            self.assertTrue((bindir / (name + '.old')).is_symlink())
+            self.assertFalse(remove('regular')['success'])
+            self.assertEqual(link.read_text(), 'preserve')
+            link.unlink()
+            link.symlink_to(source / name)
+            self.assertFalse(remove('locator')['success'])
+            self.assertTrue(link.is_symlink())
+            (bindir / locator).symlink_to(source / locator)
+            self.assertTrue(remove('normal')['success'])
+            self.assertFalse(link.is_symlink())
+            self.assertEqual((source / name).read_text(), 'source content')
+            self.assertTrue((bindir / locator).is_symlink())
+
+    def test_cleanup_builtin_requires_explicit_apply_and_execution(self):
+        with tempfile.TemporaryDirectory(prefix="wv dry run's ") as tmp:
+            root = Path(tmp).resolve()
+            home, source = root / 'home', root / 'source'
+            bindir = home / 'bin'
+            bindir.mkdir(parents=True)
+            source.mkdir()
+            name = 'probe-commands'
+            (source / name).write_text('implementation')
+            (source / 'probe-configuration').write_text('configuration')
+            (bindir / 'probe-configuration').symlink_to(source / 'probe-configuration')
+            link = bindir / name
+            link.symlink_to(source / name)
+            program = r'''
+                my ($home, $source, $name, $operation, $execute, $dry_run, @options) = @ARGV;
+                local $ENV{HOME} = $home;
+                our $global_target = 'builtin';
+                our $global_operation = $operation;
+                our $global_execution_context = { options => { option_dry_run => $dry_run },
+                    variables => { global_execute_scheduled_commands => $execute } };
+                our $global_program_name = 'workflow';
+                our $global_field_project_configuration = {
+                    field_project_name => 'probe', sources_configuration_directory => $source };
+                our $global_technical_project_configuration = { workflow_filenames => [$name] };
+                my $output = '';
+                my $success;
+                { local *STDOUT; open(STDOUT, '>', \$output) or die $!;
+                  $success = eval { builtin_configuration_implementation_links_cleanup(\@options); 1 }; }
+                print JSON::PP::encode_json({success => !!$success, output => $output, error => "$@"});
+            '''
+            def cleanup(execute, dry_run, *options, operation='configuration_implementation_links_cleanup'):
+                return self.perl(self.cleanup_helpers + ['_init_workflow_filenames_configured',
+                                 '_shell_quote', 'builtin_configuration_implementation_links_cleanup'], program,
+                                 home, source, name, operation, int(execute), int(dry_run), *options)
+            self.assertIn('Would remove:', cleanup(True, False)['output'])
+            for execute in (False, True):
+                command = cleanup(execute, True, '--apply')['output']
+                self.assertEqual(shlex.split(command), ['unlink', '--', str(link)])
+                self.assertTrue(link.is_symlink())
+            self.assertEqual(cleanup(False, True)['output'], command)
+            # Replay the literal command in this disposable fixture.
+            subprocess.run(['bash', '-c', command], check=True)
+            self.assertFalse(link.is_symlink())
+            link.symlink_to(source / name)
+            self.assertEqual(cleanup(False, False, '--apply')['output'], '')
+            self.assertEqual(cleanup(True, False, '--apply', operation='.*')['output'], '')
+            self.assertFalse(cleanup(True, False, '--apply', 'unexpected')['success'])
+            self.assertTrue(link.is_symlink())
+            self.assertIn('Removed:', cleanup(True, False, '--apply')['output'])
+            self.assertFalse(link.is_symlink())
+            self.assertIn('No verified implementation links found', cleanup(True, False, '--apply')['output'])
+
 @unittest.skipUnless(os.environ.get('WV_DOCUMENT_REAL_ENGINE') == '1',
                      'set WV_DOCUMENT_REAL_ENGINE=1 to exercise installed workflow')
 class InstalledAdapterTests(unittest.TestCase):
@@ -172,6 +444,7 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertIsNotNone(launcher)
             self.assertEqual(Path(launcher), home / '.local/bin/automation-workflow')
             self.assertEqual(Path(launcher).resolve(), (ROOT / 'bin/workflow').resolve())
+            self.assertEqual(list((home / '.local/bin').glob('automation-commands*')), [])
             workflows = run([launcher, '--help-workflows'])
             for op in OPERATIONS:
                 self.assertIn('documentation workflow_' + op, workflows)
@@ -235,6 +508,7 @@ workflow_run_local_stages stage-output next_stage start_stage finish_stage"""))
                            cwd=ROOT, env=env, check=True, capture_output=True, timeout=60)
             launcher = home / '.local/bin/automation-workflow'
             self.assertEqual(launcher.resolve(), engine.resolve())
+            self.assertEqual(list(launcher.parent.glob('automation-commands*')), [])
 
             def install(*options, ok=True, diagnostic=None, dry_run=False):
                 args = [str(engine), 'builtin', 'configuration_install']
@@ -246,6 +520,23 @@ workflow_run_local_stages stage-output next_stage start_stage finish_stage"""))
                 self.assertEqual(result.returncode == 0, ok, output)
                 if diagnostic:
                     self.assertIn(diagnostic, output)
+
+            # Installation is still compatible with legacy links. Preview and
+            # report modes must not create them; opting out does not delete
+            # links which already exist.
+            install('--no-engine', '--implementation-links', dry_run=True)
+            install('--no-engine', '--implementation-links', '--report')
+            self.assertEqual(list(launcher.parent.glob('automation-commands*')), [])
+            install('--no-engine')
+            self.assertEqual(list(launcher.parent.glob('automation-commands*')), [])
+            install('--no-engine', '--implementation-links')
+            links = {path.name: os.readlink(path) for path in launcher.parent.glob('automation-commands*')}
+            self.assertIn('automation-commands-ci.py', links)
+            self.assertIn('automation-commands-document-workflows.py', links)
+            install('--no-engine')
+            install('--no-engine', '--no-implementation-links')
+            self.assertEqual({path.name: os.readlink(path)
+                              for path in launcher.parent.glob('automation-commands*')}, links)
 
             # Use a relative path with shell metacharacters, resolved by the installer.
             alternate = root / "alternate engine's copy"
@@ -281,6 +572,149 @@ workflow_run_local_stages stage-output next_stage start_stage finish_stage"""))
             self.assertEqual(os.readlink(launcher), '/usr/local/bin/workflow')
             install('--engine-path', str(engine))
             self.assertEqual(launcher.resolve(), engine.resolve())
+
+
+    def test_link_free_generated_project(self):
+        # Exercise both bin directory conventions using generated Perl,
+        # Python and shell operations, not just the automation adapter.
+        for bin_name in ('bin', '.local/bin'):
+            with self.subTest(bin_directory=bin_name), tempfile.TemporaryDirectory(prefix='wv-link-free-') as tmp:
+                root = Path(tmp)
+                home = root / 'home'
+                bindir = home / bin_name
+                bindir.mkdir(parents=True)
+                source = root / 'configuration'
+                source.mkdir()
+                work = root / 'work'
+                work.mkdir()
+                engine = ROOT / 'bin/workflow'
+                project = 'linktest'
+                launcher = bindir / f'{project}-workflow'
+                locator = bindir / f'{project}-configuration'
+                env = dict(os.environ, HOME=str(home), TERM='dumb', WORKFLOW_NO_COLOR='1',
+                           PATH=f'{bindir}:{engine.parent}:' + os.environ['PATH'])
+
+                def run(args, cwd=work, extra_env=None):
+                    result = subprocess.run([str(arg) for arg in args], cwd=cwd,
+                                            env=dict(env, **(extra_env or {})), text=True,
+                                            capture_output=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    return result.stdout
+
+                run([engine, 'builtin', 'project_start', project], cwd=source)
+                install = [engine, 'builtin', 'configuration_install', '--', '--commands',
+                           '--no-bash-completion', '--engine-path', engine]
+                run(install, cwd=source)
+                self.assertEqual(launcher.resolve(), engine.resolve())
+                self.assertEqual(locator.resolve(), source / locator.name)
+                self.assertEqual(sorted(path.name for path in bindir.iterdir()),
+                                 [locator.name, launcher.name])
+
+                # Explicit legacy installation and cleanup exercise the actual
+                # builtin from an unrelated working directory under both layouts.
+                run(install + ['--implementation-links'], cwd=source)
+                legacy = sorted(bindir.glob(f'{project}-commands*'))
+                self.assertGreaterEqual(len(legacy), 2)
+                self.assertTrue(all(path.is_symlink() for path in legacy))
+                run(install, cwd=source)
+                self.assertEqual(sorted(bindir.glob(f'{project}-commands*')), legacy)
+                stale = bindir / f'{project}-commands-stale.py'
+                stale.symlink_to(source / stale.name)
+                foreign = root / 'foreign'
+                foreign.write_text('unrelated')
+                preserved = legacy[-1]
+                target = os.readlink(preserved)
+                preserved.unlink()
+                preserved.symlink_to(foreign)
+                cleanup = [launcher, 'builtin', 'configuration_implementation_links_cleanup']
+                self.assertIn('configuration_implementation_links_cleanup', run([launcher, '--help-workflows']))
+                self.assertIn('--apply', run(cleanup + ['--help']))
+                completion = f'{launcher.name} builtin configuration_implementation_links_cleanup -- --a'
+                self.assertIn('--apply', run([launcher, '--bash-completion', completion, '4', str(len(completion))]))
+                preview = run(cleanup)
+                self.assertEqual(preview, run([engine, *cleanup[1:]], cwd=source))
+                for path in legacy[:-1]:
+                    self.assertIn(str(path), preview)
+                self.assertNotIn(str(preserved), preview)
+                self.assertNotIn(str(stale), preview)
+                dry = run(cleanup + ['--dry-run', '--', '--apply'])
+                self.assertEqual([shlex.split(line) for line in dry.splitlines() if line.startswith('unlink -- ')],
+                                 [['unlink', '--', str(path)] for path in legacy[:-1]])
+                self.assertTrue(all(path.is_symlink() for path in legacy))
+                self.assertIn('Removed:', run(cleanup + ['--', '--apply']))
+                self.assertTrue(all(not path.is_symlink() for path in legacy[:-1]))
+                self.assertEqual(preserved.resolve(), foreign)
+                self.assertTrue(stale.is_symlink())
+                self.assertEqual(locator.resolve(), source / locator.name)
+                self.assertEqual(launcher.resolve(), engine.resolve())
+                self.assertIn('No verified implementation links found', run(cleanup + ['--', '--apply']))
+                preserved.unlink()
+                preserved.symlink_to(target)
+                run(cleanup + ['--', '--apply'])
+                stale.unlink()  # Deliberately unregistered; clean up only this test fixture.
+                self.assertEqual(sorted(path.name for path in bindir.iterdir()),
+                                 [locator.name, launcher.name])
+
+                # The launcher must work from an unrelated working directory.
+                expected_operations = ('perl_examples single_command', 'python_examples python_command',
+                                       'examples_sh sh_single_command')
+                for command, cwd in ((engine, source), (launcher, work)):
+                    operations = run([command, '--help-workflows'], cwd=cwd)
+                    for operation in expected_operations:
+                        self.assertIn(operation, operations)
+                self.assertIn(launcher.name, run([engine, '--help-projects']))
+                self.assertIn('an example of the invocation of a single command',
+                              run([launcher, 'perl_examples', 'single_command']))
+                self.assertIn('command3', run([launcher, 'python_examples', 'python_command']))
+                self.assertIn('an example of the invocation of a single command',
+                              run([launcher, 'examples_sh', 'sh_single_command']))
+                self.assertIn('an example of the invocation',
+                              run([launcher, 'perl_examples', 'single_command', '--help']))
+                completion = f'{launcher.name} perl_examples s'
+                self.assertIn('single_command', run([launcher, '--bash-completion', completion,
+                                                     '2', str(len(completion))]))
+                known = run([launcher, 'builtin', 'workflow_filenames_known', 'full-paths'])
+                self.assertIn(str(source / 'linktest-commands-python_examples.py'), known)
+
+                # Editing, archive and per-file maintenance use the source
+                # directory; no operation may create a legacy link implicitly.
+                editor = root / 'editor'
+                editor.write_text('#!/bin/sh\npwd\n')
+                editor.chmod(0o755)
+                self.assertIn(str(source), run([launcher, 'builtin', 'workflow_filenames_known',
+                                               'linktest-commands-python_examples.py', 'edit'],
+                                              extra_env={'WORKFLOW_EDITOR': str(editor)}))
+                archive = root / 'project.tar.gz'
+                run([launcher, 'builtin', 'configuration_archive', archive])
+                with tarfile.open(archive, 'r:gz') as tar:
+                    self.assertIn('configuration/linktest-commands-python_examples.py', tar.getnames())
+                run([launcher, 'builtin', 'target_add', 'probe', 'Link-free extension', '--',
+                     '--install-commands-py'])
+                added = 'linktest-commands-probe.py'
+                renamed = 'linktest-commands-probe-new.py'
+                self.assertTrue((source / added).is_file())
+                run([launcher, 'builtin', 'workflow_file_rename', added, renamed])
+                self.assertTrue((source / renamed).is_file())
+                self.assertFalse((source / added).exists())
+                self.assertIn('command3', run([launcher, 'probe', 'python_command']))
+                run([launcher, 'builtin', 'workflow_file_remove', renamed])
+                self.assertFalse((source / renamed).exists())
+                self.assertNotIn('probe python_command', run([launcher, '--help-workflows']))
+                run(install, cwd=source)
+                self.assertEqual(sorted(path.name for path in bindir.iterdir()),
+                                 [locator.name, launcher.name])
+
+                # Whole-project rename used to rm missing implementation
+                # links and reinstall them. The link-free layout and selected
+                # engine must survive the rename instead.
+                run([launcher, 'builtin', 'project_rename', 'linkrenamed'])
+                new_launcher = bindir / 'linkrenamed-workflow'
+                new_locator = bindir / 'linkrenamed-configuration'
+                self.assertEqual(new_launcher.resolve(), engine.resolve())
+                self.assertEqual(new_locator.resolve(), source / new_locator.name)
+                self.assertEqual(sorted(path.name for path in bindir.iterdir()),
+                                 [new_locator.name, new_launcher.name])
+                self.assertIn('command3', run([new_launcher, 'python_examples', 'python_command']))
 
 
 if __name__ == '__main__':

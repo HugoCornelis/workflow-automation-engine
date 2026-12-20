@@ -111,6 +111,22 @@ Operation: builtin configuration_fetch
 workflow builtin configuration_fetch: do 'git fetch' in the workflow project directory to fetch the latest changes without updating the current workflow configuration.
 
 
+Operation: builtin configuration_implementation_links_cleanup
+------------------------------------------------------------
+
+Preview or explicitly remove verified legacy implementation links for a
+single project. Invoke the installed project launcher, or invoke ``workflow``
+from its source configuration directory. Without options this is a preview;
+``-- --apply`` removes verified links unless global ``--dry-run`` is active,
+which prints literal shell-quoted unlink commands. Manual execution bypasses
+the final ownership recheck.
+Only registered, existing regular implementation files with a matching direct
+symlink and a matching configuration locator in the user bin directory are
+eligible. Source files, locators, launchers, ordinary files, foreign, dangling
+and unregistered links are preserved. Do not run concurrently with project
+installation or renaming.
+
+
 Operation: builtin configuration_install
 ----------------------------------------
 
@@ -122,6 +138,11 @@ options:
     ``--bash-completion``: configure bash completion in .bashrc if they are not there yet.
 
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
+
+    ``--implementation-links``: explicitly create legacy command implementation
+    links with --commands. By default, or with --no-implementation-links, only
+    the configuration locator is installed with --commands. Existing links
+    are not removed.
 
     ``--engine``: create a symbolic link to the workflow engine in ~/bin or ~/.local/bin.
 

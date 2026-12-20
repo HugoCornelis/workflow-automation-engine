@@ -20,6 +20,7 @@ command_tests:
     - workflow-tests-workflow builtin configuration_browse
     - workflow-tests-workflow builtin configuration_directory_print
     - workflow-tests-workflow builtin configuration_fetch
+    - workflow-tests-workflow builtin configuration_implementation_links_cleanup
     - workflow-tests-workflow builtin configuration_install
     - workflow-tests-workflow builtin configuration_pull
     - workflow-tests-workflow builtin docker_containers_start

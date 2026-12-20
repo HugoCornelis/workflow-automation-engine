@@ -225,6 +225,7 @@ my $global_builtin_operations
        configuration_browse => 1,
        configuration_directory_print => 1,
        configuration_fetch => 1,
+       configuration_implementation_links_cleanup => 1,
        configuration_install => 1,
        configuration_pull => 1,
        grep => 1,
@@ -6195,6 +6196,183 @@ sub builtin_configuration_fetch_help
 }
 
 
+# Resolve only a direct symbolic link to an existing regular source file.
+# Do not follow a chain of implementation links or infer ownership from a name.
+sub _implementation_link_points_to
+{
+    my ($link, $source) = @_;
+    require Cwd;
+    require File::Basename;
+    require File::Spec;
+
+    return undef unless -l $link && -f $source && !-l $source;
+    my $target = readlink($link);
+    return undef unless defined $target;
+    my $destination = File::Spec->rel2abs($target, File::Basename::dirname($link));
+    return undef unless -f $destination && !-l $destination;
+    my $resolved = Cwd::abs_path($destination);
+    my $actual = Cwd::abs_path($link);
+    my $expected = Cwd::abs_path($source);
+    return undef unless defined $resolved && defined $actual && defined $expected
+        && $resolved eq $expected && $actual eq $expected;
+    return $target;
+}
+
+
+sub _implementation_link_cleanup_candidate
+{
+    my ($directory, $source, $project, $filename) = @_;
+    require Cwd;
+
+    # Do not traverse redirected bin directories or registry paths. Only the
+    # regular implementation files which the legacy installer linked qualify.
+    return undef unless $filename =~ /\A\Q$project\E-commands[-._a-zA-Z0-9]*\z/;
+    return undef unless -d $directory && !-l $directory;
+    my $resolved = Cwd::abs_path($directory);
+    return undef unless defined $resolved && $resolved eq $directory;
+    return undef unless defined _implementation_link_points_to
+        ("$directory/$project-configuration", "$source/$project-configuration");
+
+    my $path = "$directory/$filename";
+    my $target = _implementation_link_points_to($path, "$source/$filename");
+    return undef unless defined $target;
+    my @identity = lstat($path);
+    return undef unless @identity && -l _;
+    return { directory => $directory, filename => $filename, path => $path,
+             target => $target, device => $identity[0], inode => $identity[1] };
+}
+
+
+sub _implementation_links_cleanup_inventory
+{
+    my ($home, $source, $project, $filenames) = @_;
+    require Cwd;
+
+    die "Invalid project name for implementation link cleanup\n"
+        unless defined $project && $project =~ /\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/;
+    die "Invalid HOME or source directory for implementation link cleanup\n"
+        unless defined $home && length $home && -d $home
+            && defined $source && -d $source;
+    $home = Cwd::abs_path($home);
+    $source = Cwd::abs_path($source);
+    die "Cannot resolve HOME or source directory for implementation link cleanup\n"
+        unless defined $home && defined $source;
+    die "Cannot identify the project configuration for implementation link cleanup\n"
+        unless -f "$source/$project-configuration" && !-l "$source/$project-configuration";
+
+    my @candidates;
+    my %seen;
+    foreach my $directory ("$home/bin", "$home/.local/bin")
+    {
+        foreach my $filename (sort @$filenames)
+        {
+            next if $seen{"$directory/$filename"}++;
+            my $candidate = _implementation_link_cleanup_candidate($directory, $source, $project, $filename);
+            push @candidates, $candidate if defined $candidate;
+        }
+    }
+    return \@candidates;
+}
+
+
+sub _implementation_link_cleanup_remove
+{
+    my ($candidate, $source, $project) = @_;
+    # Check the locator, source and link again immediately before unlinking.
+    # This is local maintenance, not a transaction with concurrent writers.
+    my $current = _implementation_link_cleanup_candidate
+        ($candidate->{directory}, $source, $project, $candidate->{filename});
+    die "Implementation link changed; refusing cleanup: $candidate->{path}\n"
+        unless defined $current && $current->{target} eq $candidate->{target}
+            && $current->{device} == $candidate->{device}
+            && $current->{inode} == $candidate->{inode};
+    system("unlink", "--", $current->{path}) == 0
+        or die "Cannot remove implementation link $current->{path}: status $?\n";
+}
+
+
+sub builtin_configuration_implementation_links_cleanup
+{
+    my $arguments = shift || [];
+
+    # Never perform maintenance as a side effect of bulk workflow inspection
+    # or wildcard selection. This is a local filesystem operation, not a
+    # remotely scheduled or exported command array.
+    return '' unless ($global_target || '') eq 'builtin'
+        && ($global_operation || '') eq 'configuration_implementation_links_cleanup';
+    my $execute = $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    my $dry_run = $global_execution_context->{options}->{option_dry_run};
+    return '' unless $execute || $dry_run;
+
+    my $apply = 0;
+    use Getopt::Long qw(GetOptionsFromArray);
+    die "$global_program_name: *** Error: expected only --apply (or no options), try --help\n"
+        unless GetOptionsFromArray($arguments, 'apply' => \$apply) && !@$arguments;
+
+    my $configuration = $global_field_project_configuration;
+    my $registry = $global_technical_project_configuration;
+    die "$global_program_name: *** Error: cleanup requires a valid loaded project configuration\n"
+        unless $configuration && $registry && !$FieldProject::fp_status
+            && ref(exists $registry->{workflow_filenames}
+                   ? $registry->{workflow_filenames} : $registry->{command_filenames}) eq 'ARRAY';
+    my $project = $configuration->{field_project_name};
+    my $source = $configuration->{sources_configuration_directory};
+    my $filenames = _init_workflow_filenames_configured('');
+    my $candidates = _implementation_links_cleanup_inventory($ENV{HOME}, $source, $project, $filenames);
+
+    foreach my $candidate (@$candidates)
+    {
+        if ($apply && $execute && !$dry_run)
+        {
+            _implementation_link_cleanup_remove($candidate, $source, $project);
+            print "Removed: $candidate->{path}\n";
+        }
+        elsif ($dry_run)
+        {
+            print "unlink -- " . _shell_quote($candidate->{path}) . "\n";
+        }
+        else
+        {
+            print "Would remove: $candidate->{path} -> $candidate->{target}\n";
+        }
+    }
+    print "No verified implementation links found.\n" unless @$candidates;
+    print "Preview only; use -- --apply to remove verified links.\n" unless $dry_run || ($apply && $execute);
+    return '';
+}
+
+
+sub builtin_configuration_implementation_links_cleanup_completor
+{
+    my ($command, $arguments, $analysis) = @_;
+    return _completor_generic_expander
+        (analysis => $analysis || {}, complete_arguments_array => $arguments || [],
+         operation_path => [qw(builtin configuration_implementation_links_cleanup)],
+         option_descriptions => { '--apply' => 'remove verified legacy implementation links' },
+         after_positional_option_separator_hint => '0.Type_--_then_cleanup_options');
+}
+
+
+sub builtin_configuration_implementation_links_cleanup_help
+{
+    my $command = shift;
+    return "$command: preview or explicitly remove verified legacy implementation links.
+
+    Invoke for one installed project, or from its source configuration directory.
+    Without options, only list removal candidates. Use -- --apply to remove them;
+    the global --dry-run option prints literal shell commands without removing.
+    Manually executing those commands bypasses the builtin ownership recheck.
+
+    Only registered, existing regular implementation files with matching direct
+    symbolic links and a matching configuration locator in ~/bin or ~/.local/bin
+    are eligible. Source files, launchers, locators, ordinary files, foreign,
+    dangling and unregistered links are not removed. Redirected bin directories
+    are not traversed. This is local maintenance; do not run it concurrently
+    with configuration installation, rename or other directory modifications.
+";
+}
+
+
 sub builtin_configuration_install
 {
     my $arguments = shift || [];
@@ -6202,6 +6380,7 @@ sub builtin_configuration_install
     my $option_install_aliasses; # accepted for legacy callers only
     my $option_install_bash_completion = 'by default';
     my $option_install_commands;
+    my $option_install_implementation_links = 0;
     my $option_install_engine = 'by default';
     my $option_install_engine_path;
     my $option_install_force;
@@ -6215,6 +6394,7 @@ sub builtin_configuration_install
 	   "aliasses!" => \$option_install_aliasses,
 	   "bash-completion!" => \$option_install_bash_completion,
 	   "commands!" => \$option_install_commands,
+	   "implementation-links!" => \$option_install_implementation_links,
 	   "engine!" => \$option_install_engine,
 	   "engine-path=s" => \$option_install_engine_path,
 	   "force!" => \$option_install_force,
@@ -6261,6 +6441,7 @@ sub builtin_configuration_install
 		      option_install_aliasses => $option_install_aliasses,
 		      option_install_bash_completion => $option_install_bash_completion,
 		      option_install_commands => $option_install_commands,
+		      option_install_implementation_links => $option_install_implementation_links,
 		      option_install_engine => $option_install_engine,
 		      option_install_engine_path => $option_install_engine_path,
 		      option_install_force => $option_install_force,
@@ -6275,7 +6456,7 @@ sub builtin_configuration_install
     # need to take these actions:
     #
     # 1. Install to ~/bin or ~/.local/bin: symbolic link for the workflow engine with correct name and the configuration of the project
-    # 2. Install to ~/bin or ~/.local/bin: symbolic links for commands
+    # 2. Optionally install legacy symbolic links for command implementation files
     # 3. Install to .bashrc: text addition for bash completion
     # 4. Create and populate the git repository
 
@@ -6326,7 +6507,12 @@ sub builtin_configuration_install
 
     # _install_script_symbolic_link_to_commands_in_commands_directory($project_name, $option_install_commands, $option_install_report);
 
-    _install_script_symbolic_link_to_commands_configured($project_name, $option_install_commands, $option_install_report);
+    # The source configuration is authoritative for loading workflows. Keep
+    # legacy links only on explicit request; the default never deletes files.
+    if ($option_install_implementation_links)
+    {
+        _install_script_symbolic_link_to_commands_configured($project_name, $option_install_commands, $option_install_report);
+    }
 
     _warn_legacy_colour_aliases($project_name);
 
@@ -6394,6 +6580,8 @@ sub builtin_configuration_install_completor
 				 '--engine-path' => 'select an executable engine for the project launcher',
 				 '--force' => "don't use this",
 				 '--git' => 'create a git repository for the workflow configuration',
+				 '--implementation-links' => 'create legacy workflow implementation links explicitly',
+				 '--no-implementation-links' => 'omit new command implementation links (default); retain the configuration locator',
 				 '--path-in-bashrc' => 'update .bashrc to include ~/bin or ~/.local/bin in PATH',
 				 '--report' => 'report on what is being done',
 				},
@@ -6414,6 +6602,11 @@ options:
     ``--bash-completion``: configure bash completion in .bashrc if they are not there yet.
 
     ``--commands``: install or upgrade the command configuration to ~/bin or ~/.local/bin.
+
+    ``--implementation-links``: explicitly create legacy command implementation
+    links with --commands (for older consumers). By default, or with
+    --no-implementation-links, only the configuration locator is installed with
+    --commands. Existing implementation links are not removed.
 
     ``--engine``: create a symbolic link to the workflow engine in ~/bin or ~/.local/bin.
 
@@ -8092,6 +8285,38 @@ options:
 }
 
 
+# Inspect the existing installation before executing any source renames.
+# Never infer ownership of implementation entries from their names alone.
+sub _project_rename_implementation_layout
+{
+    my ($bin_directory, $sources_directory, $project_name, $workflow_filenames) = @_;
+    require Cwd;
+
+    my $has_entries = 0;
+    my @owned_links;
+    foreach my $workflow (@$workflow_filenames)
+    {
+        my $filename = $workflow->{filename};
+        my $path = "$bin_directory/$filename";
+        next unless -e $path || -l $path;
+        $has_entries = 1;
+        next unless -l $path;
+        my $target = Cwd::abs_path($path);
+        my $source = Cwd::abs_path("$sources_directory/$filename");
+        next unless defined $target && defined $source && $target eq $source;
+        push @owned_links, { directory => $bin_directory, filename => $filename };
+    }
+
+    # An installed launcher/locator pair with no registered implementation
+    # entries is link-free. Preserve the selected engine in that case.
+    my $launcher = "$bin_directory/$project_name-workflow";
+    my $locator = "$bin_directory/$project_name-configuration";
+    my $engine = !$has_entries && -l $launcher && -x $launcher && -r $locator
+        ? Cwd::abs_path($launcher) : undef;
+    return { implementation_links => \@owned_links, link_free_engine => $engine };
+}
+
+
 sub builtin_project_rename
 {
     my $arguments = shift || [];
@@ -8313,7 +8538,7 @@ sub builtin_project_rename
     # note that we remove and then install, so a renamed project does
     # not remain in its old location
 
-    my $bin_path_choice = Utilities::bin_path_choice();
+    my $bin_path_choice = "$ENV{HOME}/" . Utilities::bin_path_choice();
 
     my $bin_path_choices
 	= {
@@ -8331,6 +8556,10 @@ sub builtin_project_rename
 	}
     }
 
+    my $layout = _project_rename_implementation_layout
+        ($bin_path_choice, $sources_configuration_directory, $old_project_name, $workflow_filenames);
+    my $rename_engine = $layout->{link_free_engine};
+
     my $project_bin_files
 	= [
 	   map
@@ -8347,20 +8576,7 @@ sub builtin_project_rename
 	   "$old_project_name-workflow",
 	  ];
 
-    my $home_bin_workflow_filenames
-	= [
-	   map
-	   {
-	       my $result
-		   = {
-		      directory => $bin_path_choice,
-		      filename => $_->{filename},
-		     };
-
-	       $result;
-	   }
-	   @$workflow_filenames,
-     	  ];
+    my $home_bin_workflow_filenames = $layout->{implementation_links};
 
     my $commands_remove
 	= [
@@ -8389,10 +8605,25 @@ sub builtin_project_rename
 
     my $aliasses = "--no-aliasses";
 
+    my $reinstall = "workflow builtin configuration_install -- --commands $aliasses";
+    if (@{$layout->{implementation_links}})
+    {
+        # Preserve a verified legacy installation across project renaming.
+        $reinstall .= " --implementation-links";
+    }
+    if (defined $rename_engine)
+    {
+        # Use the same engine as the installed link-free project, not a
+        # possibly older system-wide workflow on PATH.
+        $reinstall = _shell_quote($rename_engine)
+            . " builtin configuration_install -- --commands $aliasses --no-implementation-links --engine-path "
+            . _shell_quote($rename_engine);
+    }
+
     my $commands_reinstall_scripts
 	= [
 	   "cd $sources_configuration_directory",
-	   "workflow builtin configuration_install -- --commands $aliasses",
+	   $reinstall,
 	  ];
 
     execute_shell_command_array($commands_reinstall_scripts);

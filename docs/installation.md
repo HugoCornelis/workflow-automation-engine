@@ -50,6 +50,79 @@ It cannot be combined with `--no-engine`. No system-wide installation is
 needed for the launcher, although the engine still requires its dependencies.
 The generic GNU build options are described in [INSTALL](../INSTALL).
 
+## Optional implementation links
+
+The installed project launcher and configuration locator identify the source
+configuration. Native workflow loading resolves the registered Perl and Python
+implementation files there; shell workflows use the source `-commands-data`
+directory. By default, configuration installation does not create individual
+`-commands*` links in the user bin directory:
+
+```bash
+workflow builtin configuration_install -- --commands --no-bash-completion
+```
+
+For an alternative engine, also specify `--engine-path PATH`.
+`--no-implementation-links` explicitly selects the default; `--implementation-links`
+requests the historical layout, for example when external scripts or older
+engines depend on these links. The default does not remove existing links or
+change source files. Retain the launcher and configuration locator. See the
+[phase 9 investigation](ci-engine-integration-audit.md#phase-9-command-implementation-link-investigation).
+
+### Explicit cleanup of legacy implementation links
+
+After upgrading the engine, use the installed project launcher (for example,
+`automation-workflow`) to preview legacy links that the current configuration
+can identify as its own:
+
+```bash
+automation-workflow builtin configuration_implementation_links_cleanup
+```
+
+If no older engine or external script needs these links, explicitly remove the
+listed candidates:
+
+```bash
+automation-workflow builtin configuration_implementation_links_cleanup -- --apply
+```
+
+The global dry-run option prints literal, shell-quoted `unlink -- PATH`
+commands without executing them, even with `--apply`:
+
+```bash
+automation-workflow builtin configuration_implementation_links_cleanup \
+    --dry-run -- --apply
+```
+
+The printed commands can be copied into a shell, but doing so bypasses the
+builtin's final ownership and identity recheck. Prefer the builtin for actual
+cleanup.
+
+The operation may also be invoked as `workflow builtin ...` from the project's
+source configuration directory. It checks both `~/bin` and `~/.local/bin`,
+but only in directories containing a direct configuration-locator symlink to
+that project's existing configuration file. A removal candidate must be a
+registered implementation filename and a direct symbolic link to its existing
+regular source file. The operation rechecks the locator, source, link target
+and link identity immediately before unlinking. It never removes the launcher,
+configuration locator, source file, ordinary files, directories, foreign links,
+chained links, dangling links or unregistered links; redirected bin directories
+are not traversed. Stale entries whose source ownership cannot be established
+remain for manual review. Cleanup is idempotent and local: it does not export
+or remotely schedule deletion commands. Do not run it concurrently with
+installation, renaming or other directory modifications; it is not an atomic
+transaction and a filesystem error may leave a partially cleaned installation.
+
+To restore the current registered legacy links for compatibility, run from the
+source configuration directory:
+
+```bash
+workflow builtin configuration_install -- \
+    --commands --implementation-links --no-engine --no-bash-completion
+```
+
+The launcher and configuration locator remain required for project discovery.
+
 ## Optional capabilities
 
 - **Bash completion:** Install `bash-completion` if desired. The build supports

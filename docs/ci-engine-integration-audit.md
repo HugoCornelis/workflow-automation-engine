@@ -232,19 +232,76 @@ layer. Their trust or project-specific contracts do not belong in the test
 executor. The native report integrity algorithm remains reusable by those
 consumers without a second implementation. See [independent report tools](vigilia-report-tools.md).
 
+## Phase 9: command implementation link investigation
+
+The installed project launcher (`<project>-workflow`) and configuration
+locator (`<project>-configuration`) still form the normal installed project
+interface. The latter resolves to the source directory in
+`FieldProject::_init_get_field_project_configuration()`. Normal workflow
+loading in `_workflow_operations_initialize()` uses
+`_init_workflow_filenames_configured('true-paths')`, resolving the registered
+filenames against that **source directory**, not the user bin directory.
+The configuration may expose either `workflow_filenames` or the legacy
+`command_filenames` key. The latter is also normalized in
+`operation_filenames_file_read()` (including its legacy YAML filename
+fallback); whether a particular old project loads its legacy YAML file is
+still the responsibility of that project's configuration loader.
+
+The call-site audit in `bin/workflow` establishes the following boundaries:
+
+| Capability | Source of information / dependency |
+| --- | --- |
+| Native configuration and plugin loading | Launcher/locator and registered source paths; Python and Perl loaders read the source files. |
+| Shell workflows | Source `-commands-data` directory; not user-bin implementation links. |
+| Help, target and operation completion | Loaded operations and source configuration. |
+| Project discovery | `workflow_project_list_generate()` lists `*workflow` in both user bin directories. |
+| File completion and known filenames | `_completor_workflow_filename_completions()` and `builtin_workflow_filenames_known()` read the source registry. |
+| Editing, adding, renaming or removing implementation files | Source directory and registry. Individual maintenance does not require or update legacy links. |
+| Configuration archive | `builtin_configuration_archive()` traverses the source directory. |
+| Installation | `_install_script_symbolic_link_to_commands_configured()` creates legacy links from the registry; the locator uses `_init_workflow_filenames_found('full-paths-configuration')`. Its command-file scan has no other current caller. |
+| Whole-project rename | `builtin_project_rename()` historically removed registered user-bin entries and installed new links. This is the remaining native lifecycle dependency. |
+| External scripts and direct invocation | Not discoverable exhaustively from this repository; a user may rely on a legacy implementation link or an old engine. |
+
+Phases 9a and 9b established the source-based layout and added explicit
+`--no-implementation-links` support. Following successful native integration
+validation, phase 9c makes this layout the default. `--implementation-links`
+explicitly requests the old layout; existing links are never removed by
+installation. Whole-project rename preserves a verified legacy installation
+by explicitly requesting implementation links when registered, owned links
+were present; otherwise it does not create them. The link-free launcher/locator
+pair retains its selected engine. Stale/unregistered links and foreign entries
+are not swept up automatically. The installer continues to use its existing
+bin-directory selection rule.
+
+The disposable automation configuration and generated-project regressions
+now exercise the new default, including Perl, Python and shell operations,
+help, completion, editing, archive, file maintenance, upgrade and project
+rename under both user bin conventions. Installer output assertions reflect
+the new layout, with an explicit legacy rename fixture and explicit-engine
+regression retaining coverage for the compatibility option. External scripts
+and older engine versions may still depend on implementation links.
+See [installation options](installation.md#optional-implementation-links).
+
+Phase 9d adds the separate builtin `configuration_implementation_links_cleanup`.
+It previews by default and requires `--apply` for mutation; global dry-run is
+always non-destructive. The cleanup policy intentionally requires stronger
+ownership evidence than simple filename matching: a registered basename, an
+existing regular source, a direct link to that source, and a direct matching
+configuration locator in the same canonical user bin directory. It checks both
+supported bin directories and rejects redirected directories. It rechecks the
+link's target and filesystem identity immediately before unlinking. This is a
+local maintenance operation, not a workflow command array or an atomic
+transaction. It must not be used concurrently with directory modifications.
+Dangling, unregistered, foreign and chained links, source files, launchers,
+locators, regular files and directories remain untouched. Existing external
+consumers are not discoverable exhaustively; review the preview before applying.
+The [installation guide](installation.md#explicit-cleanup-of-legacy-implementation-links)
+documents the migration and compatibility restoration procedure.
+
 ## Subsequent work
 
 The technical programming tutorials can be developed on the same branch,
-using verified examples and linking them from the README.
-
-Phase 9 remains a separate investigation of command implementation symlinks in
-`~/.local/bin/` and `~/bin/`. `_init_workflow_filenames_configured()` and
-`_init_workflow_filenames_found()` in `bin/workflow` are distinct paths to audit.
-Test loading, discovery, upgrades, renaming, removal, completion, direct use and
-compatibility with both bin-directory conventions before deciding whether links
-can be removed. The project launcher and configuration link must be treated
-separately. No command-file symlink semantics are changed by this audit.
-
+using verified examples and linking them from the README. Legacy link cleanup is available only as an explicit operation; no automatic deletion is planned.
 
 ### Deferred development cycles
 

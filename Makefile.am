@@ -73,6 +73,13 @@ EXTRA_DIST = \
 	ci/tests/test-workflow-native-colour.py \
 	README.md \
 	docs/document-workflows.md \
+	docs/tutorials/README.md \
+	docs/tutorials/workflow-extension-programming.md \
+	docs/tutorials/workflow-execution-and-composition.md \
+	docs/tutorials/vigilia-specification-development.md \
+	docs/tutorials/ai-assisted-engineering.md \
+	docs/tutorials/integrated-engineering-example.md \
+	ci/tests/test-technical-tutorials.py \
 	docs/workflow-local-stage-execution.md \
 	configured-workflows/automation-bash-completion.sh \
 	configured-workflows/automation-commands \

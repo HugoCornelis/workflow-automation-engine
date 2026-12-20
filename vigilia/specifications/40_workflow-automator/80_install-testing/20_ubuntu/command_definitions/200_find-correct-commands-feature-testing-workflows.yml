@@ -23,6 +23,7 @@ command_tests:
     - feature-testing-workflow builtin configuration_browse
     - feature-testing-workflow builtin configuration_directory_print
     - feature-testing-workflow builtin configuration_fetch
+    - feature-testing-workflow builtin configuration_implementation_links_cleanup
     - feature-testing-workflow builtin configuration_install
     - feature-testing-workflow builtin configuration_pull
     - feature-testing-workflow builtin docker_containers_start

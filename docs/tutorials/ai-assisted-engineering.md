@@ -1,0 +1,80 @@
+# AI-assisted engineering
+
+[Technical tutorials](README.md) · [AI query reference](../workflow-ai-queries-and-builtins.md)
+
+## Teaser: develop and explore executable knowledge with AI
+
+Use an assistant to draft process knowledge (a plugin, help and completor) or product knowledge (a test specification), then review and execute those artifacts independently. Use the existing manual-query builtins to explore documented workflows. A model's answer is a proposal, not the authority for an operation or assertion outcome.
+
+## 1. Give an assistant a precise task
+
+For example, provide the reviewed local sources from the [extension programming](workflow-extension-programming.md) and [specification development](vigilia-specification-development.md) tutorials with this prompt:
+
+> Draft a Python workflow plugin that creates an artifact containing a supplied build mode. Use the existing scheduling interface, a help function and a completor. Validate arguments and quote shell data. Separately draft a Vigilia YAML module verifying the exact artifact content and exit status. Identify assumptions and do not execute or install anything.
+
+Review generated names against the registry, check the actual APIs, reject unreviewed shell interpolation and decide whether the expected behavior is correct. The proposed artifact may be tested without an AI account. For example, the following marked blocks exercise a representative *reviewed* proposed change, not a live model response.
+
+<!-- workflow: id=reviewed-change tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+workflow builtin project_start wv-review
+workflow builtin configuration_install -- --commands --no-bash-completion --engine-path "$(command -v workflow)"
+export PATH="$HOME/.local/bin:$HOME/bin:$PATH"
+wv-review-workflow builtin target_add build 'Reviewed build procedure' -- --install-commands-python
+cat > wv-review-commands-build.py <<'PY'
+import shlex
+
+def build_mode(argv):
+    mode = argv[0] if argv else 'debug'
+    if len(argv) > 1 or mode not in ('debug', 'release'):
+        raise ValueError('expected debug or release')
+    execute_command("printf '%s' " + shlex.quote(mode) + ' > mode.txt')
+
+def build_mode_help(command, argv):
+    return 'Record the selected build mode.'
+
+def build_mode_completor(command, argv, analysis):
+    return {'debug': 'Debug', 'release': 'Release'}
+PY
+wv-review-workflow build mode release --dry-run
+test ! -e mode.txt
+wv-review-workflow build mode release
+mkdir -p vigilia/specifications
+cat > vigilia.config <<'PERL'
+return {core_directory => './', description => 'Reviewed proposal', package => {name => 'review-demo', version => 'demo'}};
+PERL
+cat > vigilia/specifications/mode.module.yml <<'YAML'
+---
+name: mode.module.yml
+description: Required release mode
+command_definitions:
+  - description: Read mode artifact
+    command: /bin/cat
+    arguments: [mode.txt]
+    command_tests:
+      - description: Release mode is required
+        read: {exact: release}
+        exit_code: 0
+        timeout: 5
+YAML
+vigilia --console-type linear --output-xml-junit --reporting-directory report-pass
+vigilia-validate-junit report-pass/junit.xml
+```
+<!-- workflow: end -->
+
+## 2. Query existing knowledge with the implemented builtins
+
+The following examples are optional and **not executed in regression tests**. From your own installed project, use its launcher to generate/query its manual; from the repository root, query the existing builtin manual:
+
+```bash
+wv-review-workflow builtin ai_query 'What operations does the build target expose?'
+workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
+    'Explain the scheduling API and suggest a dry-run inspection.'
+```
+
+The first command requires the PDF-generation dependencies; both use an external API and send the relevant PDF and question to the configured endpoint. Do not upload secrets, proprietary data or unapproved materials. Use the documented secure token configuration or `OPENAI_API_KEY` rather than a key in shell history. The `wv-review-workflow` launcher exists only while the temporary project HOME is retained; use your own project's launcher afterwards.
+
+For product knowledge, supply an existing approved Vigilia-generated PDF to `ai_document_query`. For diagnosis, give an assistant a bounded, reviewed excerpt of native evidence or the project CI `diagnose` output. Verify the proposed diagnosis against source and actual test results. There is no general builtin that automatically installs generated plugins, queries every repository artifact, or approves evidence; see the [implemented versus proposed interfaces](../workflow-ai-queries-and-builtins.md).
+
+## 3. Make the knowledge executable and reviewable
+
+Add reviewed examples as named [document workflows](../document-workflows.md), use `workflow_validate` to check the markers and shell syntax, and add independent assertions to the product library. A syntax check is not a security review. A passing test is not a proof of complete coverage or authorization.

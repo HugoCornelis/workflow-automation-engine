@@ -9,10 +9,6 @@ command_tests:
       #
       # ln -sf /home/neurospaces/new-project/abcd-configuration /home/neurospaces/bin/abcd-configuration
       #
-      # ln -sf /home/neurospaces/new-project/abcd-commands-perl_examples /home/neurospaces/bin/abcd-commands-perl_examples
-      #
-      # ln -sf /home/neurospaces/new-project/abcd-commands-python_examples.py /home/neurospaces/bin/abcd-commands-python_examples.py
-      #
       # bash -c "echo '. /home/neurospaces/new-project/abcd-bash-completion.sh
       ' | cat >>/home/neurospaces/.bashrc"
       #

@@ -160,6 +160,19 @@ vigilia --console-type linear --output-xml-junit --reporting-directory report-co
 
 The combined run should pass: the process replaces the stale artifact and the independent product specification verifies it. In a real project, this same separation can be applied to building a kernel, deploying firmware or configuring a device fleet and verifying the resulting system. Preserve the configurations, specifications and relevant execution evidence in their appropriate version-controlled or controlled storage locations. The examples leave the two temporary directories and project launcher links available for further exploration; when finished, remove only the tutorial directories and the corresponding `wv-greeting-demo-*` links from your user bin directory.
 
+## Explore the technical capabilities
+
+Already comfortable with the introductory examples? Start with a short technical teaser, then follow a programming tutorial to implement your own extensions. The [technical tutorial index](docs/tutorials/README.md) explains how to execute the marked examples in disposable local projects.
+
+- **[Workflow extension programming](docs/tutorials/workflow-extension-programming.md)** — Extend the engine using Python, Perl and shell, with arguments, integrated help and completion.
+- **[Workflow execution and composition](docs/tutorials/workflow-execution-and-composition.md)** — Compose reusable procedures, inspect execution roles and discover builtin packages, exports and the local execution lifecycle.
+- **[Vigilia specification development](docs/tutorials/vigilia-specification-development.md)** — Specify exact output, regex patterns, interactive behavior, artifacts and exit status; select and report tests.
+- **[Executable technical documentation](docs/document-workflows.md)** — Embed named and tagged executable workflows in conventional documentation.
+- **[AI-assisted engineering](docs/tutorials/ai-assisted-engineering.md)** — Develop and query process and product knowledge, and independently verify proposed changes.
+- **[Integrated engineering example](docs/tutorials/integrated-engineering-example.md)** — Build a small C application, verify behavior, diagnose a regression and seal recovered evidence.
+
+Each tutorial links to reference material and existing implementations for deeper exploration. The marked local examples are continuously verified in the smoke and regression profiles; optional remote, container and live AI examples are not executed by those tutorials.
+
 ## AI-assisted engineering
 
 AI can help develop process knowledge (workflow configurations and help), develop product knowledge (test specifications), query those knowledge bases and explain verification results. Generated artifacts are proposals: review them, inspect workflows with dry-run or interactions, and verify them before relying on them. Execution and assertion outcomes do not depend on a model's assessment.
