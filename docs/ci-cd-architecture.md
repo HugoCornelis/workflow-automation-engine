@@ -76,7 +76,9 @@ items track the audit and subsequent separately reviewable changes:
    mechanisms (**implemented**; see the [shared inventory and local lifecycle](ci-engine-integration-audit.md#phase-7-focused-docker-selection-and-execution)).
    Preserve separate-run isolation and evidence.
 6. Evaluate which report analysis and evidence utilities belong in generic
-   engine interfaces while retaining independent validation.
+   engine interfaces (**implemented** for native JUnit, run metadata and
+   report integrity/signature companions; see [independent report tools](vigilia-report-tools.md)).
+   Keep verification independent and provider-specific analysis outside the engine.
 7. Investigate whether command-file symlinks in `~/.local/bin/` or `~/bin/`
    remain necessary. Trace loading, discovery, completion, installation,
    configuration upgrades, direct invocation and compatibility paths, and

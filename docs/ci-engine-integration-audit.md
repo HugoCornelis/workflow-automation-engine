@@ -211,10 +211,31 @@ collection are currently project-specific. It would require explicit policy
 for the isolation boundary and evidence aggregation; no such generalization
 is claimed in this phase.
 
+## Phase 8: independently reusable native report tools
+
+The JUnit validator, run metadata/journal validator and report-level evidence
+sealer/signer/verifier are independent consumers of native Vigilia artifacts.
+They now reside in three installed `vigilia-*` companions under `bin/`, with
+thin compatibility entry points at the previous `ci/*.py` paths. The same
+implementation serves CI, other projects and offline reviewers, without a
+working test executor, Git checkout or provider credentials. The existing
+CI stage commands and Python import interfaces remain compatible. The report
+schemas, signature formats, validation rules and exit statuses are unchanged.
+
+The native YAML acceptance gate requires a finished run with positive test
+coverage and zero errors; that is a CI quality policy, not equivalent to
+structural JUnit or journal validation. Keep it separate. The provider-aware
+archive downloader, cross-provider report diagnostics, outer CI evidence,
+stage graph validation, key provisioning restrictions, requirements catalogue,
+assurance orchestration and independent approval stay in the CI/assurance
+layer. Their trust or project-specific contracts do not belong in the test
+executor. The native report integrity algorithm remains reusable by those
+consumers without a second implementation. See [independent report tools](vigilia-report-tools.md).
+
 ## Subsequent work
 
-Phase 8 should preserve the isolation and independence boundaries above. The technical programming tutorials can be developed on the same
-branch, using verified examples and linking them from the README.
+The technical programming tutorials can be developed on the same branch,
+using verified examples and linking them from the README.
 
 Phase 9 remains a separate investigation of command implementation symlinks in
 `~/.local/bin/` and `~/bin/`. `_init_workflow_filenames_configured()` and

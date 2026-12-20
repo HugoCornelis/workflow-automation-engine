@@ -65,6 +65,9 @@ EXTRA_DIST = \
 	license.txt \
 	cpu_trace_2_timeline.md \
 	docs/vigilia-junit.md \
+	docs/vigilia-report-tools.md \
+	docs/vigilia-run-metadata.md \
+	docs/vigilia-evidence-integrity.md \
 	docs/vigilia-docker-preparation.md \
 	docs/workflow-native-colour.md \
 	ci/tests/test-workflow-native-colour.py \
