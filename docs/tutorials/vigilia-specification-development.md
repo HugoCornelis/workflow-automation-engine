@@ -141,7 +141,7 @@ To retain and inspect the HTML manual, run the tutorial from the repository root
 with a fresh, existing workspace:
 
 ```bash
-workspace=$(mktemp -d)
+workspace=$(mktemp -d "$HOME/vigilia-manual.XXXXXX")
 python3 configured-workflows/document-workflows.py execute \
     docs/tutorials/vigilia-specification-development.md \
     --tags tutorial --cwd "$workspace" --trusted &&
@@ -151,7 +151,9 @@ python3 configured-workflows/document-workflows.py execute \
 
 Open the printed absolute path in your browser (for example, with Ctrl+O).
 If `xdg-open` fails to handle local files, the browser's own file opener avoids
-relying on desktop file associations. Without `--cwd`, the processor removes
+relying on desktop file associations. A visible directory under your home also
+avoids private `/tmp` namespaces used by some confined browsers (such as Snap
+packages). Without `--cwd`, the processor removes
 its temporary workspace after the exercise.
 
 The HTML output directory is configured in `vigilia.config`; the LaTeX and PDF files are written under the reporting directories. Use `--output-concise extended` for a less abbreviated view. See the [specification manual guide](../vigilia-specification-manuals.md) for publication and verification boundaries. The examples create a draft description of expected behavior, not a test result.

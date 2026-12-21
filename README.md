@@ -11,6 +11,7 @@ Together, they provide executable engineering knowledge bases that can be shared
 - **Engineering process automation:** Standardize and reuse build, deployment, debugging and maintenance procedures across projects.
 - **Executable documentation:** Generate project manuals from workflow help and audience-specific product manuals from tagged test specifications, keeping a single source of truth for expected behavior.
 - **Software and hardware verification:** Describe expected behavior and perform functional, integration and regression tests, including interactive command-line tests.
+- **Visual and graphical verification:** Derive and automatically compare expected and observed behavior, including numerical timeline comparisons and corresponding graphical views; the derivation and timeline facilities are still evolving.
 - **Continuous integration and delivery:** Orchestrate engineering operations and integrate verification, structured reporting and failure analysis into CI/CD pipelines.
 - **Embedded systems engineering:** Integrate kernel, firmware, Yocto and Buildroot tooling, emulators and target systems.
 - **Infrastructure and device fleets:** Coordinate operations and system integration across hosts, containers, services and devices.

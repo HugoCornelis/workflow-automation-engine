@@ -31,6 +31,26 @@ vigilia --tag-query 'manual' --output-latex --output-concise manual --reporting-
 vigilia --tag-query 'manual' --output-pdf --output-concise manual --reporting-directory manual-pdf
 ```
 
+For multiple publications from the same authoritative product knowledge base,
+assign the relevant audience and subject tags to the shared specifications.
+For example, the following commands generate distinct LaTeX publications from
+one checkout (use fresh directories and tags present in your own library):
+
+```bash
+vigilia --tag-query 'manual AND audience:user' --output-latex --output-concise manual --reporting-directory publications/user
+vigilia --tag-query 'manual AND audience:developer' --output-latex --output-concise extended --reporting-directory publications/developer
+vigilia --tag-query 'manual AND security' --output-latex --output-concise extended --reporting-directory publications/security
+vigilia --tag-query 'manual AND installation' --output-latex --output-concise manual --reporting-directory publications/installation
+vigilia --tag-query 'manual AND acceptance' --output-latex --output-concise manual --reporting-directory publications/acceptance
+```
+
+The same assertion may appear in several publications and in regression tests;
+its definition is maintained once. These example tags are project conventions,
+not reserved keywords. For HTML, use separate trusted configurations with
+distinct `html_output_directory` values for the same specification library,
+or retain each generated tree before generating the next view. Publication
+selection is not access control.
+
 Without a tag filter, generation covers the eligible unfiltered library. The
 HTML formatter writes an index and module pages under `html_output_directory`
 (default `./vigilia/html`); LaTeX and PDF use `--reporting-directory`. Use separate
