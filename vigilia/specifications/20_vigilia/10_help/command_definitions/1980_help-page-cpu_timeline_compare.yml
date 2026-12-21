@@ -1,0 +1,25 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/cpu_timeline_compare --help
+command_tests:
+  - description: Help page of cpu_timeline_compare
+    exit_code: 0
+    read: |
+      usage: cpu_timeline_compare [-h] [--expected EXPECTED] [--actual ACTUAL]
+                                  [--default-ms DEFAULT_MS] [--column-ms NAME=VALUE]
+                                  [--quantum-ms QUANTUM_MS] [--selftest]
+
+      Compare two canonical timelines with tolerance.
+
+      options:
+        -h, --help            show this help message and exit
+        --expected EXPECTED   expected (golden benchmark) timeline file
+        --actual ACTUAL       actual timeline file
+        --default-ms DEFAULT_MS
+                              default absolute tolerance (ms) for _ms columns
+                              (default 0.0 = exact)
+        --column-ms NAME=VALUE
+                              per-column absolute tolerance override (repeatable)
+        --quantum-ms QUANTUM_MS
+                              warn if any tolerance is smaller than this quantum
+        --selftest            run the built-in self-test and exit
+description: Help page of cpu_timeline_compare

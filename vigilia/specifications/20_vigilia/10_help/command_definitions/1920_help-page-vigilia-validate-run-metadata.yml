@@ -1,0 +1,26 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-validate-run-metadata --help
+command_tests:
+  - description: Help page of vigilia-validate-run-metadata
+    exit_code: 0
+    read: |
+      usage: vigilia-validate-run-metadata [-h] [--require-source-executor]
+                                           [--require-docker-provenance]
+                                           run_json
+
+      Validate vigilia run.json v1 against its append-only execution journal. This
+      validates record consistency, not source authenticity or completeness of
+      requirements coverage. In particular, a status of Running is never accepted as
+      finished evidence after abrupt termination.
+
+      positional arguments:
+        run_json              Path to run.json
+
+      options:
+        -h, --help            show this help message and exit
+        --require-source-executor
+                              Reject missing Git or executable/module provenance
+        --require-docker-provenance
+                              Require at least one Docker resource and no
+                              unavailable identities
+description: Help page of vigilia-validate-run-metadata

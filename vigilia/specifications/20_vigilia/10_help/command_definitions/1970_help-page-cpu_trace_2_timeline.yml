@@ -1,0 +1,30 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/cpu_trace_2_timeline --help
+command_tests:
+  - description: Help page of cpu_trace_2_timeline
+    exit_code: 0
+    read: |
+      usage: cpu_trace_2_timeline [-h] [-o OUTPUT] [--format {auto,ftrace,gaplog}]
+                                  [--quantise-ms QUANTISE_MS]
+                                  [--coalesce-ms COALESCE_MS] [--selftest]
+                                  [input]
+
+      Fold an CPU-scheduler run into a canonical timeline.
+
+      positional arguments:
+        input                 input trace/log file, or '-' for stdin (default)
+
+      options:
+        -h, --help            show this help message and exit
+        -o, --output OUTPUT   output file, or '-' for stdout (default)
+        --format {auto,ftrace,gaplog}
+                              input format (default: auto-detect)
+        --quantise-ms QUANTISE_MS
+                              round all millisecond values to this step (default
+                              0.001 = 1 us; 0 disables)
+        --coalesce-ms COALESCE_MS
+                              ftrace: merge same-process runs across gaps <= this
+                              and drop runs shorter than this, to remove startup
+                              context-switch noise (default 0.1; 0 disables)
+        --selftest            run the built-in self-test and exit
+description: Help page of cpu_trace_2_timeline

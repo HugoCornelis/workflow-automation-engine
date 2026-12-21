@@ -1,0 +1,19 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-validate-junit --help
+command_tests:
+  - description: Help page of vigilia-validate-junit
+    exit_code: 0
+    read: |
+      usage: vigilia-validate-junit [-h] report
+
+      Validate one JUnit report without imposing a test-passing quality gate. The
+      existing Vigilia report gate determines whether a run passed. This validator
+      rejects missing, empty, corrupt, or internally inconsistent XML; test failures
+      inside an otherwise valid report do not fail this check.
+
+      positional arguments:
+        report      Path to Vigilia junit.xml
+
+      options:
+        -h, --help  show this help message and exit
+description: Help page of vigilia-validate-junit

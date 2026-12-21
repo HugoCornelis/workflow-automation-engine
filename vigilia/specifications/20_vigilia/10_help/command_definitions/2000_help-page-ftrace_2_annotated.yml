@@ -1,0 +1,20 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/ftrace_2_annotated --help
+command_tests:
+  - description: Help page of ftrace_2_annotated
+    exit_code: 0
+    read: |
+      usage: ftrace_2_annotated [-h] [--log LOG] [-o OUTPUT] [--selftest] [trace]
+
+      Prepend the process header to a raw ftrace.
+
+      positional arguments:
+        trace                raw ftrace file, or '-' for stdin
+
+      options:
+        -h, --help           show this help message and exit
+        --log LOG            run log with 'Configured process' lines (default: the
+                             trace's sibling <base>.log)
+        -o, --output OUTPUT  output file, or '-' for stdout (default)
+        --selftest           run the built-in self-test and exit
+description: Help page of ftrace_2_annotated
