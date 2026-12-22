@@ -297,6 +297,12 @@ my $global_console_window_configuration
 				"line_number" => 8,
 				"prompt" => "Information: ",
 			       },
+             "message_activity" => {
+                                 "formatter" => "cw_note",
+                                 "length" => $global_console_width,
+                                 "line_number" => 9,
+                                 "prompt" => "   Activity: ",
+                                },
 	     "message_warning" => {
 				   "formatter" => "cw_note",
 				   "length" => $global_console_width,
@@ -4781,6 +4787,7 @@ sub ct_run_complete
     my $reporter = $execution_context->{reporter};
 
     $reporter->report_progress("progress_bar", $global_test_report->{global}->{test_counters}->{current}->{command_test});
+    $reporter->report_test_completed() if $executor->ex_supports_runtime_assertions();
 
     return '';
 }
@@ -15236,6 +15243,10 @@ sub set_progress_total
 }
 
 
+# Only the interactive test status reporter needs live assertion counts.
+sub report_test_completed {}
+
+
 sub get_error_count
 {
     my $self = shift;
@@ -16148,6 +16159,13 @@ our @ISA = ("Heterarch::Test::Reporting");
 # new assumes that the given options only apply to the status bar
 # reporter.
 
+sub start
+{
+    my ($self) = @_;
+    $_->start() for @{$self->{reporters}};
+}
+
+
 sub end
 {
     my $self = shift;
@@ -16383,6 +16401,13 @@ sub set_progress_total
 }
 
 
+sub report_test_completed
+{
+    my ($self) = @_;
+    $_->report_test_completed() for @{$self->{reporters}};
+}
+
+
 sub report_progress
 {
     my $self = shift;
@@ -16452,10 +16477,40 @@ sub report_error_add
     my $message = "Error $error_count: $error ($description, package $package_name, $module_name, error_count $global_error_count)";
 
     $self->message("message_error", { message => $message, }, );
+    $self->_report_test_counts();
 
     return $error_report;
 }
 
+
+# The test layout reserves Information for counters. Keep diagnostic
+# messages on Activity; linear transcripts and image preparation retain
+# their original message types and layout.
+sub message
+{
+    my ($self, $type, $arguments) = @_;
+    $type = 'message_activity'
+        if $type eq 'message_info' && exists $self->{configuration}->{message_activity};
+    $self->SUPER::message($type, $arguments);
+}
+
+sub _report_test_counts
+{
+    my ($self) = @_;
+    return unless exists $self->{configuration}->{message_activity};
+    my $executed = $self->{completed_runtime_tests} // 0;
+    my $errors = $self->get_error_count();
+    $self->SUPER::message('message_info', {
+        message => "$executed test(s) executed; $errors error(s) encountered",
+    });
+}
+
+sub report_test_completed
+{
+    my ($self) = @_;
+    $self->{completed_runtime_tests}++;
+    $self->_report_test_counts();
+}
 
 # A status display is not a terminal emulator. Keep a bounded latest-line
 # preview, not an unbounded line buffer, and never render subprocess
@@ -16590,6 +16645,7 @@ sub start
     my $iteration = 0;
 
     $self->message('progress_bar', { iteration => $iteration, }, );
+    $self->_report_test_counts();
 }
 
 
