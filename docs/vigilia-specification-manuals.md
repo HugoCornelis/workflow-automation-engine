@@ -53,7 +53,9 @@ selection is not access control.
 
 Without a tag filter, generation covers the eligible unfiltered library. The
 HTML formatter writes an index and module pages under `html_output_directory`
-(default `./vigilia/html`); LaTeX and PDF use `--reporting-directory`. Use separate
+(default `./vigilia/html`); LaTeX and PDF use `--reporting-directory`. After HTML
+generation, Vigilia prints the index path and a shell-quoted `xdg-open` command.
+The index counts selected assertions, not runtime test results. Use separate
 fresh output directories when publishing different selections to avoid stale
 pages. Use `--output-content-line-limit 0` when publishing complete command
 help text (the default content limit is ten lines). Literal output alternatives

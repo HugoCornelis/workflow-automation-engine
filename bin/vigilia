@@ -11414,7 +11414,7 @@ sub _output_html_postamble
 
     print $outputfile "</body>\n</html>\n";
 
-    $outputfile->close();
+    $outputfile->close() or die "$0: cannot close HTML document: $!";
 }
 
 
@@ -11969,7 +11969,9 @@ sub _output_html_main_page
 
     print $outputfile '<nav class="module-index">' . "\n";
 
-    print $outputfile '<h2>Test modules</h2>' . "\n";
+    print $outputfile '<h2>Selected specification modules</h2>' . "\n";
+
+    print $outputfile '<p>Counts describe selected specifications, not executed tests.</p>' . "\n";
 
     if (!scalar @$plan)
     {
@@ -11996,7 +11998,7 @@ sub _output_html_main_page
 		. _output_html_escape($command_count)
 		. ' command definition(s), '
 		. _output_html_escape($test_count)
-		. ' command test(s))</span></li>'
+		. ' selected command test(s))</span></li>'
 		. "\n";
 	}
 
@@ -12149,6 +12151,17 @@ sub process
 
 	_output_html_postamble($module_file);
     }
+
+    # Report the actual index after all pages have been written. The report
+    # directory is independent of the configured HTML publication directory.
+    use Cwd ();
+    my $index = Cwd::abs_path("$index_output_pathname.html");
+    die "$0: cannot locate generated HTML index" unless defined $index && -f $index;
+    my $quoted_index = $index;
+    $quoted_index =~ s/'/'\\''/g;
+    main::report_completion_output(undef,
+        "*** Info: HTML specification manual: $index\n"
+        . "    xdg-open '$quoted_index'\n");
 }
 
 

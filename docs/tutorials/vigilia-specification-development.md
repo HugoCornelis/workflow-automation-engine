@@ -126,7 +126,7 @@ An expected nonzero product exit status can be a passing assertion. A structural
 
 ## 3. Extract a product specification manual
 
-The preceding exercise generated `manual-html/index.html` and a page for the selected module **before** executing the product. The module's `documentation.purpose` and `documentation.explanation` provide explanatory prose; descriptions, commands and assertions supply the technical content. The `manual` tag on the interactive command selects its two assertions for publication. The command keeps its `ci:smoke` tag, and the Boolean `tutorial AND ci:smoke` selection still includes all six assertions. Publication is independent of test execution. Audience tags (for example,
+The preceding exercise generated `manual-html/index.html` and a page for the selected module **before** executing the product. The module's `documentation.purpose` and `documentation.explanation` provide explanatory prose; descriptions, commands and assertions supply the technical content. The `manual` tag on the interactive command selects its two assertions for publication. The command keeps its `ci:smoke` tag, and the Boolean `tutorial AND ci:smoke` selection still includes all six assertions. The HTML index counts the two selected assertions, not the six executed assertions in `report-pass/`. The `manual-inspection/` report records the publication selection (zero executed assertions), while the generated pages live in `manual-html/`. Publication is independent of test execution. Audience tags (for example,
 `audience:user` and `audience:developer`) allow different manuals to be generated
 from the same assertions, rather than maintaining parallel specification trees.
 
@@ -149,7 +149,7 @@ python3 configured-workflows/document-workflows.py execute \
     printf '%s\n' "$workspace/manual-html/index.html"
 ```
 
-Open the printed absolute path in your browser (for example, with Ctrl+O).
+Vigilia also prints an `xdg-open` command for the generated HTML index. Run it or open the printed absolute path in your browser (for example, with Ctrl+O).
 If `xdg-open` fails to handle local files, the browser's own file opener avoids
 relying on desktop file associations. A visible directory under your home also
 avoids private `/tmp` namespaces used by some confined browsers (such as Snap
