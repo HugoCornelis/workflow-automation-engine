@@ -3,6 +3,9 @@
 import hashlib
 import json
 import os
+import errno
+import pty
+import select
 from pathlib import Path
 import signal
 import subprocess
@@ -601,6 +604,7 @@ sub run_fixture {
     $reporter->report_message_end('message_command', 'End of fixture');
     if ($pause) { sleep 30; }
     $reporter->end();
+    Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 }
 my $help = 0;
 my $dispatcher = bless {command_configuration => {known_commands => {
@@ -643,6 +647,70 @@ class TestConsoleLayoutTests(unittest.TestCase):
             self.assertIn(b'Recording Docker build provenance', result.stdout)
             self.assertNotIn(b'Information:', result.stdout)
             self.assertNotIn(b'Activity:', result.stdout)
+
+
+    def terminal_output(self, mode, interrupt):
+        with tempfile.TemporaryDirectory() as directory:
+            master, slave = pty.openpty()
+            process = None
+            output = bytearray()
+            try:
+                process = subprocess.Popen(
+                    PERL + ['-e', test_console_driver(), directory, mode, str(int(interrupt))],
+                    stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+                os.close(slave)
+                slave = None
+                deadline = time.monotonic() + 10
+                sent = False
+                while time.monotonic() < deadline:
+                    if not select.select([master], [], [], 0.1)[0]:
+                        continue
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError as error:
+                        if error.errno == errno.EIO:  # Linux PTY after slave closes
+                            break
+                        raise
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    # Wait until the Activity row has been printed and the
+                    # renderer has returned the cursor to its origin.
+                    if interrupt and not sent and b'End of fixture\r' + b'\x1b[A' * 9 in output:
+                        process.send_signal(signal.SIGINT)
+                        sent = True
+                else:
+                    self.fail(f'PTY did not close: {bytes(output)!r}')
+                rc = process.wait(timeout=5)
+                if interrupt:
+                    self.assertTrue(sent, bytes(output))
+                    self.assertIn(rc, (-signal.SIGINT, 130), bytes(output))
+                else:
+                    self.assertEqual(rc, 0, bytes(output))
+                return bytes(output)
+            finally:
+                if process is not None and process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                if slave is not None:
+                    os.close(slave)
+                os.close(master)
+
+    def test_sigint_moves_cursor_below_deepest_displayed_row(self):
+        for mode in ('status', 'multiplexer'):
+            with self.subTest(mode=mode):
+                output = self.terminal_output(mode, interrupt=True)
+                # Last Error is row 11, and the cursor is back on row zero.
+                # Move to row 12 without clearing the recorded diagnostics.
+                self.assertTrue(output.endswith(b'\r' + b'\r\n' * 12), output)
+                self.assertIn(b'Last Error:', output)
+                self.assertNotIn(b'Finished: Done', output)
+
+    def test_normal_completion_does_not_move_cursor_twice(self):
+        for mode in ('status', 'multiplexer'):
+            with self.subTest(mode=mode):
+                output = self.terminal_output(mode, interrupt=False)
+                self.assertTrue(output.endswith(b'Finished: Done\r\n'), output)
 
 class LiveReportingTest(unittest.TestCase):
     def setUp(self):

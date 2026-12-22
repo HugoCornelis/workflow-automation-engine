@@ -504,6 +504,15 @@ sub command_line_dispatch
     {
 	no strict "refs";
 
+        # Preserve default SIGINT termination semantics, but release the
+        # cursor-addressed display before returning control to the shell.
+        local $SIG{'INT'} = $SIG{'INT'};
+        if ($option_console_type ne 'linear' && -t $global_fd_output
+            && (!defined $SIG{'INT'} || $SIG{'INT'} eq 'DEFAULT'))
+        {
+            $SIG{'INT'} = \&Heterarch::Test::Reporting::ConsoleWindow::cw_interrupt;
+        }
+
 	my $error
 	    = $default_reporter->run_with_stdout_captured
 	          (sub
@@ -3223,6 +3232,7 @@ sub initialize_signal_handlers
     $SIG{'INT'}
 	= sub
           {
+              Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 	      $global_test_report->{global}->{status} = 'Interrupted';
 
 	      if ($global_configuration_initialized)
@@ -3267,6 +3277,7 @@ sub report_exit
     my $image_reporter = $global_test_report->{output_format} eq 'images_build'
         ? $reporter : undef;
     $image_reporter->end() if $image_reporter;
+    Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 
     my $description = "";
 
@@ -15649,6 +15660,27 @@ my $cursor_down = "\033[B";
 my $cursor_forced_down = "\n";
 my $erase_line = "\33[2K";
 
+# The cursor rests at the top of a live display between updates. Remember
+# its deepest written row, including during discovery before test execution.
+my $active_window;
+
+sub cw_leave_active
+{
+    return unless $active_window;
+    my ($fd, $last_row) = @$active_window;
+    $active_window = undef;
+    print {$fd} "\r", "\n" x ($last_row + 1);
+    $fd->flush();
+}
+
+sub cw_interrupt
+{
+    cw_leave_active();
+    $SIG{'INT'} = 'DEFAULT';
+    kill 'INT', $$;
+    exit 130; # fallback if the signal cannot terminate us immediately
+}
+
 
 sub cw_message
 {
@@ -15687,8 +15719,25 @@ sub cw_message
             return;
         }
 
+        if (-t $fd_output)
+        {
+            if (!$active_window || fileno($active_window->[0]) != fileno($fd_output))
+            {
+                $active_window = [$fd_output, $line_number];
+            }
+            elsif ($line_number > $active_window->[1])
+            {
+                $active_window->[1] = $line_number;
+            }
+        }
+
 	$self->_cw_emit($fd_output, $control_prefix, $user_message, $control_suffix);
 
+        if ($line eq 'end')
+        {
+            $active_window = undef;
+            $fd_output->flush();
+        }
 	if ($line ne "end")
 	{
 	    # see https://stackoverflow.com/questions/33812618/can-you-force-flush-output-in-perl
