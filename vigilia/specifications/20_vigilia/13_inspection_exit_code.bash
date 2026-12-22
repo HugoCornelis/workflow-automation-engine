@@ -275,6 +275,88 @@ run_case tester-runtime 0 1 0 '' --module tester.module.yml
 run_case conversion-excluded 0 1 0 '' --module conversion.module.yml --tag-query runtime
 [[ -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail 'Selected runtime assertion did not execute'
 
+# Exercise actual selected assertion rendering, not merely the isolated model.
+cat > "$work/specifications/semantic.module.yml" <<'YAML'
+---
+name: semantic.module.yml
+description: Semantic specification manual
+command_definitions:
+  - description: Declared behavior only
+    command: /bin/sh
+    arguments: [-c, 'touch "$VIGILIA_INSPECTION_TEST_MARKER" && exit 0']
+    command_tests:
+      - description: Literal zero and metadata
+        tags: [manual]
+        write: '0'
+        read: '0'
+        wait: 0
+        timeout: 5
+        requirements: [REQ-MANUAL-A, REQ-MANUAL-B]
+        exit_code: 0
+      - description: Exact empty output
+        tags: [manual]
+        read:
+          exact: ''
+        exit_code: 7
+      - description: Regex output
+        tags: [manual]
+        read: ['-re', '^v[0-9]+ <&>$']
+      - description: Artifact reference
+        tags: [manual]
+        read:
+          application_output_file: 'artifact <&>.txt'
+          expected_output_file: missing-reference.txt
+      - description: Inline artifact contents
+        tags: [manual]
+        read:
+          application_output_file: inline.txt
+          expected_output: artifact-content
+      - description: Shell-derived reference
+        tags: [manual]
+        read:
+          shell: 'touch "$VIGILIA_INSPECTION_TEST_MARKER"; printf shell-reference'
+      - description: Unselected assertion
+        tags: [internal]
+        read: UNSELECTED-MANUAL-FIELD
+YAML
+for mode in html latex; do
+    args=(--module semantic.module.yml --tag-query manual --output-concise extended --output-content-line-limit 0)
+    if [[ $mode == latex ]]; then
+        [[ -r "$logo" ]] || continue
+        args+=(--output-logo "$(realpath "$logo")")
+    fi
+    run_case "semantic-$mode" 0 6 0 '' "--output-$mode" "${args[@]}"
+    [[ ! -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail "$mode executed a verification command"
+    perl -MYAML::PP -e '
+        my $c = YAML::PP::LoadFile(shift)->{global}->{test_counters};
+        die "Unexpected publication selection\n" unless $c->{selected_totals}->{command_test} == 6;
+        die "Publication executed assertions\n" unless $c->{executed_totals}->{command_test} == 0;
+    ' "$work/report-semantic-$mode/report.yml"
+    if [[ $mode == html ]]; then
+        page="$VIGILIA_INSPECTION_HTML_OUTPUT/modules/semantic.module.yml/index.html"
+        grep -Fq 'artifact &lt;&amp;&gt;.txt' "$page" || fail 'HTML artifact escaping incorrect'
+        grep -Fq '^v[0-9]+ &lt;&amp;&gt;$' "$page" || fail 'HTML pattern escaping incorrect'
+        grep -Fq '<pre>0</pre>' "$page" || fail 'HTML zero value missing'
+    else
+        page=$(find "$work/report-semantic-latex" -name '*.tex' -print -quit)
+        [[ -n "$page" ]] || fail 'LaTeX semantic manual missing'
+        grep -Fq 'artifact <&>.txt' "$page" || fail 'LaTeX artifact representation incorrect'
+        grep -Fq '^v[0-9]+ <&>$' "$page" || fail 'LaTeX pattern representation incorrect'
+        grep -Fxq '0' "$page" || fail 'LaTeX zero value missing'
+    fi
+    for text in 'Required exit status:' 'Declared timeout (seconds):' 'The input to the application is:' \
+        'Expected complete remaining output (exact):' '(empty string)' \
+        'Expected output pattern (regular expression):' 'Application output file:' \
+        'Reference output file:' 'missing-reference.txt' 'Expected artifact contents:' 'artifact-content' \
+        'Command generating expected output (not executed for publication):' 'shell-reference' \
+        'Requirement identifiers:' 'REQ-MANUAL-A' 'REQ-MANUAL-B' 'Specification context path:'; do
+        grep -Fq -- "$text" "$page" || fail "$mode manual missing $text"
+    done
+    if grep -Fq 'UNSELECTED-MANUAL-FIELD' "$page"; then
+        fail "$mode manual included unselected content"
+    fi
+done
+
 # A misnamed YAML module is a specification error, even when the selected
 # profile excludes it. Its discovery must increase the native error count.
 cat > "$work/specifications/wrong-format.t" <<'YAML'

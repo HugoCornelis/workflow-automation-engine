@@ -70,6 +70,48 @@ creates and tests a small specification library and extracts a manual for its
 interactive protocol. It uses the actual tagged Markdown example, not a second
 copy of the product specification.
 
+## Interpret the rendered assertions
+
+HTML and LaTeX use the same semantic representation of selected command tests;
+PDF uses the LaTeX formatter. The declared input, output matching method and
+exit status are shown separately, including zero and empty values. A literal
+`read` matches output in the ongoing interaction, whereas `read.exact` describes
+complete remaining output. Regular expression patterns and literal alternatives
+are identified explicitly; more general Expect argument arrays are displayed
+as ordered data rather than interpreted as a single regular expression.
+
+For example, the following assertion describes both a pattern and a required
+nonzero exit status:
+
+```yaml
+- description: Reject an invalid argument
+  read: ['-re', 'error [0-9]+']
+  exit_code: 7
+  timeout: 5
+```
+
+The manual labels the regular expression, required exit status `7` and declared
+five-second timeout individually. A declared timeout is an execution wait
+setting, not a measured performance result; runtime defaults and the invocation's
+`--timeout-multiplier` may affect the actual wait. Declared whitespace and
+numerical comparison settings are shown without claiming to resolve inherited
+comparison policy. Requirement identifiers and the traversal context path are
+also shown; the path describes the selected specification, not a durable
+requirement identifier.
+
+For artifact comparisons the manual lists the application output filename and
+either its reference filename or inline expected contents. Reference files are
+not opened or copied into the manual. Shell-generated expectations, external
+tester commands and conversion definitions are described rather than executed.
+Conversion definitions are shown as structured data; graphical derivation and
+benchmark publication remain a separate capability under development.
+Structured object-method calls and unusual clauses are presented as data for
+review. Use `--output-content-line-limit 0` for unabridged payload text; declared
+metadata is not truncated. Control characters (except tabs and newlines) are
+shown as byte escapes; the LaTeX Verbatim closing delimiter is also displayed
+with an escaped backslash. This is a readable presentation, not a round-trip
+serialization of binary values.
+
 ## Publication is not execution evidence
 
 A generated manual is a description of selected expected behavior, not proof
@@ -78,11 +120,12 @@ is zero for documentation generation. Verify the same source revision with a
 separate runtime invocation and retain the independent JUnit and native evidence.
 See [report counters](vigilia-report-counters.md) and [report tools](vigilia-report-tools.md).
 
-The current formatters are draft documentation generators, not complete formal
-specification serializers: in particular, structured read clauses and expected
-exit statuses need a dedicated review of their presentation. Do not infer that
-all assertion details are rendered faithfully merely because a document was
-produced. Review the document and select public material before publishing or
-sending it to an external AI service. Inspection avoids running tested commands,
-but Perl configurations and `.t` specification files are trusted executable
-sources and must still be reviewed before loading.
+The formatters are documentation generators, not complete formal specification
+serializers. Review inherited settings, harness behavior, custom executable
+specifications and derived figures before publication; do not infer that every
+execution detail is reproduced by the manual. Publication selection is not a
+security boundary. Review sensitive material before publishing or sending it
+to an external AI service. Inspection avoids running tested commands, external
+testers and live conversion verification, but Perl configurations and `.t`
+specification files are trusted executable sources. Optional figure generation
+can also invoke figure extensions; review those before enabling it.

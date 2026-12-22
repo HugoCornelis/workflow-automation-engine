@@ -108,6 +108,9 @@ assert len(pages) == 1
 page = pages[0].read_text()
 assert 'Specify the behavior of a small command-line product.' in page
 assert 'Hello Ada' in page
+assert 'The input to the application is:' in page
+assert 'Required exit status:' in page
+assert 'Declared timeout (seconds):' in page
 assert 'Generate an artifact' not in page
 PYMANUAL
 vigilia --module behavior.module.yml --console-type linear --output-xml-junit --reporting-directory report-pass
