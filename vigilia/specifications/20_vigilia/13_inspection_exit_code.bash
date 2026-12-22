@@ -2,6 +2,8 @@
 # Exercise the real vigilia CLI using an isolated, deliberately mixed suite.
 set -euo pipefail
 
+python3 ci/tests/test-vigilia-manual-rendering.py
+
 vigilia=$(realpath "${1:-bin/vigilia}")
 work=$(mktemp -d "${TMPDIR:-/tmp}/vigilia-inspection.XXXXXX")
 trap 'rc=$?; if (( rc == 0 )); then rm -rf -- "$work"; else printf "Inspection regression evidence: %s\n" "$work" >&2; fi' EXIT
@@ -220,6 +222,58 @@ if [[ -r "$logo" ]]; then
 fi
 run_case alternatives-runtime 0 2 0 '' --module alternatives.module.yml
 [[ -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail 'Alternatives runtime did not execute'
+
+# Inspecting a tester or conversion clause must not execute it. The tester
+# runs once during actual verification; an excluded conversion is not run.
+export VIGILIA_TESTER_TEST_MARKER="$work/tester-executed"
+cat > "$work/specifications/tester.module.yml" <<'YAML'
+---
+name: tester.module.yml
+description: External tester boundary
+command_definitions:
+  - description: Run external tester only at runtime
+    command: /bin/sh
+    arguments: [-c, 'touch "$VIGILIA_INSPECTION_TEST_MARKER" && exit 0']
+    command_tests:
+      - description: Test external output
+        tags: [manual]
+        tester:
+          shell: 'printf "call\n" >> "$VIGILIA_TESTER_TEST_MARKER"; printf tester-ok'
+          expected: '^tester-ok$'
+        exit_code: 0
+        timeout: 5
+YAML
+cat > "$work/specifications/conversion.module.yml" <<'YAML'
+---
+name: conversion.module.yml
+description: Conversion boundary
+command_definitions:
+  - description: Run command without excluded conversion
+    command: /bin/sh
+    arguments: [-c, 'touch "$VIGILIA_INSPECTION_TEST_MARKER" && exit 0']
+    command_tests:
+      - description: Runtime assertion without conversion
+        tags: [runtime]
+        exit_code: 0
+        timeout: 5
+      - description: Deliberately unavailable conversion for inspection
+        tags: [manual]
+        conversion:
+          type: intentionally-undefined
+          input: missing.trace
+          actual:
+            base: missing
+        exit_code: 0
+        timeout: 5
+YAML
+for mode in show-modules output-html; do
+    run_case "boundary-$mode" 0 2 0 '' --module tester.module.yml --module conversion.module.yml --tag-query manual "--$mode"
+    [[ ! -e "$VIGILIA_INSPECTION_TEST_MARKER" && ! -e "$VIGILIA_TESTER_TEST_MARKER" ]] || fail "$mode executed a verification command"
+done
+run_case tester-runtime 0 1 0 '' --module tester.module.yml
+[[ $(cat "$VIGILIA_TESTER_TEST_MARKER") == call ]] || fail 'External tester was not called exactly once'
+run_case conversion-excluded 0 1 0 '' --module conversion.module.yml --tag-query runtime
+[[ -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail 'Selected runtime assertion did not execute'
 
 # A misnamed YAML module is a specification error, even when the selected
 # profile excludes it. Its discovery must increase the native error count.

@@ -3740,13 +3740,12 @@ sub cd_run
 
 	$command_test->rebless();
 
-	$command_test->ct_run_complete($execution_context, $executor);
+	my $not_started = $command_test->ct_run_complete($execution_context, $executor);
 
-	#t it is not ok to call a main:: sub from within this package
-
-	#t should this be done with a registered call back?
-
-	main::ct_conversion_verify($command_test, $execution_context);
+	# Conversion verification is a runtime operation, not a publication
+	# operation. Excluded/disabled tests must not fetch or compare artifacts.
+	main::ct_conversion_verify($command_test, $execution_context)
+	    if !$not_started && $executor->ex_supports_runtime_assertions();
     }
 
     # repair the command test environment
@@ -4908,46 +4907,10 @@ sub rebless
 	{
 	    $target_package = "Heterarch::Test::CommandTest::Interactive::ShellTester";
 
-	    # set the external tester that compares the generated output with what is expected
-
-	    #! the external tester runs an executable shell command
-
-	    my $shell = $tester->{shell};
-
-	    # there must be a shell command we should run
-
-	    if ($shell)
-	    {
-		my $produced = `$shell`;
-
-		my $test_result
-		    = {
-		       expected => defined $tester->{expected} ? $tester->{expected} : '',
-		      };
-
-		if (($produced eq ''
-		     and $test_result->{expected} ne '')
-		    or ($produced ne ''
-			and $test_result->{expected} eq ''))
-		{
-		    $test_result->{error} = "external tester produces output that is different from what is expected, one is empty, the other is not";
-
-		    $test_result->{before_match} = $produced;
-		}
-		elsif ($produced =~ /$test_result->{expected}/)
-		{
-		}
-		else
-		{
-		    $test_result->{error} = "the external tester produces output that is different from the expected output";
-
-		    $test_result->{before_match} = $produced;
-		}
-	    }
-	    else
-	    {
-		die "$0: *** Error: external testers must have a shell command";
-	    }
+	    # Classification must be side-effect free. The ShellTester runtime
+	    # implementation executes the command and compares its result once.
+	    die "$0: *** Error: external testers must have a shell command"
+	        unless $tester->{shell};
 	}
 
 	# read
