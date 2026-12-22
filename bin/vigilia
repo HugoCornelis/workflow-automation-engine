@@ -11073,6 +11073,24 @@ sub ex_terminate
 }
 
 
+# Render each literal alternative rather than stringify the read mapping.
+# Other structured read forms retain their existing rendering for now.
+sub _read_documentation_variants
+{
+    my ($read, $prompt) = @_;
+
+    if (ref($read) eq 'HASH' && ref($read->{alternatives}) eq 'ARRAY')
+    {
+        my $count = scalar @{$read->{alternatives}};
+        my $index = 0;
+        return map { ["$prompt (alternative " . ++$index . " of $count)", $_] }
+            @{$read->{alternatives}};
+    }
+
+    return ([$prompt, $read]);
+}
+
+
 package Heterarch::Test::Output::Formatter::HTMLTable;
 
 # the Formatter:: HTMLTable package converts the test specifications
@@ -11726,15 +11744,18 @@ sub _output_html_command_test_read
 	? 'Output:'
 	: 'Expected application output:';
 
-    _output_html_environment_prompt
-	(
-	 $output_file,
-	 {
-	  content => $read,
-	  content_line_limit => $option_output_content_line_limit,
-	  prompt => $prompt,
-	 },
-	);
+    foreach my $variant (Heterarch::Test::Output::Formatter::_read_documentation_variants($read, $prompt))
+    {
+        _output_html_environment_prompt
+            (
+             $output_file,
+             {
+              content => $variant->[1],
+              content_line_limit => $option_output_content_line_limit,
+              prompt => $variant->[0],
+             },
+            );
+    }
 }
 
 
@@ -12238,7 +12259,14 @@ sub _output_latex_environment_prompt
 	    _output_latex($output_file, '\begin{' . $content_type . "}$content_type_options\n");
 	}
 
-	_output_latex($output_file, $content);
+        if (defined $content_type && $content_type eq 'Verbatim')
+        {
+            print $outputfile $content;
+        }
+        else
+        {
+            _output_latex($outputfile, $content);
+        }
 
 	if ($content !~ /\n$/)
 	{
@@ -13179,18 +13207,22 @@ sub _output_latex_command_test_read
 	    $prompt = "Expected application output:\n";
 	}
 
-	_output_latex_environment_prompt
-	    (
-	     $output_file,
-	     {
-	      content => $read,
-	      content_line_limit => $option_output_content_line_limit,,
-	      content_type => "Verbatim",
-	      content_type_options => '[fontsize=\relsize{-2}]',
-	      prompt => $prompt,
-	      suffix => "\n\n",
-	     },
-	    );
+        chomp $prompt;
+        foreach my $variant (Heterarch::Test::Output::Formatter::_read_documentation_variants($read, $prompt))
+        {
+            _output_latex_environment_prompt
+                (
+                 $output_file,
+                 {
+                  content => $variant->[1],
+                  content_line_limit => $option_output_content_line_limit,
+                  content_type => "Verbatim",
+                  content_type_options => '[fontsize=\relsize{-2}]',
+                  prompt => $variant->[0] . "\n",
+                  suffix => "\n\n",
+                 },
+                );
+        }
     }
 }
 

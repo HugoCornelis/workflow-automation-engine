@@ -3,16 +3,31 @@ command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-evidence
 command_tests:
   - description: Help page of vigilia-evidence sign
     exit_code: 0
-    read: |
-      usage: vigilia-evidence sign [-h] --private-key PRIVATE_KEY
-                                   --public-key PUBLIC_KEY
-                                   report_dir
+    comment: Python argparse may wrap the usage and render option metavariables differently.
+    read:
+      alternatives:
+        - |
+          usage: vigilia-evidence sign [-h] --private-key PRIVATE_KEY
+                                       --public-key PUBLIC_KEY
+                                       report_dir
 
-      positional arguments:
-        report_dir
+          positional arguments:
+            report_dir
 
-      options:
-        -h, --help            show this help message and exit
-        --private-key PRIVATE_KEY
-        --public-key PUBLIC_KEY
+          options:
+            -h, --help            show this help message and exit
+            --private-key PRIVATE_KEY
+            --public-key PUBLIC_KEY
+        - |
+          usage: vigilia-evidence sign [-h] --private-key PRIVATE_KEY --public-key
+                                       PUBLIC_KEY
+                                       report_dir
+
+          positional arguments:
+            report_dir
+
+          options:
+            -h, --help            show this help message and exit
+            --private-key PRIVATE_KEY
+            --public-key PUBLIC_KEY
 description: Help page of vigilia-evidence sign

@@ -3,20 +3,40 @@ command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/cpu_timeline_2_f
 command_tests:
   - description: Help page of cpu_timeline_2_figure
     exit_code: 0
-    read: |
-      usage: cpu_timeline_2_figure [-h] [-o OUTPUT] [--width WIDTH] [--title TITLE]
-                                   [--selftest]
-                                   [input]
+    comment: Python argparse may wrap the usage and render option metavariables differently.
+    read:
+      alternatives:
+        - |
+          usage: cpu_timeline_2_figure [-h] [-o OUTPUT] [--width WIDTH] [--title TITLE]
+                                       [--selftest]
+                                       [input]
 
-      Render a canonical timeline as SVG.
+          Render a canonical timeline as SVG.
 
-      positional arguments:
-        input                timeline file, or '-' for stdin
+          positional arguments:
+            input                timeline file, or '-' for stdin
 
-      options:
-        -h, --help           show this help message and exit
-        -o, --output OUTPUT  output SVG file, or '-' for stdout
-        --width WIDTH        SVG width in px (default 900)
-        --title TITLE        diagram title
-        --selftest           run the built-in self-test and exit
+          options:
+            -h, --help           show this help message and exit
+            -o, --output OUTPUT  output SVG file, or '-' for stdout
+            --width WIDTH        SVG width in px (default 900)
+            --title TITLE        diagram title
+            --selftest           run the built-in self-test and exit
+        - |
+          usage: cpu_timeline_2_figure [-h] [-o OUTPUT] [--width WIDTH] [--title TITLE]
+                                       [--selftest]
+                                       [input]
+
+          Render a canonical timeline as SVG.
+
+          positional arguments:
+            input                 timeline file, or '-' for stdin
+
+          options:
+            -h, --help            show this help message and exit
+            -o OUTPUT, --output OUTPUT
+                                  output SVG file, or '-' for stdout
+            --width WIDTH         SVG width in px (default 900)
+            --title TITLE         diagram title
+            --selftest            run the built-in self-test and exit
 description: Help page of cpu_timeline_2_figure

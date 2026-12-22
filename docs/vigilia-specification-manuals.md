@@ -55,7 +55,11 @@ Without a tag filter, generation covers the eligible unfiltered library. The
 HTML formatter writes an index and module pages under `html_output_directory`
 (default `./vigilia/html`); LaTeX and PDF use `--reporting-directory`. Use separate
 fresh output directories when publishing different selections to avoid stale
-pages. PDF generation needs `pdflatex`, the relevant packages and logo assets;
+pages. Use `--output-content-line-limit 0` when publishing complete command
+help text (the default content limit is ten lines). Literal output alternatives
+are rendered individually; the companion help specifications accept the known
+Python `argparse` formatting variants without changing the expected options or
+descriptions. PDF generation needs `pdflatex`, the relevant packages and logo assets;
 check that the PDF was actually produced. The repository's `make vigilia-html`
 and `make html-upload-prepare` targets provide existing HTML publication paths.
 
