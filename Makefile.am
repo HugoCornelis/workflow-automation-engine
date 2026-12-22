@@ -63,7 +63,9 @@ EXTRA_DIST = \
 	cpan \
 	vigilia \
 	license.txt \
-	cpu_trace_2_timeline.md \
+	CONVERSIONS.md \
+	docs/cpu_trace_2_timeline.md \
+	docs/vigilia-processing-pipelines.md \
 	docs/vigilia-junit.md \
 	docs/vigilia-report-tools.md \
 	docs/vigilia-run-metadata.md \

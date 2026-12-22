@@ -305,15 +305,19 @@ using verified examples and linking them from the README. Legacy link cleanup is
 
 ### Deferred development cycles
 
-- **High priority: mature Vigilia derivation and timeline verification.** Review
-  conversion-chain contracts, deterministic canonical representations, numerical
-  comparisons and tolerances, expected/observed SVG and HTML views, provenance,
-  failure semantics and native regression coverage. Extend beyond CPU timelines
-  only with representative fixtures and explicit comparison semantics.
-- Modernize native specification manual renderers, including structured reads,
-  expected exit codes and traceability. Verify complete, tag-selected publication
+- **Next high-priority development cycle: declarative derivation, comparison and
+  rendering pipelines (D0–D8).** See the [architectural audit and plan](vigilia-processing-pipelines.md).
+  Stabilize the existing conversion infrastructure, integrate comparisons into
+  the native assertion lifecycle, and extend the model to named artifacts,
+  multiple comparisons, post-comparison derivations and branching dependencies.
+  Mature reusable numerical/statistical transformations, provenance and
+  publication using representative CPU scheduling, signal processing and
+  statistical fixtures. CPU timelines are one domain-specific application.
+- The semantic specification manual renderers and interactive console changes
+  have been validated locally. Continue with complete, tag-selected publication
   views without executing product tests. Investigate native workflow operation
-  tags and shared Boolean query semantics for process manuals.
+  tags and shared Boolean query semantics for process manuals after the processing
+  pipeline development cycle.
 - Automate revision-matched publication of process and product manuals through CI.
   Include the help specifications for installed companion commands and evidence
   subcommands, verify generated links and output inventories, isolate audience

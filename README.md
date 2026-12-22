@@ -11,7 +11,7 @@ Together, they provide executable engineering knowledge bases that can be shared
 - **Engineering process automation:** Standardize and reuse build, deployment, debugging and maintenance procedures across projects.
 - **Executable documentation:** Generate project manuals from workflow help and audience-specific product manuals from tagged test specifications, keeping a single source of truth for expected behavior.
 - **Software and hardware verification:** Describe expected behavior and perform functional, integration and regression tests, including interactive command-line tests.
-- **Visual and graphical verification:** Derive and automatically compare expected and observed behavior, including numerical timeline comparisons and corresponding graphical views; the derivation and timeline facilities are still evolving.
+- **Derived and graphical verification:** Transform expected and observed artifacts, compare derived representations numerically or textually, and generate graphical views (for example, CPU timelines). [Declarative processing pipelines](docs/vigilia-processing-pipelines.md) are an evolving capability.
 - **Continuous integration and delivery:** Orchestrate engineering operations and integrate verification, structured reporting and failure analysis into CI/CD pipelines.
 - **Embedded systems engineering:** Integrate kernel, firmware, Yocto and Buildroot tooling, emulators and target systems.
 - **Infrastructure and device fleets:** Coordinate operations and system integration across hosts, containers, services and devices.
@@ -200,6 +200,7 @@ See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.m
 | Executable documents | [Tagged document workflows](docs/document-workflows.md) |
 | Workflow configuration | [Builtin manual](workflow-engine-manual-builtin.pdf), [example configuration](vigilia/specifications/workflow-configurations/feature-testing/README.md), [native colour coding](docs/workflow-native-colour.md) |
 | Vigilia specifications | [Module formats](docs/vigilia-test-module-file-formats.md), [tag queries](docs/tag-query.md), [specification manuals](docs/vigilia-specification-manuals.md), [test library](vigilia/specifications/) |
+| Derivation and comparison | [Current conversion interface](CONVERSIONS.md), [processing architecture and roadmap](docs/vigilia-processing-pipelines.md), [CPU timeline example](docs/cpu_trace_2_timeline.md) |
 | Reports and evidence | [Independent report tools](docs/vigilia-report-tools.md), [JUnit and native results](docs/vigilia-junit.md), [run metadata](docs/vigilia-run-metadata.md), [requirements traceability](docs/vigilia-requirements-trace.md), [evidence integrity](docs/vigilia-evidence-integrity.md), [assurance policy](docs/vigilia-assurance-policy.md) |
 | CI/CD | [CI profiles and local validation](ci/README.md), [architecture](docs/ci-cd-architecture.md), [artifact retrieval and report analysis](ci/ARTIFACTS.md), [execution metadata](ci/EXECUTION.md) |
 | Containers | [Vigilia Docker preparation](docs/vigilia-docker-preparation.md) |

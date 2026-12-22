@@ -103,8 +103,13 @@ For artifact comparisons the manual lists the application output filename and
 either its reference filename or inline expected contents. Reference files are
 not opened or copied into the manual. Shell-generated expectations, external
 tester commands and conversion definitions are described rather than executed.
-Conversion definitions are shown as structured data; graphical derivation and
-benchmark publication remain a separate capability under development.
+Conversion definitions are shown as structured data. Explicit derivation and
+artifact rendering are related but separate operations: a reference may be
+processed for an expected-behavior publication, and observed data or comparison
+residuals may be rendered for diagnosis. Neither changes the authoritative
+specification or constitutes a new product execution. See the
+[processing pipeline architecture and roadmap](vigilia-processing-pipelines.md)
+for current limitations and planned integration with specification manuals.
 Structured object-method calls and unusual clauses are presented as data for
 review. Use `--output-content-line-limit 0` for unabridged payload text; declared
 metadata is not truncated. Control characters (except tabs and newlines) are
