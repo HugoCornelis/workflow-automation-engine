@@ -221,6 +221,7 @@ our $option_verbose = 0;
 package FakeReporter;
 sub report_message { }
 sub report_progress { }
+sub report_test_completed { $_[0]->{completed}++ }
 sub report_error_add { my ($self, $record) = @_; push @{$self->{errors}}, $record; }
 package FakeModule;
 sub check_name { $_[0]->{name} }
@@ -269,6 +270,7 @@ $global_result_recorder = bless { records => [] }, 'FakeRecorder';
 $test->Heterarch::Test::CommandTest::ct_run_complete($context, $executor);
 print JSON::PP->new->canonical->encode({ native_errors => $reporter->{errors},
     records => $global_result_recorder->{records},
+    completed => $reporter->{completed},
     executed => $global_test_report->{global}{test_counters}{current}{command_test} });
 '''
 
@@ -290,7 +292,9 @@ class FileOutcomeTests(unittest.TestCase):
             ['perl', '-e', _file_test_driver(), kind, expected, 'observed.txt'],
             capture_output=True, text=True, cwd=ROOT, check=False)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        return json.loads(completed.stdout)
+        result = json.loads(completed.stdout)
+        self.assertEqual(result['completed'], 1)
+        return result
 
     def test_missing_observed_file_is_one_execution_error(self):
         data = self.run_file_test('observed-missing')

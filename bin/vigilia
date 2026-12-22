@@ -297,6 +297,12 @@ my $global_console_window_configuration
 				"line_number" => 8,
 				"prompt" => "Information: ",
 			       },
+             "message_activity" => {
+                                 "formatter" => "cw_note",
+                                 "length" => $global_console_width,
+                                 "line_number" => 9,
+                                 "prompt" => "   Activity: ",
+                                },
 	     "message_warning" => {
 				   "formatter" => "cw_note",
 				   "length" => $global_console_width,
@@ -497,6 +503,15 @@ sub command_line_dispatch
 
     {
 	no strict "refs";
+
+        # Preserve default SIGINT termination semantics, but release the
+        # cursor-addressed display before returning control to the shell.
+        local $SIG{'INT'} = $SIG{'INT'};
+        if ($option_console_type ne 'linear' && -t $global_fd_output
+            && (!defined $SIG{'INT'} || $SIG{'INT'} eq 'DEFAULT'))
+        {
+            $SIG{'INT'} = \&Heterarch::Test::Reporting::ConsoleWindow::cw_interrupt;
+        }
 
 	my $error
 	    = $default_reporter->run_with_stdout_captured
@@ -3217,6 +3232,7 @@ sub initialize_signal_handlers
     $SIG{'INT'}
 	= sub
           {
+              Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 	      $global_test_report->{global}->{status} = 'Interrupted';
 
 	      if ($global_configuration_initialized)
@@ -3261,6 +3277,7 @@ sub report_exit
     my $image_reporter = $global_test_report->{output_format} eq 'images_build'
         ? $reporter : undef;
     $image_reporter->end() if $image_reporter;
+    Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 
     my $description = "";
 
@@ -3740,13 +3757,12 @@ sub cd_run
 
 	$command_test->rebless();
 
-	$command_test->ct_run_complete($execution_context, $executor);
+	my $not_started = $command_test->ct_run_complete($execution_context, $executor);
 
-	#t it is not ok to call a main:: sub from within this package
-
-	#t should this be done with a registered call back?
-
-	main::ct_conversion_verify($command_test, $execution_context);
+	# Conversion verification is a runtime operation, not a publication
+	# operation. Excluded/disabled tests must not fetch or compare artifacts.
+	main::ct_conversion_verify($command_test, $execution_context)
+	    if !$not_started && $executor->ex_supports_runtime_assertions();
     }
 
     # repair the command test environment
@@ -4782,6 +4798,7 @@ sub ct_run_complete
     my $reporter = $execution_context->{reporter};
 
     $reporter->report_progress("progress_bar", $global_test_report->{global}->{test_counters}->{current}->{command_test});
+    $reporter->report_test_completed() if $executor->ex_supports_runtime_assertions();
 
     return '';
 }
@@ -4908,46 +4925,10 @@ sub rebless
 	{
 	    $target_package = "Heterarch::Test::CommandTest::Interactive::ShellTester";
 
-	    # set the external tester that compares the generated output with what is expected
-
-	    #! the external tester runs an executable shell command
-
-	    my $shell = $tester->{shell};
-
-	    # there must be a shell command we should run
-
-	    if ($shell)
-	    {
-		my $produced = `$shell`;
-
-		my $test_result
-		    = {
-		       expected => defined $tester->{expected} ? $tester->{expected} : '',
-		      };
-
-		if (($produced eq ''
-		     and $test_result->{expected} ne '')
-		    or ($produced ne ''
-			and $test_result->{expected} eq ''))
-		{
-		    $test_result->{error} = "external tester produces output that is different from what is expected, one is empty, the other is not";
-
-		    $test_result->{before_match} = $produced;
-		}
-		elsif ($produced =~ /$test_result->{expected}/)
-		{
-		}
-		else
-		{
-		    $test_result->{error} = "the external tester produces output that is different from the expected output";
-
-		    $test_result->{before_match} = $produced;
-		}
-	    }
-	    else
-	    {
-		die "$0: *** Error: external testers must have a shell command";
-	    }
+	    # Classification must be side-effect free. The ShellTester runtime
+	    # implementation executes the command and compares its result once.
+	    die "$0: *** Error: external testers must have a shell command"
+	        unless $tester->{shell};
 	}
 
 	# read
@@ -11073,21 +11054,156 @@ sub ex_terminate
 }
 
 
-# Render each literal alternative rather than stringify the read mapping.
-# Other structured read forms retain their existing rendering for now.
+# Convert declared assertion clauses into ordered, format-independent blocks.
+# Never evaluate a pattern, execute a shell clause or open an artifact here.
+# The selected command test is a clone of a (possibly blessed) definition.
+sub _documentation_value
+{
+    my ($value) = @_;
+    return '(undefined)' unless defined $value;
+    return "$value" unless ref $value;
+
+    # Preserve the structure of unusual clauses without leaking Perl addresses.
+    use JSON::PP ();
+    my $text = eval { JSON::PP->new->canonical->pretty->encode($value) };
+    return defined $text ? $text : '(structured value not rendered; consult specification)';
+}
+
+
 sub _read_documentation_variants
 {
     my ($read, $prompt) = @_;
 
-    if (ref($read) eq 'HASH' && ref($read->{alternatives}) eq 'ARRAY')
+    if (!ref $read)
     {
-        my $count = scalar @{$read->{alternatives}};
-        my $index = 0;
-        return map { ["$prompt (alternative " . ++$index . " of $count)", $_] }
-            @{$read->{alternatives}};
+        return (["$prompt (literal match)", $read]);
     }
+    if (ref($read) eq 'ARRAY')
+    {
+        # The executor passes the entire vector to Expect. Do not silently
+        # discard additional patterns or options.
+        if (@$read == 2 && ($read->[0] // '') eq '-re')
+        {
+            return (['Expected output pattern (regular expression):', $read->[1]]);
+        }
+        return (['Expected output (Expect arguments):', $read]);
+    }
+    if (ref($read) eq 'HASH')
+    {
+        if (exists $read->{exact})
+        {
+            return (['Expected complete remaining output (exact):', $read->{exact} // '']);
+        }
+        if (ref($read->{alternatives}) eq 'ARRAY')
+        {
+            my $count = scalar @{$read->{alternatives}};
+            my $index = 0;
+            return map { ["$prompt (alternative " . ++$index . " of $count)", $_] }
+                @{$read->{alternatives}} if $count;
+            return (['Expected literal alternatives:', '(none specified)']);
+        }
+        if ($read->{application_output_file})
+        {
+            my @blocks = (['Application output file:', $read->{application_output_file}]);
+            if ($read->{expected_output_file})
+            {
+                push @blocks, ['Reference output file:', $read->{expected_output_file}];
+            }
+            elsif (defined $read->{expected_output})
+            {
+                push @blocks, ['Expected artifact contents:', $read->{expected_output}];
+            }
+            else
+            {
+                push @blocks, ['Reference artifact:', '(no reference contents specified)'];
+            }
+            return @blocks;
+        }
+        if ($read->{shell})
+        {
+            return (['Command generating expected output (not executed for publication):', $read->{shell}]);
+        }
+    }
+    return (['Read clause (consult specification):', $read]);
+}
 
-    return ([$prompt, $read]);
+
+sub _command_test_documentation_blocks
+{
+    my ($test, $concise) = @_;
+    my @blocks;
+    my $prompt = $concise eq 'manual' ? 'Output:' : 'Expected application output:';
+
+    if (defined $test->{write})
+    {
+        my $label = ref($test->{write}) eq 'ARRAY' ? 'Object method calls:'
+            : ref($test->{write}) ? 'Write clause (consult specification):'
+            : 'The input to the application is:';
+        push @blocks, [$label, $test->{write}];
+    }
+    push @blocks, ['Wait before checking output (seconds):', $test->{wait}, 1] if defined $test->{wait};
+    push @blocks, ['Pre-comparison shell command:', $test->{shell}] if defined $test->{shell};
+
+    if (ref($test->{write}) eq 'ARRAY')
+    {
+        push @blocks, ['Expected object result:', $test->{read}] if exists $test->{read};
+    }
+    elsif (ref($test->{tester}) eq 'HASH' && $test->{tester}->{shell})
+    {
+        push @blocks, ['External tester command:', $test->{tester}->{shell}],
+            ['External tester expected pattern:', $test->{tester}->{expected} // ''];
+    }
+    elsif (defined $test->{tester})
+    {
+        push @blocks, ['External tester clause (consult specification):', $test->{tester}];
+    }
+    elsif (defined $test->{read})
+    {
+        push @blocks, _read_documentation_variants($test->{read}, $prompt);
+    }
+    push @blocks, ['Declared conversion clause (consult specification):', $test->{conversion}]
+        if defined $test->{conversion};
+
+    push @blocks, ['Required exit status:', $test->{exit_code}, 1] if exists $test->{exit_code};
+    push @blocks, ['Declared timeout (seconds):', $test->{timeout}, 1] if defined $test->{timeout};
+    push @blocks, ['Whitespace comparison setting:', $test->{white_space}, 1] if defined $test->{white_space};
+    push @blocks, ['Numerical comparison setting (assertion):', $test->{numerical_compare}, 1]
+        if defined $test->{numerical_compare};
+    push @blocks, ['String-only comparison setting (assertion):', $test->{string_only}, 1]
+        if defined $test->{string_only};
+    if (ref($test->{requirements}) eq 'ARRAY' && @{$test->{requirements}})
+    {
+        push @blocks, ['Requirement identifiers:', join("\n", @{$test->{requirements}}), 1];
+    }
+    push @blocks, ['Specification context path:', $test->{context_path}, 1] if defined $test->{context_path};
+
+    foreach my $block (@blocks)
+    {
+        $block->[1] = _documentation_value($block->[1]);
+        $block->[1] = '(empty string)' if $block->[1] eq '';
+        # Make control characters visible rather than embedding them in HTML
+        # or LaTeX. Newlines and tabs retain their usual presentation.
+        $block->[1] =~ s/([\x00-\x08\x0b-\x1f\x7f])/sprintf('\\x%02X', ord($1))/ge;
+    }
+    return @blocks;
+}
+
+
+# Shared line limit for semantic blocks. Metadata is never truncated.
+sub _documentation_block_content
+{
+    my ($block, $limit) = @_;
+    my $content = $block->[1];
+    if ($limit && !$block->[2])
+    {
+        my @lines = split /\n/, $content;
+        if (@lines > $limit)
+        {
+            $content = join("\n", @lines[0 .. $limit - 1],
+                " ... < cut at $limit lines, more follows > ...");
+        }
+    }
+    return $content;
 }
 
 
@@ -11420,7 +11536,7 @@ sub _output_html_postamble
 
 sub _output_html_limited_content
 {
-    my $content = shift || '';
+    my $content = shift // '';
 
     my $content_line_limit = shift;
 
@@ -11602,7 +11718,7 @@ sub _output_html_command_definition_command_arguments
 
     my $prompt
 	= $option_output_concise eq 'manual'
-	? 'Executed system shell command:'
+	? 'Specified system shell command:'
 	: ($ct_1 ? 'The test is started with the system shell command:' : 'The tests are started with the system shell command:');
 
     print $output_file '<p>' . _output_html_escape($prompt) . ' <code>' . _output_html_escape($command_string) . '</code></p>' . "\n";
@@ -11711,7 +11827,7 @@ sub _output_html_command_test_description
 
     my $description = $command_test->{description} || 'unnamed command test';
 
-    if (!$ss->{ct_1})
+    if (!$ss->{ct_1} || $ss->{cd_1})
     {
 	print $output_file '<h4>' . _output_html_escape(ucfirst $description) . '</h4>' . "\n";
     }
@@ -11731,51 +11847,20 @@ sub _output_html_command_test_disabled
 }
 
 
-sub _output_html_command_test_read
+sub _output_html_command_test_specification
 {
-    my $command_test = shift;
-
-    my $read = $command_test->{read} || '';
-
-    return if $read eq '';
-
-    my $prompt
-	= $option_output_concise eq 'manual'
-	? 'Output:'
-	: 'Expected application output:';
-
-    foreach my $variant (Heterarch::Test::Output::Formatter::_read_documentation_variants($read, $prompt))
+    my ($command_test, $ss) = @_;
+    foreach my $block (Heterarch::Test::Output::Formatter::_command_test_documentation_blocks(
+        $command_test, $option_output_concise))
     {
-        _output_html_environment_prompt
-            (
-             $output_file,
-             {
-              content => $variant->[1],
-              content_line_limit => $option_output_content_line_limit,
-              prompt => $variant->[0],
-             },
-            );
+        my $content = Heterarch::Test::Output::Formatter::_documentation_block_content(
+            $block, $option_output_content_line_limit);
+        _output_html_environment_prompt($output_file, {
+            content => $content,
+            prompt => $block->[0],
+            content_line_limit => 0,
+        });
     }
-}
-
-
-sub _output_html_command_test_write
-{
-    my $command_test = shift;
-
-    my $write = $command_test->{write} || '';
-
-    return if $write eq '';
-
-    _output_html_environment_prompt
-	(
-	 $output_file,
-	 {
-	  content => $write,
-	  content_line_limit => $option_output_content_line_limit,
-	  prompt => 'The input to the application is:',
-	 },
-	);
 }
 
 
@@ -12067,9 +12152,7 @@ sub _output_html_module_page
 
 	    _output_html_command_test_description($command_test, $ss);
 
-	    _output_html_command_test_write($command_test, $ss);
-
-	    _output_html_command_test_read($command_test, $ss);
+	    _output_html_command_test_specification($command_test, $ss);
 
 	    if ($option_output_figures)
 	    {
@@ -12239,7 +12322,7 @@ sub _output_latex_environment_prompt
     my $content_line_limit = $content_options->{content_line_limit};
     my $content_type = $content_options->{content_type};
     my $content_type_options = $content_options->{content_type_options} || "";
-    my $content = $content_options->{content} || "";
+    my $content = $content_options->{content} // "";
     my $prompt = $content_options->{prompt} || "";
     my $suffix = $content_options->{suffix} || "";
 
@@ -12263,13 +12346,13 @@ sub _output_latex_environment_prompt
 
 	# output the prompt
 
-	_output_latex($output_file, $prompt);
+	_output_latex($outputfile, $prompt);
 
 	# output the content enclosed with the begin and end markers
 
 	if ($content_type)
 	{
-	    _output_latex($output_file, '\begin{' . $content_type . "}$content_type_options\n");
+	    _output_latex($outputfile, '\begin{' . $content_type . "}$content_type_options\n");
 	}
 
         if (defined $content_type && $content_type eq 'Verbatim')
@@ -12283,18 +12366,18 @@ sub _output_latex_environment_prompt
 
 	if ($content !~ /\n$/)
 	{
-	    _output_latex($output_file, "\n");
+	    _output_latex($outputfile, "\n");
 	}
 
 	if ($content_type)
 	{
-	    _output_latex($output_file, '\end{' . $content_type . "}\n");
+	    _output_latex($outputfile, '\end{' . $content_type . "}\n");
 	}
     }
 
     # output the suffix
 
-    _output_latex($output_file, $suffix);
+    _output_latex($outputfile, $suffix);
 }
 
 
@@ -12943,7 +13026,7 @@ sub _output_latex_command_definition_command_arguments
     {
 	if ($ct_1)
 	{
-	    _output_latex($output_file, 'Executed system shell command: ');
+	    _output_latex($output_file, 'Specified system shell command: ');
 	}
 	else
 	{
@@ -13121,7 +13204,9 @@ sub _output_latex_command_test_comments
 
     my $cd_1 = $ss->{cd_1};
 
-    if ($command_test->{comments})
+    my $comment = $command_test->{comment} || $command_test->{comments};
+
+    if ($comment)
     {
 	if ($cd_1)
 	{
@@ -13132,7 +13217,7 @@ sub _output_latex_command_test_comments
 	    (
 	     $output_file,
 	     {
-	      content => $command_test->{comment},
+	      content => $comment,
 	      content_type => "minipage",
 	      content_type_options => '{14cm}',
 	      content_type_embedding => "small",
@@ -13147,21 +13232,21 @@ sub _output_latex_command_test_comments
 
 sub _output_latex_command_test_description
 {
-    my $command_test = shift;
+    my ($command_test, $ss) = @_;
+    my $description = $command_test->{description} || 'unnamed command test';
 
-    my $ss = shift;
+    # With multiple command definitions, the single assertion's description
+    # is already included in the command heading.
+    return if $ss->{ct_1} && !$ss->{cd_1};
 
-    my $ct_1 = $ss->{ct_1};
-
-    my $description = $command_test->{description};
-
-    if ($ct_1)
+    if ($ss->{cd_1})
     {
-	# _output_latex($output_file, "This test is described as: $description\n\n");
+        print $output_file '\item [$\bullet$]';
+        _output_latex($output_file, ucfirst($description) . "\n\n");
     }
     else
     {
-	_output_latex($output_file, '\subsubsection{' . ucfirst $description . "}\n\n");
+        _output_latex($output_file, '\subsubsection{' . ucfirst($description) . "}\n\n");
     }
 }
 
@@ -13192,83 +13277,29 @@ sub _output_latex_command_test_disabled
 }
 
 
-sub _output_latex_command_test_read
+sub _output_latex_command_test_specification
 {
-    my $command_test = shift;
+    my ($command_test, $ss) = @_;
+    my @blocks = Heterarch::Test::Output::Formatter::_command_test_documentation_blocks(
+        $command_test, $option_output_concise);
+    return unless @blocks;
 
-    my $ss = shift;
-
-    my $cd_1 = $ss->{cd_1};
-
-    my $read = $command_test->{read} || "";
-
-    if ($read)
+    print $output_file '\item [$\bullet$]' if $ss->{cd_1};
+    foreach my $block (@blocks)
     {
-	if ($cd_1)
-	{
-	    print $output_file '\item [$\bullet$]';
-	}
-
-	my $prompt = "Expected application output:\n";
-
-	if ($option_output_concise eq 'manual')
-	{
-	    $prompt = "Output: \n";
-	}
-	else
-	{
-	    $prompt = "Expected application output:\n";
-	}
-
-        chomp $prompt;
-        foreach my $variant (Heterarch::Test::Output::Formatter::_read_documentation_variants($read, $prompt))
-        {
-            _output_latex_environment_prompt
-                (
-                 $output_file,
-                 {
-                  content => $variant->[1],
-                  content_line_limit => $option_output_content_line_limit,
-                  content_type => "Verbatim",
-                  content_type_options => '[fontsize=\relsize{-2}]',
-                  prompt => $variant->[0] . "\n",
-                  suffix => "\n\n",
-                 },
-                );
-        }
-    }
-}
-
-
-sub _output_latex_command_test_write
-{
-    my $command_test = shift;
-
-    my $ss = shift;
-
-    my $cd_1 = $ss->{cd_1};
-
-    my $write = $command_test->{write} || "";
-
-    if ($write)
-    {
-	if ($cd_1)
-	{
-	    print $output_file '\item [$\bullet$]';
-	}
-
-	_output_latex_environment_prompt
-	    (
-	     $output_file,
-	     {
-	      content => $write,
-	      content_line_limit => $option_output_content_line_limit,,
-	      content_type => "Verbatim",
-	      content_type_options => '[fontsize=\relsize{-2}]',
-	      prompt => "The input to the application is:\n",
-	      suffix => "\n\n",
-	     },
-	    );
+        my $content = Heterarch::Test::Output::Formatter::_documentation_block_content(
+            $block, $option_output_content_line_limit);
+        # Literal content cannot terminate its own Verbatim environment.
+        # Display the exceptional delimiter using a visible byte escape.
+        $content =~ s/\\end\{Verbatim\}/\\x5Cend{Verbatim}/g;
+        _output_latex_environment_prompt($output_file, {
+            content => $content,
+            content_line_limit => 0,
+            content_type => 'Verbatim',
+            content_type_options => '[fontsize=\relsize{-2}]',
+            prompt => $block->[0] . "\n",
+            suffix => "\n\n",
+        });
     }
 }
 
@@ -13382,13 +13413,9 @@ sub _output_latex_process
 
 		_output_latex_command_test_description($command_test, $ss);
 
-		# output the write clause
+		# Output declared assertion semantics (not runtime results).
 
-		_output_latex_command_test_write($command_test, $ss);
-
-		# output the read clause
-
-		_output_latex_command_test_read($command_test, $ss);
+		_output_latex_command_test_specification($command_test, $ss);
 
 		# if figures should be generated
 
@@ -15227,6 +15254,10 @@ sub set_progress_total
 }
 
 
+# Only the interactive test status reporter needs live assertion counts.
+sub report_test_completed {}
+
+
 sub get_error_count
 {
     my $self = shift;
@@ -15629,6 +15660,27 @@ my $cursor_down = "\033[B";
 my $cursor_forced_down = "\n";
 my $erase_line = "\33[2K";
 
+# The cursor rests at the top of a live display between updates. Remember
+# its deepest written row, including during discovery before test execution.
+my $active_window;
+
+sub cw_leave_active
+{
+    return unless $active_window;
+    my ($fd, $last_row) = @$active_window;
+    $active_window = undef;
+    print {$fd} "\r", "\n" x ($last_row + 1);
+    $fd->flush();
+}
+
+sub cw_interrupt
+{
+    cw_leave_active();
+    $SIG{'INT'} = 'DEFAULT';
+    kill 'INT', $$;
+    exit 130; # fallback if the signal cannot terminate us immediately
+}
+
 
 sub cw_message
 {
@@ -15667,8 +15719,25 @@ sub cw_message
             return;
         }
 
+        if (-t $fd_output)
+        {
+            if (!$active_window || fileno($active_window->[0]) != fileno($fd_output))
+            {
+                $active_window = [$fd_output, $line_number];
+            }
+            elsif ($line_number > $active_window->[1])
+            {
+                $active_window->[1] = $line_number;
+            }
+        }
+
 	$self->_cw_emit($fd_output, $control_prefix, $user_message, $control_suffix);
 
+        if ($line eq 'end')
+        {
+            $active_window = undef;
+            $fd_output->flush();
+        }
 	if ($line ne "end")
 	{
 	    # see https://stackoverflow.com/questions/33812618/can-you-force-flush-output-in-perl
@@ -16139,6 +16208,13 @@ our @ISA = ("Heterarch::Test::Reporting");
 # new assumes that the given options only apply to the status bar
 # reporter.
 
+sub start
+{
+    my ($self) = @_;
+    $_->start() for @{$self->{reporters}};
+}
+
+
 sub end
 {
     my $self = shift;
@@ -16374,6 +16450,13 @@ sub set_progress_total
 }
 
 
+sub report_test_completed
+{
+    my ($self) = @_;
+    $_->report_test_completed() for @{$self->{reporters}};
+}
+
+
 sub report_progress
 {
     my $self = shift;
@@ -16443,10 +16526,40 @@ sub report_error_add
     my $message = "Error $error_count: $error ($description, package $package_name, $module_name, error_count $global_error_count)";
 
     $self->message("message_error", { message => $message, }, );
+    $self->_report_test_counts();
 
     return $error_report;
 }
 
+
+# The test layout reserves Information for counters. Keep diagnostic
+# messages on Activity; linear transcripts and image preparation retain
+# their original message types and layout.
+sub message
+{
+    my ($self, $type, $arguments) = @_;
+    $type = 'message_activity'
+        if $type eq 'message_info' && exists $self->{configuration}->{message_activity};
+    $self->SUPER::message($type, $arguments);
+}
+
+sub _report_test_counts
+{
+    my ($self) = @_;
+    return unless exists $self->{configuration}->{message_activity};
+    my $executed = $self->{completed_runtime_tests} // 0;
+    my $errors = $self->get_error_count();
+    $self->SUPER::message('message_info', {
+        message => "$executed test(s) executed; $errors error(s) encountered",
+    });
+}
+
+sub report_test_completed
+{
+    my ($self) = @_;
+    $self->{completed_runtime_tests}++;
+    $self->_report_test_counts();
+}
 
 # A status display is not a terminal emulator. Keep a bounded latest-line
 # preview, not an unbounded line buffer, and never render subprocess
@@ -16581,6 +16694,7 @@ sub start
     my $iteration = 0;
 
     $self->message('progress_bar', { iteration => $iteration, }, );
+    $self->_report_test_counts();
 }
 
 
