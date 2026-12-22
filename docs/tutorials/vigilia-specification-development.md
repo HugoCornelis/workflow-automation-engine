@@ -8,7 +8,8 @@ A specification can describe an exact output, a pattern, an interactive protocol
 
 ## 1. Create a small product and its specifications
 
-Run the marked exercises with the [tutorial runner](README.md#run-the-examples). Here the product is a small interactive shell program and two other deterministic commands. The YAML library specifies their behavior.
+Run the marked exercises with the [tutorial runner](README.md#run-the-examples). Here the product is a small interactive shell program and two other deterministic commands. The YAML library specifies their behavior. The specifications, configuration and
+any reference artifacts can be shared as a Git repository and reviewed together.
 
 <!-- workflow: id=product tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
@@ -17,6 +18,7 @@ cat > vigilia.config <<'PERL'
 return {
     core_directory => './',
     description => 'Specification tutorial',
+    html_output_directory => './manual-html',
     package => {name => 'specification-tutorial', version => 'demo'},
 };
 PERL
@@ -30,6 +32,9 @@ cat > vigilia/specifications/behavior.module.yml <<'YAML'
 ---
 name: behavior.module.yml
 description: Product behavior
+documentation:
+  purpose: Specify the behavior of a small command-line product.
+  explanation: The interactive program asks for a name and then greets its user.
 tags: [tutorial, ci:smoke]
 command_definitions:
   - description: Exact deterministic output
@@ -49,6 +54,7 @@ command_definitions:
         exit_code: 7
         timeout: 5
   - description: Interactive protocol
+    tags: [manual, ci:smoke]
     command: /bin/bash
     arguments: [prompt.sh]
     command_tests:
@@ -85,6 +91,25 @@ Literal `read` searches the pseudo-terminal stream (combined stdout/stderr); `re
 ```bash
 vigilia-modules --module behavior.module.yml
 vigilia --tag-query 'tutorial AND ci:smoke' --show-command-tests --reporting-directory inspection
+# Extract a manual from the public-facing subset, without running any tests.
+vigilia --tag-query 'manual AND tutorial' --output-html --output-concise manual --reporting-directory manual-inspection
+perl -MYAML::PP -e '
+    my $report = YAML::PP::LoadFile(shift);
+    my $counters = $report->{global}{test_counters};
+    die "Unexpected documentation selection\n" unless $counters->{selected_totals}{command_test} == 2;
+    die "Documentation executed tests\n" unless $counters->{executed_totals}{command_test} == 0;
+' manual-inspection/report.yml
+python3 - <<'PYMANUAL'
+from pathlib import Path
+root = Path('manual-html')
+assert (root / 'index.html').is_file()
+pages = list((root / 'modules').glob('*/index.html'))
+assert len(pages) == 1
+page = pages[0].read_text()
+assert 'Specify the behavior of a small command-line product.' in page
+assert 'Hello Ada' in page
+assert 'Generate an artifact' not in page
+PYMANUAL
 vigilia --module behavior.module.yml --console-type linear --output-xml-junit --reporting-directory report-pass
 vigilia-validate-junit report-pass/junit.xml
 vigilia-validate-run-metadata report-pass/run.json
@@ -98,6 +123,40 @@ PY
 <!-- workflow: end -->
 
 An expected nonzero product exit status can be a passing assertion. A structurally valid JUnit file is not necessarily a passing test result. Inspect the generated native results and `junit.xml` to see these distinctions.
+
+## 3. Extract a product specification manual
+
+The preceding exercise generated `manual-html/index.html` and a page for the selected module **before** executing the product. The module's `documentation.purpose` and `documentation.explanation` provide explanatory prose; descriptions, commands and assertions supply the technical content. The `manual` tag on the interactive command selects its two assertions for publication. The command keeps its `ci:smoke` tag, and the Boolean `tutorial AND ci:smoke` selection still includes all six assertions. The HTML index counts the two selected assertions, not the six executed assertions in `report-pass/`. The `manual-inspection/` report records the publication selection (zero executed assertions), while the generated pages live in `manual-html/`. Publication is independent of test execution. Audience tags (for example,
+`audience:user` and `audience:developer`) allow different manuals to be generated
+from the same assertions, rather than maintaining parallel specification trees.
+
+To generate the corresponding LaTeX source or PDF from the same selection, use the following optional commands in the tutorial workspace (PDF generation requires a working LaTeX installation and its dependencies):
+
+```bash
+vigilia --tag-query 'manual AND tutorial' --output-latex --output-concise manual --reporting-directory manual-latex
+vigilia --tag-query 'manual AND tutorial' --output-pdf --output-concise manual --reporting-directory manual-pdf
+```
+
+To retain and inspect the HTML manual, run the tutorial from the repository root
+with a fresh, existing workspace:
+
+```bash
+workspace=$(mktemp -d "$HOME/vigilia-manual.XXXXXX")
+python3 configured-workflows/document-workflows.py execute \
+    docs/tutorials/vigilia-specification-development.md \
+    --tags tutorial --cwd "$workspace" --trusted &&
+    test -f "$workspace/manual-html/index.html" &&
+    printf '%s\n' "$workspace/manual-html/index.html"
+```
+
+Vigilia also prints an `xdg-open` command for the generated HTML index. Run it or open the printed absolute path in your browser (for example, with Ctrl+O).
+If `xdg-open` fails to handle local files, the browser's own file opener avoids
+relying on desktop file associations. A visible directory under your home also
+avoids private `/tmp` namespaces used by some confined browsers (such as Snap
+packages). Without `--cwd`, the processor removes
+its temporary workspace after the exercise.
+
+The HTML output directory is configured in `vigilia.config`; the LaTeX and PDF files are written under the reporting directories. Use `--output-concise extended` for a less abbreviated view. See the [specification manual guide](../vigilia-specification-manuals.md) for publication and verification boundaries. The examples create a draft description of expected behavior, not a test result.
 
 ## Explore further
 

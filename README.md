@@ -4,13 +4,14 @@
 
 `workflow` captures **process knowledge** in executable workflows, making engineering and operational procedures discoverable, reusable and reproducible across local and remote execution environments.
 `vigilia` captures **product knowledge** in executable test specifications that document and verify the expected behavior of software and hardware systems.
-Together, they provide version-controlled engineering knowledge bases that can be developed, queried and extended with AI assistance, while their execution and verification do not require AI.
+Together, they provide executable engineering knowledge bases that can be shared as Git repositories, reviewed and evolved collaboratively, and developed, queried and extended with AI assistance without requiring AI for execution or verification.
 
 ## Applications
 
 - **Engineering process automation:** Standardize and reuse build, deployment, debugging and maintenance procedures across projects.
-- **Executable documentation:** Generate project manuals from workflow help and product documentation from test specifications that can be exercised.
+- **Executable documentation:** Generate project manuals from workflow help and audience-specific product manuals from tagged test specifications, keeping a single source of truth for expected behavior.
 - **Software and hardware verification:** Describe expected behavior and perform functional, integration and regression tests, including interactive command-line tests.
+- **Visual and graphical verification:** Derive and automatically compare expected and observed behavior, including numerical timeline comparisons and corresponding graphical views; the derivation and timeline facilities are still evolving.
 - **Continuous integration and delivery:** Orchestrate engineering operations and integrate verification, structured reporting and failure analysis into CI/CD pipelines.
 - **Embedded systems engineering:** Integrate kernel, firmware, Yocto and Buildroot tooling, emulators and target systems.
 - **Infrastructure and device fleets:** Coordinate operations and system integration across hosts, containers, services and devices.
@@ -83,7 +84,7 @@ cat greeting.txt
 ```
 <!-- workflow: end -->
 
-The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Keep that configuration under version control; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
+The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Share the source configuration as a Git repository, either alongside the product or independently; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
 
 ## Getting started with `vigilia`
 
@@ -198,7 +199,7 @@ See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.m
 | --- | --- |
 | Executable documents | [Tagged document workflows](docs/document-workflows.md) |
 | Workflow configuration | [Builtin manual](workflow-engine-manual-builtin.pdf), [example configuration](vigilia/specifications/workflow-configurations/feature-testing/README.md), [native colour coding](docs/workflow-native-colour.md) |
-| Vigilia specifications | [Module formats](docs/vigilia-test-module-file-formats.md), [tag queries](docs/tag-query.md), [test library](vigilia/specifications/) |
+| Vigilia specifications | [Module formats](docs/vigilia-test-module-file-formats.md), [tag queries](docs/tag-query.md), [specification manuals](docs/vigilia-specification-manuals.md), [test library](vigilia/specifications/) |
 | Reports and evidence | [Independent report tools](docs/vigilia-report-tools.md), [JUnit and native results](docs/vigilia-junit.md), [run metadata](docs/vigilia-run-metadata.md), [requirements traceability](docs/vigilia-requirements-trace.md), [evidence integrity](docs/vigilia-evidence-integrity.md), [assurance policy](docs/vigilia-assurance-policy.md) |
 | CI/CD | [CI profiles and local validation](ci/README.md), [architecture](docs/ci-cd-architecture.md), [artifact retrieval and report analysis](ci/ARTIFACTS.md), [execution metadata](ci/EXECUTION.md) |
 | Containers | [Vigilia Docker preparation](docs/vigilia-docker-preparation.md) |

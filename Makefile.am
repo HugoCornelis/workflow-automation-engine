@@ -77,6 +77,7 @@ EXTRA_DIST = \
 	docs/tutorials/workflow-extension-programming.md \
 	docs/tutorials/workflow-execution-and-composition.md \
 	docs/tutorials/vigilia-specification-development.md \
+	docs/vigilia-specification-manuals.md \
 	docs/tutorials/ai-assisted-engineering.md \
 	docs/tutorials/integrated-engineering-example.md \
 	ci/tests/test-technical-tutorials.py \

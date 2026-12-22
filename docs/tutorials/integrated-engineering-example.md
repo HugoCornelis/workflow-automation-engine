@@ -4,7 +4,7 @@
 
 ## Teaser: a small but complete engineering lifecycle
 
-Build a C application through a Python workflow, specify its required behavior with Vigilia, introduce a regression, inspect its structured evidence, and recover. The build procedure and the expected behavior are maintained independently.
+Build a C application through a Python workflow, specify its required behavior with Vigilia, introduce a regression, inspect its structured evidence, and recover. The build procedure and the expected behavior are maintained independently and can be shared in Git alongside the product, with changes reviewed against the same source revision.
 
 Run the marked blocks with the [tutorial runner](README.md#run-the-examples). This exercise additionally needs a C compiler (`cc`) and the installed generic report tools. No network, root access or container is required.
 

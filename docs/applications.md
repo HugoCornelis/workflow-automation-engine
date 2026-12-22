@@ -5,9 +5,10 @@
 `workflow` and `vigilia` separate two complementary forms of engineering
 knowledge. A project workflow captures the procedure and its execution
 context; a product specification captures expected behavior and provides a
-basis for verification and user-facing documentation. Both can be stored in
-Git, reviewed and evolved with the system. Neither requires AI at execution
-time, although AI can help draft, query and explain the knowledge.
+basis for verification and user-facing documentation. Both can be shared as
+Git repositories, reviewed and evolved with the system, either alongside the
+product source or in independent knowledge repositories. Neither requires AI at
+execution time, although AI can help draft, query and explain the knowledge.
 
 For the responsibilities of the engines, configurations, specifications and
 CI infrastructure, see [component responsibilities](ci-cd-architecture.md#component-responsibilities).
@@ -45,9 +46,11 @@ neural simulation system. Its test specifications can model real use cases
 and supply source material for user manuals and tutorials as well as unit,
 regression, integration and interactive command-line verification.
 
-Modules may be grouped hierarchically and selected by tags. A specification
-library can be inspected without executing commands, converted to HTML, LaTeX
-or PDF documentation, and executed to generate native and JUnit results.
+Modules may be grouped hierarchically and selected by tags, so different
+audiences can receive different views of one specification library rather than
+maintaining duplicate documentation trees. A specification library can be
+inspected without executing commands, converted to HTML, LaTeX or PDF
+documentation, and executed to generate native and JUnit results.
 Docker harnesses can provide isolated test environments when needed.
 
 For assurance use cases, the repository supports structured outcomes,

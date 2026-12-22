@@ -1,0 +1,10 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-modules --help
+command_tests:
+  - description: Help page of vigilia-modules
+    exit_code: 0
+    read: |
+      Usage: bin/vigilia-modules [--root DIRECTORY] [--module PATH ...]
+      List exact-selectable module paths, or validate all requested paths and emit them in request order.
+      Only the file inventory is inspected; no configuration, tags or specification bodies are evaluated.
+description: Help page of vigilia-modules

@@ -305,6 +305,20 @@ using verified examples and linking them from the README. Legacy link cleanup is
 
 ### Deferred development cycles
 
+- **High priority: mature Vigilia derivation and timeline verification.** Review
+  conversion-chain contracts, deterministic canonical representations, numerical
+  comparisons and tolerances, expected/observed SVG and HTML views, provenance,
+  failure semantics and native regression coverage. Extend beyond CPU timelines
+  only with representative fixtures and explicit comparison semantics.
+- Modernize native specification manual renderers, including structured reads,
+  expected exit codes and traceability. Verify complete, tag-selected publication
+  views without executing product tests. Investigate native workflow operation
+  tags and shared Boolean query semantics for process manuals.
+- Automate revision-matched publication of process and product manuals through CI.
+  Include the help specifications for installed companion commands and evidence
+  subcommands, verify generated links and output inventories, isolate audience
+  output directories, and review publication content before deployment.
+
 - Investigate a builtin `workflow` lifecycle API based on the verified local
   runtime contract. Evaluate roles, transport completion, interruption,
   timing, callbacks, concurrency and exit propagation; keep a bootstrap path

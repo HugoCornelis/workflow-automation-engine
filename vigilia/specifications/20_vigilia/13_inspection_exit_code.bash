@@ -8,6 +8,7 @@ trap 'rc=$?; if (( rc == 0 )); then rm -rf -- "$work"; else printf "Inspection r
 
 export VIGILIA_INSPECTION_TEST_WORK="$work"
 export VIGILIA_INSPECTION_TEST_MARKER="$work/executed"
+export VIGILIA_INSPECTION_HTML_OUTPUT="$work/html with 'quote'"
 export NEUROSPACES_HARNESS_OPTION_EMAIL=0
 mkdir "$work/specifications"
 
@@ -16,7 +17,7 @@ return {
     core_directory => './',
     description => 'Isolated exit code inspection regression fixture',
     tests_directory => "$ENV{VIGILIA_INSPECTION_TEST_WORK}/specifications",
-    html_output_directory => "$ENV{VIGILIA_INSPECTION_TEST_WORK}/html",
+    html_output_directory => $ENV{VIGILIA_INSPECTION_HTML_OUTPUT},
     package => { name => 'inspection-exit-code-fixture', version => 'test' },
 };
 CONFIG
@@ -142,7 +143,18 @@ done
 
 run_case output-html 0 5 0 '' --output-html
 [[ ! -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail 'HTML generation executed a tested command'
-[[ -s "$work/html/index.html" ]] || fail 'HTML index missing'
+[[ -s "$VIGILIA_INSPECTION_HTML_OUTPUT/index.html" ]] || fail 'HTML index missing'
+grep -Fq 'selected command test(s)' "$VIGILIA_INSPECTION_HTML_OUTPUT/index.html" || fail 'HTML selection count not labelled'
+python3 - "$work/output-html.log" "$VIGILIA_INSPECTION_HTML_OUTPUT/index.html" <<'PYTHON'
+import pathlib
+import shlex
+import sys
+log, index = map(pathlib.Path, sys.argv[1:])
+commands = [line.strip() for line in log.read_text().splitlines()
+            if line.strip().startswith('xdg-open ')]
+assert len(commands) == 1, commands
+assert shlex.split(commands[0]) == ['xdg-open', str(index.resolve())], commands
+PYTHON
 
 # LaTeX generation requires the project logo.  This test runs from source.
 # Use the source logo rather than depend on a system-wide installation.
@@ -165,6 +177,49 @@ run_case fail-mismatch 1 1 1 'tested command exited with code 7; expected exit c
 run_case fail-unavailable 1 2 1 'no tested command is currently running' \
     --regex-selector '/fail-unavailable\.module\.yml$'
 [[ -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail 'fail-unavailable did not execute'
+
+# Both complete literal help-style alternatives must match and be printable
+# in the generated reference manual. The command must remain unexecuted
+# during publication.
+cat > "$work/specifications/alternatives.module.yml" <<'YAML'
+---
+name: alternatives.module.yml
+description: Literal output alternatives
+command_definitions:
+  - command: /bin/sh
+    arguments: [-c, 'touch "$VIGILIA_INSPECTION_TEST_MARKER" && printf "%s" "format_a & text"']
+    command_tests:
+      - description: First literal alternative
+        read:
+          alternatives: ['format_a & text', 'format_b & text']
+        exit_code: 0
+        timeout: 5
+  - command: /bin/sh
+    arguments: [-c, 'touch "$VIGILIA_INSPECTION_TEST_MARKER" && printf "%s" "format_b & text"']
+    command_tests:
+      - description: Second literal alternative
+        read:
+          alternatives: ['format_a & text', 'format_b & text']
+        exit_code: 0
+        timeout: 5
+YAML
+run_case alternatives-html 0 2 0 '' --module alternatives.module.yml --output-html --output-content-line-limit 0
+[[ ! -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail 'Alternatives manual executed a tested command'
+page="$VIGILIA_INSPECTION_HTML_OUTPUT/modules/alternatives.module.yml/index.html"
+grep -Fq 'alternative 1 of 2' "$page" || fail 'First alternative label missing'
+grep -Fq 'alternative 2 of 2' "$page" || fail 'Second alternative label missing'
+grep -Fq 'format_a &amp; text' "$page" || fail 'First alternative content missing'
+grep -Fq 'format_b &amp; text' "$page" || fail 'Second alternative content missing'
+if [[ -r "$logo" ]]; then
+    run_case alternatives-latex 0 2 0 '' --module alternatives.module.yml --output-latex --output-content-line-limit 0 --output-logo "$(realpath "$logo")"
+    [[ ! -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail 'LaTeX alternatives manual executed a tested command'
+    tex=$(find "$work/report-alternatives-latex" -name '*.tex' -print -quit)
+    [[ -n "$tex" ]] || fail 'LaTeX alternatives manual missing'
+    grep -Fq 'format_a & text' "$tex" || fail 'First LaTeX alternative content missing'
+    grep -Fq 'format_b & text' "$tex" || fail 'Second LaTeX alternative content missing'
+fi
+run_case alternatives-runtime 0 2 0 '' --module alternatives.module.yml
+[[ -e "$VIGILIA_INSPECTION_TEST_MARKER" ]] || fail 'Alternatives runtime did not execute'
 
 # A misnamed YAML module is a specification error, even when the selected
 # profile excludes it. Its discovery must increase the native error count.

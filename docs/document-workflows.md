@@ -3,7 +3,10 @@
 Technical documents often already contain process knowledge in the form of
 shell procedures. Mark selected workflows so that the same source can be read,
 inspected, extracted and executed, without duplicating examples in a test script.
-`vigilia` can independently verify the outcomes of these procedures.
+`vigilia` can independently verify the outcomes of these procedures. Share the
+marked documents in Git with the associated configuration or specification
+library. Document workflow tags classify Bash blocks; they do not tag native
+plugin operations.
 
 ## Marking a workflow
 

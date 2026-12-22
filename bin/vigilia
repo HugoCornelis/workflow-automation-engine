@@ -5988,58 +5988,53 @@ sub file_content_read
 
     my $filename = shift;
 
-    my $content;
-
-    # either application_output ...
+    my $error = "$description cannot open file $filename";
 
     if ($type eq 'application_output')
     {
-	# When the command under test runs inside a harness (for example a
-	# Docker container, possibly treated as a remote), an
-	# 'application_output_file' it produced lives there, not here, so
-	# read it through the harness instead of failing.
+        my $harness = $execution_context->harness_current();
 
-	my $harness = $execution_context->harness_current();
+        if ($harness)
+        {
+            # A harness owns the application filesystem. Never substitute a
+            # same-named host file when a harness read fails or is unsupported.
+            if ($harness->can('hs_file_content_read'))
+            {
+                my $command_definition = $execution_context->get_command_definition();
+                my $content = $harness->hs_file_content_read($filename, $command_definition, $execution_context);
 
-	if ($harness
-	    and $harness->can('hs_file_content_read'))
-	{
-	    my $command_definition = $execution_context->get_command_definition();
+                return ($content, undef) if defined $content;
+            }
 
-	    $content = $harness->hs_file_content_read($filename, $command_definition, $execution_context);
+            return (undef, $error);
+        }
 
-	    if (defined $content)
-	    {
-		return ($content, undef);
-	    }
-	}
+        # Without a harness, ec_construct_command_line executes the command
+        # locally. Read its output file in the local working directory.
     }
 
-    # ... or 'expected_output'
+    # Reference artifacts always reside on the host. Read both local types
+    # literally (no two-argument open interpretation) and preserve bytes.
+    my $file;
 
-    else
+    return (undef, $error) if !open($file, '<:raw', $filename);
+
+    my $content = '';
+    my $buffer;
+    my $count;
+
+    while (defined($count = read($file, $buffer, 65536)) && $count)
     {
-	use IO::File;
-
-	my $file = IO::File->new("<$filename");
-
-	if ($file)
-	{
-	    local $/; # enable 'slurp' mode
-
-	    $content = <$file>;
-
-	    $file->close();
-
-	    return ($content, undef);
-	}
+        $content .= $buffer;
     }
 
+    my $closed = close($file);
 
-    # Propagate read errors to ct_run_complete() rather than reporting them
-    # independently. The final test outcome will be one JUnit <error> case.
-    return (undef, "$description cannot open file $filename");
+    return (undef, $error) if !defined($count) || !$closed;
 
+    # An empty file is valid output. Report failures through ct_run_complete()
+    # so each read failure remains one command-test execution error.
+    return ($content, undef);
 }
 
 
@@ -11078,6 +11073,24 @@ sub ex_terminate
 }
 
 
+# Render each literal alternative rather than stringify the read mapping.
+# Other structured read forms retain their existing rendering for now.
+sub _read_documentation_variants
+{
+    my ($read, $prompt) = @_;
+
+    if (ref($read) eq 'HASH' && ref($read->{alternatives}) eq 'ARRAY')
+    {
+        my $count = scalar @{$read->{alternatives}};
+        my $index = 0;
+        return map { ["$prompt (alternative " . ++$index . " of $count)", $_] }
+            @{$read->{alternatives}};
+    }
+
+    return ([$prompt, $read]);
+}
+
+
 package Heterarch::Test::Output::Formatter::HTMLTable;
 
 # the Formatter:: HTMLTable package converts the test specifications
@@ -11401,7 +11414,7 @@ sub _output_html_postamble
 
     print $outputfile "</body>\n</html>\n";
 
-    $outputfile->close();
+    $outputfile->close() or die "$0: cannot close HTML document: $!";
 }
 
 
@@ -11731,15 +11744,18 @@ sub _output_html_command_test_read
 	? 'Output:'
 	: 'Expected application output:';
 
-    _output_html_environment_prompt
-	(
-	 $output_file,
-	 {
-	  content => $read,
-	  content_line_limit => $option_output_content_line_limit,
-	  prompt => $prompt,
-	 },
-	);
+    foreach my $variant (Heterarch::Test::Output::Formatter::_read_documentation_variants($read, $prompt))
+    {
+        _output_html_environment_prompt
+            (
+             $output_file,
+             {
+              content => $variant->[1],
+              content_line_limit => $option_output_content_line_limit,
+              prompt => $variant->[0],
+             },
+            );
+    }
 }
 
 
@@ -11953,7 +11969,9 @@ sub _output_html_main_page
 
     print $outputfile '<nav class="module-index">' . "\n";
 
-    print $outputfile '<h2>Test modules</h2>' . "\n";
+    print $outputfile '<h2>Selected specification modules</h2>' . "\n";
+
+    print $outputfile '<p>Counts describe selected specifications, not executed tests.</p>' . "\n";
 
     if (!scalar @$plan)
     {
@@ -11980,7 +11998,7 @@ sub _output_html_main_page
 		. _output_html_escape($command_count)
 		. ' command definition(s), '
 		. _output_html_escape($test_count)
-		. ' command test(s))</span></li>'
+		. ' selected command test(s))</span></li>'
 		. "\n";
 	}
 
@@ -12133,6 +12151,17 @@ sub process
 
 	_output_html_postamble($module_file);
     }
+
+    # Report the actual index after all pages have been written. The report
+    # directory is independent of the configured HTML publication directory.
+    use Cwd ();
+    my $index = Cwd::abs_path("$index_output_pathname.html");
+    die "$0: cannot locate generated HTML index" unless defined $index && -f $index;
+    my $quoted_index = $index;
+    $quoted_index =~ s/'/'\\''/g;
+    main::report_completion_output(undef,
+        "*** Info: HTML specification manual: $index\n"
+        . "    xdg-open '$quoted_index'\n");
 }
 
 
@@ -12243,7 +12272,14 @@ sub _output_latex_environment_prompt
 	    _output_latex($output_file, '\begin{' . $content_type . "}$content_type_options\n");
 	}
 
-	_output_latex($output_file, $content);
+        if (defined $content_type && $content_type eq 'Verbatim')
+        {
+            print $outputfile $content;
+        }
+        else
+        {
+            _output_latex($outputfile, $content);
+        }
 
 	if ($content !~ /\n$/)
 	{
@@ -13184,18 +13220,22 @@ sub _output_latex_command_test_read
 	    $prompt = "Expected application output:\n";
 	}
 
-	_output_latex_environment_prompt
-	    (
-	     $output_file,
-	     {
-	      content => $read,
-	      content_line_limit => $option_output_content_line_limit,,
-	      content_type => "Verbatim",
-	      content_type_options => '[fontsize=\relsize{-2}]',
-	      prompt => $prompt,
-	      suffix => "\n\n",
-	     },
-	    );
+        chomp $prompt;
+        foreach my $variant (Heterarch::Test::Output::Formatter::_read_documentation_variants($read, $prompt))
+        {
+            _output_latex_environment_prompt
+                (
+                 $output_file,
+                 {
+                  content => $variant->[1],
+                  content_line_limit => $option_output_content_line_limit,
+                  content_type => "Verbatim",
+                  content_type_options => '[fontsize=\relsize{-2}]',
+                  prompt => $variant->[0] . "\n",
+                  suffix => "\n\n",
+                 },
+                );
+        }
     }
 }
 

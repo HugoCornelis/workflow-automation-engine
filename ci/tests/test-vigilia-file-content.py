@@ -117,6 +117,81 @@ print STDOUT $result;
         self.assertNotIn("convert seen 0a to 0d 0a newlines", content)
 
 
+class LocalFileReadTests(unittest.TestCase):
+    """Use the production dispatcher with real local files and mock harnesses."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+
+    def invoke_reader(self, filename, kind="application_output", harness="none"):
+        source = SOURCE.read_text()
+        start = source.index("\nsub file_content_read\n")
+        end = source.index("\n\npackage ", start)
+        driver = r'''
+use strict;
+use warnings;
+package FileReader;
+''' + source[start:end] + r'''
+package FakeContext;
+sub harness_current { $_[0]->{harness} }
+sub get_command_definition { {} }
+package FailedHarness;
+sub hs_file_content_read { undef }
+package WorkingHarness;
+sub hs_file_content_read { "remote\n" }
+package main;
+my ($path, $kind, $mode) = @ARGV;
+my $harness = $mode eq 'none' ? undef : bless {}, $mode;
+my $context = bless { harness => $harness }, 'FakeContext';
+my ($data, $error) = FileReader::file_content_read(undef, $kind, $context, 'test', $path);
+if (defined $error) { print STDERR $error; exit 3; }
+binmode(STDOUT);
+print STDOUT $data;
+'''
+        return subprocess.run(['perl', '-e', driver, filename, kind, harness],
+                              cwd=self.directory, capture_output=True, check=False)
+
+    def test_local_application_output_preserves_literal_path_and_bytes(self):
+        filename = "a file with 'quotes' and spaces.txt"
+        data = b"first\nsecond\x00\xff\r\n"
+        (self.directory / filename).write_bytes(data)
+        result = self.invoke_reader(filename)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, data)
+
+    def test_empty_local_file_is_valid_for_both_roles(self):
+        (self.directory / 'empty').touch()
+        for kind in ('application_output', 'expected_output'):
+            with self.subTest(kind=kind):
+                result = self.invoke_reader('empty', kind)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b'')
+
+    def test_missing_local_file_is_error(self):
+        result = self.invoke_reader('absent')
+        self.assertEqual(result.returncode, 3)
+        self.assertIn(b'cannot open file absent', result.stderr)
+
+    def test_harness_failure_never_falls_back_to_host(self):
+        (self.directory / 'observed').write_bytes(b'host')
+        for harness in ('FailedHarness', 'UnsupportedHarness'):
+            with self.subTest(harness=harness):
+                result = self.invoke_reader('observed', harness=harness)
+                self.assertEqual(result.returncode, 3)
+                self.assertEqual(result.stdout, b'')
+
+    def test_harness_application_and_local_reference_are_distinct(self):
+        (self.directory / 'observed').write_bytes(b'host')
+        result = self.invoke_reader('observed', harness='WorkingHarness')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b'remote\n')
+        result = self.invoke_reader('observed', 'expected_output', 'WorkingHarness')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b'host')
+
+
 # The file-comparison test obtains an error from file_content_read() and must
 # not report that error separately from ct_run_complete(). Exercise the actual
 # methods with a small harness and in-memory result recorder, without Docker.

@@ -5,7 +5,9 @@
 semantics for existing CI profiles). Tag names are case-sensitive. Operators
 `NOT`, `AND`, `OR` are case-insensitive and associate with precedence
 `NOT > AND > OR`. Parentheses group expressions. Quote unusual tag names,
-including a tag literally named `AND`, inside the expression.
+including a tag literally named `AND`, inside the expression. Publication and
+audience tags can select different manuals from one version-controlled library,
+alongside CI selections; they are not access-control rules.
 
 Examples:
 

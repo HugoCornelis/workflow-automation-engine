@@ -49,6 +49,9 @@ project launcher symlink, but refuses to replace a regular file or directory.
 It cannot be combined with `--no-engine`. No system-wide installation is
 needed for the launcher, although the engine still requires its dependencies.
 The generic GNU build options are described in [INSTALL](../INSTALL).
+A shared Git checkout of a project configuration can be installed in the same
+way after review; keep machine-specific settings and credentials separate from
+the shared source.
 
 ## Optional implementation links
 
