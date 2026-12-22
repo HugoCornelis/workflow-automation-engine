@@ -149,10 +149,14 @@ python3 configured-workflows/document-workflows.py execute \
     docs/tutorials/vigilia-specification-development.md \
     --tags tutorial --cwd "$workspace" --trusted &&
     test -f "$workspace/manual-html/index.html" &&
-    printf '%s\n' "$workspace/manual-html/index.html"
+    printf 'xdg-open %q\n' "$workspace/manual-html/index.html"
 ```
 
-Vigilia also prints an `xdg-open` command for the generated HTML index. Run it or open the printed absolute path in your browser (for example, with Ctrl+O).
+Vigilia prints an `xdg-open` command as soon as the manual is generated, before
+the product verification in this exercise. The final `printf` repeats the
+shell-quoted command after all tutorial assertions and report checks succeed,
+so it can be copied directly from the end of the console output. Run it or
+open the absolute path in your browser (for example, with Ctrl+O).
 If `xdg-open` fails to handle local files, the browser's own file opener avoids
 relying on desktop file associations. A visible directory under your home also
 avoids private `/tmp` namespaces used by some confined browsers (such as Snap
