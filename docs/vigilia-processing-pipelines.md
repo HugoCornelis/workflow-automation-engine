@@ -1,0 +1,504 @@
+# Vigilia declarative derivation, comparison and rendering pipelines
+
+Status: architectural design and implementation audit; development roadmap D0–D8.
+The current implementation is described separately from proposed behavior. This
+is not a new specification schema or a claim that the proposed capabilities are
+already implemented. The audit is based on the source tree corresponding to
+`132f7b1` (branch `vigilia-semantic-rendering`), after semantic manual rendering
+and console improvements. See [the existing conversion reference](../CONVERSIONS.md)
+for currently available interfaces.
+
+## 1. Purpose and scope
+
+Vigilia captures executable product knowledge: the expected behavior of an
+application, system or component and the procedures for evaluating that behavior.
+For many products, a direct comparison of console output or file contents is
+sufficient. For others, the meaningful observable is obtained by processing the
+application's output or artifacts before comparison. Processing may also be
+useful after comparison, for example to visualize discrepancies or produce a
+human-readable account of behavior.
+
+A timeline is only one possible derived representation. A frequency spectrum,
+statistical distribution, histogram, benchmark table, voltage trace, correlation
+matrix, image or state-transition sequence has the same architectural status.
+The engine should not privilege a particular physical domain, data format or
+application. CPU scheduling is an important existing example, not the definition
+of the generic processing infrastructure.
+
+The intent is to generalize and mature existing capabilities, preserving the
+current conversion contract wherever practical, rather than introduce a competing
+subsystem. The product knowledge base, its reference artifacts, and the processing
+programs or references to their versions can be shared and reviewed in Git.
+Generated documents and observed artifacts are projections or evidence of that
+knowledge, not independent authoritative definitions.
+
+## 2. Operations on product knowledge
+
+Loading and selection are common to inspection, rendering and verification.
+Selection is not a fourth operation of the same kind. The three principal
+operations are:
+
+| Operation | Purpose |
+| --- | --- |
+| Inspection | Examine selected specifications, declarations and their structure. |
+| Rendering | Generate a human-readable representation of selected specifications and, where requested, associated artifacts. |
+| Runtime verification | Execute the tested application, acquire its outputs and evaluate them against the selected specifications. |
+
+Derivation and comparison are infrastructure operations within this model, not
+additional peer modes. A derivation can consume an existing reference or observed
+artifact without executing the application again. Comparison of previously
+recorded outputs is retrospective verification, and must not be described as a
+new application run. Rendering an expected artifact is not proof of compliance.
+The existing `derive` and `timelines-document` commands are useful explicit entry
+points for processing already available data.
+
+Ordinary specification inspection and manual rendering must not execute product
+verification, external testers or actual-result comparison pipelines. The recent
+inspection-boundary fixes enforce this distinction for external testers and
+conversion verification. Explicit reference derivation and optional trusted
+figure generation can execute processing programs, as distinct from executing
+the product under test. Configuration files, executable specifications and
+plugins are trusted inputs, not a sandbox.
+
+## 3. Conceptual processing model
+
+The simplest nontrivial pipeline is:
+
+```text
+Application output or artifact
+            |
+            v
+  Optional derivation steps (A)
+            |
+            v
+      Derived artifact <--- Expected/reference artifact
+            |
+        Comparison
+            |-----------------> Verification outcome
+            v
+  Optional derivation steps (B)
+            |
+            v
+      Further artifacts
+```
+
+A comparison may operate on raw data when no derivation is needed. Derivation
+steps can include removing volatile fields, numerical rounding or quantization,
+normalization, statistical aggregation, binning, filtering or mathematical
+transformations. The comparison can be textual, numerical, statistical or use a
+project-specific algorithm. Rounding is a transformation of values; tolerance
+is a rule for accepting a difference. A comparator may internally round if that
+is part of its explicitly declared policy, but this must not be conflated with
+an independently preserved rounded artifact.
+
+Both A and B may contain zero or more steps. Each may yield artifacts that are
+useful to other applications, whether or not they are verification subjects.
+Preservation and rendering are independent of whether an artifact is compared.
+For example, the original trace, normalized data and a residual plot can all be
+retained even though the comparison uses only one of those representations.
+
+A comparison has two potentially different outputs: its verdict and any
+artifacts it produces (a residual, diff, diagnostic table, etc.). A failed
+comparison may still produce valid and particularly useful diagnostic artifacts.
+Subsequent successful processing must never turn that failed comparison into a
+successful verification. Conversely, an optional rendering failure need not
+mean that the tested product is incorrect; its own failure must be visible.
+
+### 3.1. Multiple pipelines and shared results
+
+One application run can produce several artifacts, and a single artifact can be
+consumed by several processing pipelines. A processing step may also combine
+several artifacts. This naturally yields a directed acyclic graph (DAG), of which
+a linear chain is a special case. This is a conceptual model, not a requirement
+for a graph library, parallel scheduler or a new general-purpose workflow engine.
+Deterministic sequential evaluation of explicit dependencies is sufficient at
+first. There must be no implicit rerun of an application merely because several
+comparisons consume its output.
+
+For example, a sound-processing application may be evaluated in the time and
+frequency domains:
+
+```text
+Observed audio artifact
+          |
+       Decode
+          |
+       Samples --------------------+
+          |                        |
+  Time normalization              FFT
+          |                        |
+   Time comparison           Spectral binning
+   (reference samples)             |
+          |                  Spectrum comparison
+      Residual               (reference spectrum)
+          |                        |
+    Waveform plot            Spectral residual
+                                   |
+                              Spectrum plot
+```
+
+The expected side may be independently derived from committed reference samples,
+from an analytical model or from an explicitly adopted benchmark. The expected
+and observed inputs need not have identical raw formats or transformation
+chains, provided the comparison contract defines compatible representations,
+units and interpretation. Neither expected data nor benchmarks may be silently
+replaced by observed data during verification.
+
+### 3.2. Responsibilities and terminology
+
+| Concept | Responsibility |
+| --- | --- |
+| Acquisition | Capture application output or retrieve a named artifact from its execution environment. |
+| Artifact | A raw, generated, reference or derived entity with a stable logical identity and representation. |
+| Derivation | Transform one or more artifacts into one or more other artifacts. |
+| Comparison | Evaluate an explicitly defined relationship between expected and observed artifacts; produce a verdict and optionally artifacts. |
+| Processing pipeline | A collection of derivations and comparisons with explicit data dependencies. |
+| Preservation | Retain selected artifacts and their provenance for reuse, diagnosis or evidence. |
+| Rendering | Derive or present human-readable representations, such as SVG, HTML or tables. |
+| Publication | Assemble selected rendered representations into documents. |
+
+Rendering an SVG can be implemented as an ordinary derivation; its distinguishing
+feature is intended use, not a separate execution engine. A benchmark is a
+reference artifact designated for comparison, not necessarily a timeline or a
+performance measurement. `workflow` remains responsible for engineering process
+knowledge, such as building and deploying applications and coordinating multiple
+project publications. Vigilia's processing graph belongs to product knowledge:
+it describes how observed behavior is represented and evaluated. Reuse shared
+low-level mechanisms where appropriate, without making Vigilia depend on workflow
+for its verification semantics or duplicating a general-purpose scheduler.
+
+## 4. Audit of the current implementation
+
+### 4.1. Declarative chains and extension programs
+
+Most of the building blocks already exist. The primary implementation is in
+[`bin/vigilia`](../bin/vigilia); the historical numerical and signal comparators
+are in [`perl/Neurospaces/Tester.pm`](../perl/Neurospaces/Tester.pm).
+
+| Existing component | Responsibility and current boundary |
+| --- | --- |
+| `Heterarch::Test::Template` | Flat placeholder interpolation for literal argument vectors, defaults and escaped braces; no general expression language. |
+| `_resolve_conversion_object()` | Resolves an inline `conversion.chain`, then a named declarative chain in `global_conversion_chains`, then a legacy Perl package. |
+| `Heterarch::Test::Conversion::Declarative::chain()` | Lowers declared stages into the base runner's stage representation, checks names/programs/args and adjacent declared `consumes`/`produces` domains. |
+| `Heterarch::Test::Conversion::run()` | Executes sequential external programs, one input and output path per stage, writes descriptors and copies benchmark stages. |
+| `Heterarch::Test::Conversion::LinuxCpu` | Existing CPU-specific chain, optionally annotating ftrace, deriving a canonical CPU timeline and generating SVG. |
+| `_conversion_fetch()` | Retrieves local or remote artifacts using local copy, SSH or a declared stdout/copy transport. |
+| `ct_conversion_verify()` | Acquires observed input, runs a conversion chain, locates a benchmark and compares one derived subject. |
+| `_conversion_subject_stage()` | Resolves one explicit subject or the sole benchmark-marked stage. |
+| `_conversion_run_captured()` | Captures external comparator stdout/stderr and process wait status. |
+| `_conversion_render_stage()` and `harness_command_timelines_document()` | Select one render stage per case and assemble expected/observed HTML views. |
+| `Heterarch::Test::Output::Formatter::Figure` and subclasses | Existing additional figure-generation infrastructure, including `Simple` and Hodgkin-Huxley gate examples. |
+
+The currently supported `conversion:` declaration can already contain external
+programs in any language, named stages, literal argument arrays, input/output
+domain labels, options, output extensions, benchmark and render markers,
+explanatory metadata and tags. Stage domain labels check declared compatibility,
+not the actual contents or schema of the output. Stage tags are descriptor
+metadata, not a general stage-level selection engine. See
+[CONVERSIONS.md](../CONVERSIONS.md) for the actual field definitions and examples.
+
+The plugin contract is a strong foundation. Processing programs are located
+beside Vigilia or on `PATH`; they can be independently developed and tested.
+Vigilia need not embed an FFT, statistical package or plotting library. Generic
+execution should nevertheless require explicit argument vectors, check process
+status and verify declared outputs; legacy shell-based transport remains a
+trusted compatibility interface.
+
+### 4.2. Artifact acquisition and preservation
+
+`actual.fetch` supports multiple transfers, with exactly one entry designated as
+the input of the sequential chain. Other retrieved files can be used as siblings
+or passed through options; they are not yet first-class named dependencies.
+The default fetch convention is a trace and log pair. Custom domains should
+supply explicit fetch declarations instead of inheriting that CPU convention.
+
+The runner writes outputs under `derived-and-generated/<mirror>/<stage>/` with
+`descriptor.yml` files. Descriptors carry descriptions, explanations,
+documentation, tags and benchmark metadata. Benchmark stages are also copied
+under `benchmarks/<mirror>/<stage>/`. Runtime observed artifacts are currently
+placed beneath the reporting directory's `timeline-actual/` subtree, with their
+own derived and benchmark copies. Those copies are not adoption of committed
+references. The naming and copying policies should become explicit and generic.
+
+This is already useful artifact preservation, but not a full provenance model:
+artifacts lack independent stable identifiers, explicit producer/consumer edges,
+content validation, complete process metadata and configurable retention. The
+outer evidence sealing mechanism hashes regular files in the evidence directory;
+this does not by itself establish which processing step produced a file or
+whether a stale file was mistaken for a newly generated output.
+
+### 4.3. Comparison mechanisms
+
+Native assertions already support literal and exact output, regex and general
+Expect arguments, literal alternatives, file content, shell-generated expected
+output, object methods, external testers and exit status. The historical
+`Heterarch::Test::CommandTest::Interactive::_prepare_run()` also processes a
+`shell` clause before comparison. These mechanisms should remain available for
+simple specifications; a pipeline must not be mandatory for a direct assertion.
+
+`Neurospaces::Tester::Comparators::numerical()` implements the historical text
+and numeric fallback. It extracts numbers and compares text after whitespace
+removal. Numeric differences are accepted up to approximately 0.1% of the first
+value. It also shifts leading entries to align unequal-length sequences. The
+intended shift bound is suspect: counters initialized to five are incremented
+while the rejection condition checks whether they are negative. Establish the
+actual compatibility contract with targeted tests before changing this behavior.
+New numerical comparison policies should not silently discard unmatched values.
+
+A declarative conversion can supply a comparator program and argument templates
+using `{expected}`, `{actual}` and `{tolerance_file}`. Vigilia can pass a YAML
+policy without interpreting its domain-specific keys. The legacy default is
+`cpu_timeline_compare` with millisecond tolerance flags. This should remain a
+CPU-specific compatibility default, not the implicit comparator for arbitrary
+representations. Currently all nonzero wait statuses from the external comparator
+are reported as differences beyond tolerance; process startup, signals and
+execution errors are not distinguished from a valid negative comparison.
+
+### 4.4. Lifecycle, graph and rendering gaps
+
+The most important defect is the placement of conversion verification in
+`Heterarch::Test::CommandDefinition::cd_run()` (the `cd_run` traversal in
+`bin/vigilia`). It calls `ct_run_complete()` first and `ct_conversion_verify()`
+only afterwards for started runtime assertions. `ct_run_complete()` already
+performs exit-status checking, error reporting, structured assertion recording,
+context finalization and completion counting. A subsequent comparison mismatch
+can therefore leave a recorded passed assertion plus a separate error. This
+must be corrected before making stronger assurance claims about derived behavior.
+Conversion work must also be included in the applicable assertion duration and
+must not run for excluded, disabled or inspection-only assertions.
+
+The base runner uses a single `current_input` variable. It executes the entire
+chain (including figure generation) before `ct_conversion_verify()` compares one
+subject. Several benchmark stages can be declared, but a single comparison
+subject is resolved. There is no native branching, multi-input stage, comparison
+node or post-comparison dependency on a produced residual. These are extensions
+of the existing runner, not reasons to discard the current schema.
+
+The expected/observed HTML publisher already embeds several media types (SVG,
+raster images, HTML and PDF), but chooses the first render-marked stage and may
+fall back to recursive filename matching. That lookup can select an ambiguous
+artifact. Multiple rendered outputs and explicit producer identities are needed.
+`derive` and `timelines-document` walk conversion cases using their own traversal;
+selection and effective tag semantics should be audited against ordinary native
+selection before using them for publication. Reference derivation is explicit,
+but the adoption of newly derived benchmark files needs a distinct reviewable
+operation. Do not equate generation of references with approval of references.
+
+### 4.5. CPU scheduling baseline and naming
+
+The existing domain utilities are `ftrace_2_annotated`, `cpu_trace_2_timeline`,
+`cpu_timeline_compare` and `cpu_timeline_2_figure`. The first preprocesses traces,
+the second emits a canonical tabular representation, the third compares it with
+tolerances, and the fourth produces a graphical view. See the
+[CPU timeline format](cpu_trace_2_timeline.md).
+
+The audited self-tests give the following baseline (executed directly against
+the reconstructed tree; not a native end-to-end conversion test):
+
+| Utility | Result |
+| --- | --- |
+| `ftrace_2_annotated --selftest` | Pass: header, ordering, annotation. |
+| `cpu_trace_2_timeline --selftest` | Gap-log pass; ftrace fails with headers but no rows. |
+| `cpu_timeline_compare --selftest` | Pass: identical, within and outside tolerance. |
+| `cpu_timeline_2_figure --selftest` | Pass: Gantt and gap bar figures. |
+
+The ftrace fixture uses `setup_new_rt_entity` events while the parser recognizes
+`arinc653_*` statistic events for period boundaries. Determine whether the
+fixture should be updated, support for old events restored, or a more generic
+input adapter introduced. A one-time release event is not automatically
+semantically equivalent to recurring period data. Do not fix this by broadening
+a regex without checking timestamp and period semantics against real fixtures.
+
+Use domain-neutral terminology in generic interfaces, descriptors, internal
+variables, diagnostics, output locations and format identifiers. The current
+converter emits `# timeline v1`, not `# arinc653-timeline v1`. ARINC 653 remains
+relevant when documenting the concrete source dialect, test application or
+literal trace-event names. Do not rename external event tokens or break existing
+input data merely to change terminology. Isolate dialect-specific parsing in the
+appropriate adapter; introduce explicit format versions or compatibility aliases
+where needed. Existing `linux-cpu-timeline`, `timeline-actual` and
+`timelines-document` interfaces deserve migration/compatibility decisions, not
+uncoordinated renaming. CPU timelines are still an appropriate domain name.
+
+## 5. Target contracts and design decisions
+
+The following contracts are proposed. They are acceptance criteria for the
+subsequent implementation phases, not current public API guarantees.
+
+### 5.1. Artifacts and dependencies
+
+Use stable logical names scoped to a specification/run, distinct from physical
+paths and content hashes. Every declared output has a unique producer, and a
+consumer refers to a named output or an explicit source. A source may be captured
+stdout, a file in a harness, a local reference or an explicitly supplied artifact.
+Validate the graph before executing any of its programs: missing references,
+cycles, duplicate producers, incompatible declared representations, unsafe
+paths, malformed arguments and ambiguous outputs must be rejected. Paths must
+not escape their allocated workspace. Use fresh per-run/stage locations; reject
+missing declared output even on successful process exit. Empty artifacts are
+valid where the comparison contract permits them. Preserve deterministic order
+for independent nodes initially; parallelism is not a requirement.
+
+### 5.2. Comparison and continuation
+
+A comparison consumes declared actual and reference artifacts, a comparison
+policy and optionally additional input data. It yields an unambiguous verdict,
+and can publish one or more diagnostic artifacts. Define status conventions at
+the external program boundary; do not assume all existing comparators already
+implement a new exit-code protocol. Explicitly classify a mismatch as an
+assertion failure and a failed acquisition, missing required output or execution
+failure as an error. Reconcile outcomes with native `passed`, `failed`, `error`
+and skipped/not-run semantics without inflating the selected assertion count.
+
+| Prior outcome | Proposed continuation behavior |
+| --- | --- |
+| Derivation succeeded | Run dependent operations when inputs are available. |
+| Derivation failed | Block consumers of missing outputs; retain valid diagnostics. |
+| Comparison passed | Continue declared subsequent operations. |
+| Comparison mismatch | Preserve failure; permit declared diagnostic/rendering steps consuming available artifacts. |
+| Comparator failed to execute | Preserve error; run only operations whose dependencies and policy allow it. |
+| Independent branch | May continue subject to explicit policy, without hiding earlier failures. |
+
+Specify whether an output is required for verification or optional for
+presentation. Optional presentation failure must be reported separately; a
+required processing failure must not be masked. Preserve mismatch versus error
+and partial outcomes, including cancellation. Do not finalize a passed native
+assertion before its required comparison results are known.
+
+### 5.3. Numerical semantics
+
+Make comparison policy explicit, including absolute/relative tolerances,
+reference scale, rounding rules, units, ordering/alignment, missing data,
+non-finite values, empty inputs and shape/length differences. For statistical
+comparison specify the statistic, bin edges or sampling assumptions and the
+acceptance criterion. Numerical rounding and transformations can be independently
+materialized or embedded in a documented comparator policy. Preserve the raw
+artifact where useful for review. Avoid changing legacy comparison defaults
+until compatibility tests and migration guidance exist.
+
+### 5.4. Evidence and publication
+
+Associate preserved outputs with source and producer identifiers, specification
+context and revision, command and parameters, program identity, timing, outcome
+and hashes. Record acquisition, derivation and comparison failures even when
+no output is produced. Required artifacts and outcomes must be recorded before
+native evidence is finalized; integrate with the existing result journal,
+JUnit, requirements traceability and independent sealing/verification. Maintain
+schema compatibility or introduce explicitly versioned records. A content hash
+supports integrity, not truth of a numerical transformation or authenticity
+without additional trust evidence. Define retention policies for large inputs and
+intermediates; retain the identity and disposition of deliberately omitted data.
+
+Rendering can produce expected-behavior documents from references or observed
+behavior documents from a particular run. Render multiple artifacts, including
+residuals and tables, with explicit identities and media types; avoid ambiguous
+filename searching. Use the same specification and tag selection for different
+publication audiences. Keep observed artifacts distinct from normative product
+knowledge. Publication is not access control; review untrusted/active content,
+SVG/HTML, credentials, personal data and confidential artifacts before publishing.
+See [specification manuals](vigilia-specification-manuals.md) and
+[evidence integrity](vigilia-evidence-integrity.md).
+
+### 5.5. Illustrative target declaration (not implemented syntax)
+
+The example below describes desired capabilities, not a schema to adopt as-is.
+Evaluate extending `conversion:` and lowering legacy chains to the common model
+before introducing any new top-level key. Explicit named inputs and outputs,
+comparisons at arbitrary dependency positions and diagnostic continuation are
+the essential properties; final field names are deliberately undecided.
+
+```yaml
+# Design sketch only; not a runnable Vigilia specification.
+processing:
+  inputs:
+    waveform: { application_output_file: generated/audio.wav }
+    reference_samples: { reference_file: references/samples.csv }
+    reference_spectrum: { reference_file: references/spectrum.csv }
+  steps:
+    - name: decode
+      program: audio_decode
+      inputs: [waveform]
+      outputs: [samples]
+    - name: time-domain-comparison
+      compare:
+        actual: samples
+        expected: reference_samples
+        tolerance: { absolute: 0.001 }
+      outputs: [time_residual]
+    - name: frequency-transform
+      program: audio_fft
+      inputs: [samples]
+      outputs: [spectrum]
+    - name: frequency-domain-comparison
+      compare:
+        actual: spectrum
+        expected: reference_spectrum
+        tolerance: { relative: 0.01 }
+      outputs: [spectral_residual]
+    - name: residual-figure
+      program: spectrum_2_figure
+      inputs: [spectral_residual]
+      outputs: [residual.svg]
+      render: { media_type: image/svg+xml }
+      # Continuation after a mismatch must be explicit in the final contract.
+```
+
+## 6. Implementation roadmap D0–D8
+
+This is the next high-priority development cycle. The initial documentation and
+static audit are recorded here. D0's baseline regression and ftrace correction
+are still outstanding; they must be completed before or as the first separate
+commits of D1. Documentation of the audit alone is not baseline validation.
+Each phase should be delivered as reviewable Git commits, with unit tests and
+native Vigilia specifications appropriate to the change, followed by local
+smoke/regression validation and relevant hosted full-profile checks. Keep
+compatibility fixtures throughout the migration.
+
+| Phase | Objective | Acceptance criteria |
+| --- | --- | --- |
+| D0 | Baseline audit and stabilization | Inventory public/legacy contracts; correct ftrace fixture/parser on justified semantics; verify converter and template self-tests; native domain-neutral chain from reference derivation through comparison and publication; test malformed declarations, missing artifacts and selection boundaries. |
+| D1 | Integrate verification lifecycle | Required conversions/comparisons complete before assertion recording and context release; passed/failed/error distinguished; journal, JUnit, counters and requirements agree; runtime only; preserve existing direct assertions and interruption semantics. |
+| D2 | Generalize conversion contract | Domain-neutral identifiers and diagnostics; isolate CPU-specific defaults; explicit artifact identity and validated stage declarations; retain existing chain syntax and compatibility names; consider extracting generic Perl module with installed/source parity. |
+| D3 | Comparisons and post-comparison derivations | Multiple comparison points, structured verdicts and optional comparison artifacts; continuation after mismatch and blocking after unavailable input; deterministic behavior and no verdict masking. |
+| D4 | Branching and multi-input processing | Explicit named dependencies and multiple inputs/outputs, validation before execution, shared results from one application run, deterministic order and independent branch outcomes. |
+| D5 | Reusable transformations and comparators | Representative filtering, quantization, statistics/binning, mathematical transforms and textual/numerical comparison with explicit policy; independent utility tests; legacy numerical comparator audit and migration plan. |
+| D6 | Preservation, provenance and reproducibility | Named artifacts and stage outcomes tied to current run/revision, hashes, retention and failure metadata; integrate independent validators and sealing without conflating integrity with correctness. |
+| D7 | Generalized rendering and publication | Multiple expected/observed/diagnostic representations, explicit media types and artifact lookup; domain-neutral publication interface with legacy alias; align selection with native tag queries and semantic manuals. |
+| D8 | Tutorials and end-to-end demonstrations | Executable, tagged CPU scheduling, signal/audio and statistical examples; positive, negative and recovery cases; demonstrate shared inputs, multiple comparisons, post-comparison artifacts and publication. |
+
+D0–D2 establish correctness and compatibility boundaries; D3–D4 extend the
+processing model; D5–D8 mature its usable applications. Provenance hooks and
+artifact identity must be considered from D1/D2 onward, even though comprehensive
+preservation and evidence integration are D6. Avoid implementing parallelism,
+a new plugin language, an unrestricted expression evaluator or a second generic
+engineering orchestration engine as prerequisites.
+
+### 6.1. Representative end-to-end acceptance fixtures
+
+| Fixture | What it demonstrates |
+| --- | --- |
+| CPU scheduling | Current trace dialects and gap-log inputs, canonical timeline, quantization/tolerance distinction, SVG publication, backward compatibility. |
+| Audio/signal processing | One application result, decoded samples and frequency transform, independent comparisons in both domains, diagnostic residuals after mismatch. |
+| Statistical data | Filtering volatile fields, statistics and binning, policy-controlled numerical comparison, graphical or tabular rendering and retained intermediate artifacts. |
+
+Use deterministic synthetic input for baseline tests, and version representative
+real input fixtures where redistribution is appropriate. Positive and negative
+cases should cover comparator mismatch, missing inputs, converter execution
+failure, malformed outputs, stale output rejection, dependency blocking, optional
+render failure, cancellation and tag exclusion. Runtime assertions, selected
+manual counts and observed-artifact publications must remain distinguishable.
+The offline utility self-tests are necessary but not sufficient: the native
+specification must exercise the complete lifecycle and independent report checks.
+
+## 7. Relationship to the wider development plan
+
+This cycle supersedes the narrower timeline-maturation initiative. After it,
+continue provider-independent automated publication of process and product
+manuals, native workflow tagging and Boolean selection, tag-selected process
+manuals, provider JUnit visualization/documentation links and the native workflow
+execution lifecycle API. Those projects remain distinct; D7 prepares the product
+artifact side of publication without requiring a hosting-provider integration.
+The [CI integration audit](ci-engine-integration-audit.md) records the broader
+roadmap. The current local smoke/regression results for the preceding console
+changes are not hosted full-profile validation or evidence that D0–D8 have been
+implemented.

@@ -1,5 +1,11 @@
 # Declarative conversions — adding a domain without touching vigilia
 
+This reference describes the currently implemented sequential conversion interface.
+For the domain-neutral architectural model, implementation audit, and proposed
+branching derivation/comparison/renderer pipelines, see the
+[processing architecture and roadmap](docs/vigilia-processing-pipelines.md).
+The proposed graph features are not yet part of this interface.
+
 vigilia can turn a captured test result into a *benchmark* and a *figure*, compare
 a fresh run against the benchmark within tolerance, and assemble expected/actual
 HTML documents — all driven by data in your specifications plus small external
@@ -22,7 +28,11 @@ wherever the run produced it. Each piece is declared; the engine stays generic.
 - A **comparator** takes `--expected`/`--actual` (and whatever tolerance you wire)
   and exits **0 within tolerance, non-zero beyond**; its stdout/stderr is the report.
 
-The engine never interprets your data formats or tolerance keys.
+With an explicitly declared comparator argument vector, the engine passes the
+comparison policy to the external program without interpreting its domain-specific
+keys. The legacy CPU comparator defaults are described below. The entire chain
+currently runs before its single runtime comparison; post-comparison steps and
+branching are development objectives.
 
 ## The `conversion:` block
 
@@ -85,7 +95,7 @@ Plain interpolation only — no expressions, no conditionals, no iteration:
 
 ### Compare
 
-Omit `compare` to use the built-in `cpu_timeline_compare` (`--default-ms` /
+For the CPU timeline domain, omit `compare` to use the default `cpu_timeline_compare` (`--default-ms` /
 `--column-ms` from `tolerance`). For a new domain, declare `compare.program` and
 pass tolerance as a file: reference `{tolerance_file}` in `args` and vigilia writes
 the whole `tolerance:` subtree to a YAML file and substitutes its path — it never
@@ -110,6 +120,15 @@ else a local copy.
   3-wire compare.
 - `vigilia timelines-document --output-directory <dir>` — write expected/actual HTML
   documents, embedding each case's render artifact by its media type.
+
+The current comparator contract treats nonzero process status as a failed
+comparison, without reliably distinguishing an execution failure from a
+behavioral mismatch. The current benchmark and rendering commands have their
+own specification traversal; do not assume complete parity with native tag
+selection. Generate reference benchmarks explicitly in a separate workspace,
+review them before adopting them, and do not overwrite committed references
+from observed test results. See the [audit](docs/vigilia-processing-pipelines.md#44-lifecycle-graph-and-rendering-gaps)
+for these and other current limitations.
 
 ## Checklist for a new domain
 
