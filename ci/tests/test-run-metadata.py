@@ -113,11 +113,38 @@ class RunMetadataTest(unittest.TestCase):
         env["PERL5LIB"] = str(self.directory / "stale") + (
             os.pathsep + env["PERL5LIB"] if env.get("PERL5LIB") else ""
         )
+        # Provenance is independent of the application's evolving help pages.
+        # Execute a real native assertion from a disposable specification
+        # library, retaining the source checkout as the working directory.
+        specifications = self.directory / "specifications"
+        specifications.mkdir()
+        (specifications / "recorder.module.yml").write_text("""---
+name: recorder.module.yml
+description: Recorder provenance fixture
+command_definitions:
+  - command: /bin/printf
+    arguments: ['%s', 'recorder-probe']
+    command_tests:
+      - description: Verify the native recorder probe
+        read: {exact: recorder-probe}
+        exit_code: 0
+        timeout: 5
+""")
+        env["VIGILIA_RECORDER_FIXTURE_ROOT"] = str(self.directory)
+        env["NEUROSPACES_HARNESS_OPTION_EMAIL"] = "0"
+        config = self.directory / "vigilia.config"
+        config.write_text('''return {
+    core_directory => './',
+    tests_directory => "$ENV{VIGILIA_RECORDER_FIXTURE_ROOT}/specifications",
+    package => {name => 'recorder-provenance-fixture', version => 'test'},
+};
+''')
         report = self.directory / "real-vigilia-report"
         report.mkdir()
         result = subprocess.run(
             [str(ROOT / "bin" / "vigilia"),
-             "--module", "20_vigilia/10_help/summary.yml",
+             "--config-filename", str(config),
+             "--module", "recorder.module.yml",
              "--reporting-directory", str(report),
              "--console-type", "linear", "--output-xml-junit"],
             capture_output=True, text=True, cwd=ROOT, env=env, check=False,
@@ -125,6 +152,9 @@ class RunMetadataTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout[-3000:])
         self.assertNotIn("STALE RESULT RECORDER LOADED", result.stderr)
         self.assertEqual(json.loads((report / "run.json").read_text())["exit_code"], 0)
+        records = [json.loads(line) for line in (report / "results.jsonl").read_text().splitlines()]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["status"], "passed")
         self.assertEqual(invoke_validator(report / "run.json").returncode, 0)
 
     def test_git_source_and_actual_executor_digest(self):
