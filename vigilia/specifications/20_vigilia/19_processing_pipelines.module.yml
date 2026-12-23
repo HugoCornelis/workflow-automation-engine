@@ -13,6 +13,8 @@ documentation:
     declarations, legacy CPU compatibility and case-specific publication lookup.
     Exercise ordered comparison checkpoints, comparison-generated artifacts,
     post-comparison diagnostics, explicit continuation and domain inspection.
+    Verify named artifact graphs, multiple sources and outputs, dependency
+    validation, independent failure propagation and the checked-in example.
 command_definitions:
   - description: Exercise the production processing pipeline and native CLI
     command: python3 ci/tests/test-vigilia-processing.py --native

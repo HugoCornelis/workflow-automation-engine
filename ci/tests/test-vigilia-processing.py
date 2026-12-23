@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -879,6 +880,26 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             checker = ProcessingTests(); checker.fixture = f; checker.assert_evidence('passed')
             self.assertEqual(next(f.report.rglob('combined/reference.txt')).read_text(), 'expected\nexpected\nextra\n')
+
+    def test_native_checked_in_graph_example(self):
+        with tempfile.TemporaryDirectory() as work:
+            example = Path(work) / 'example'
+            shutil.copytree(ROOT / 'examples/processing-graph', example)
+            def invoke(*args):
+                return run([ROOT / 'bin/vigilia', *args], cwd=example,
+                           env=dict(os.environ, NEUROSPACES_HARNESS_OPTION_EMAIL='0'))
+            p = invoke('--show-domains', '--reporting-directory', 'inspect')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn('offset\nresidual-summary\nsample-residual\nsample-subsequence\nsample-total\nsamples', p.stdout)
+            self.assertFalse((example / 'observed.txt').exists())
+            p = invoke('derive', '--output-directory', 'vigilia')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            p = invoke('--console-type', 'linear', '--reporting-directory', 'report', '--output-xml-junit')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            xml = ET.parse(example / 'report/junit.xml').getroot()
+            self.assertEqual((xml.get('tests'), xml.get('failures'), xml.get('errors')), ('1', '0', '0'))
+            self.assertEqual(next((example / 'report').rglob('total/reference.txt')).read_text(), '20\n')
+            self.assertEqual(next((example / 'report').rglob('residual-total/reference.txt')).read_text(), '0\n')
 
     def test_template_selftest(self):
         p = run([ROOT / 'bin/vigilia', 'template-selftest'])

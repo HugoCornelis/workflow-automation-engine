@@ -85,6 +85,11 @@ EXTRA_DIST = \
 	ci/tests/test-technical-tutorials.py \
 	ci/tests/test-vigilia-manual-rendering.py \
 	ci/tests/test-vigilia-processing.py \
+	examples/processing-graph/vigilia.config \
+	examples/processing-graph/processing.py \
+	examples/processing-graph/reference.txt \
+	examples/processing-graph/reference-offset.txt \
+	examples/processing-graph/vigilia/specifications/graph.module.yml \
 	docs/workflow-local-stage-execution.md \
 	configured-workflows/automation-bash-completion.sh \
 	configured-workflows/automation-commands \

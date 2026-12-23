@@ -1,0 +1,61 @@
+---
+name: graph.module.yml
+description: Branching sample characterization
+tags: [example]
+command_definitions:
+  - command: python3 processing.py produce
+    description: Generate a sample sequence and an independent offset
+    command_tests:
+      - description: Verify the two representations and produce a diagnostic
+        exit_code: 0
+        conversion:
+          id: sample-characterization
+          input: reference.txt
+          source_domain: samples
+          sources:
+            offset:
+              input: reference-offset.txt
+              produces: offset
+          graph:
+            # Declaration order is intentionally not dependency order.
+            - name: combine
+              program: python3
+              inputs:
+                even: {artifact: even-samples, consumes: sample-subsequence}
+                odd: {artifact: odd-samples, consumes: sample-subsequence}
+                offset: {artifact: offset, consumes: offset}
+              outputs:
+                total: {produces: sample-total, extension: txt, benchmark: true}
+              args: [processing.py, combine, '{input.even}', '{input.odd}', '{input.offset}', '{output.total}']
+            - name: split
+              program: python3
+              inputs:
+                data: {artifact: source, consumes: samples}
+              outputs:
+                even-samples: {produces: sample-subsequence, extension: txt, benchmark: true}
+                odd-samples: {produces: sample-subsequence, extension: txt}
+              args: [processing.py, split, '{input.data}', '{output.even-samples}', '{output.odd-samples}']
+            - name: diagnose
+              observed_only: true
+              program: python3
+              inputs:
+                differences: {artifact: sample-check, consumes: sample-residual}
+              outputs:
+                residual-total: {produces: residual-summary, extension: txt}
+              args: [processing.py, summarize, '{input.differences}', '{output.residual-total}']
+          actual:
+            fetch:
+              - {from: observed.txt, to: observed.txt, input: true}
+              - {from: observed-offset.txt, to: offset.txt, source: offset}
+          comparisons:
+            - name: sample-check
+              subject: even-samples
+              program: python3
+              args: [processing.py, residual, '{expected}', '{actual}', '{output}']
+              output: {produces: sample-residual, extension: txt}
+              on_mismatch: continue
+            - name: total-check
+              subject: total
+              program: cmp
+              args: ['{expected}', '{actual}']
+          on_error: continue-independent
