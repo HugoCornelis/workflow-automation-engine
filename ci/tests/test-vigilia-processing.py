@@ -870,6 +870,8 @@ use strict;
 use warnings;
 use JSON::PP;
 use Neurospaces::Tester::Processing ();
+# The extracted conversion packages also reference the runtime configuration.
+our $global_config = {};
 our $global_conversion_type_2_package = {'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu'};
 our $global_conversion_chains = { reusable => [ {name => 'one', program => 'never-execute',
     consumes => 'input-domain', produces => 'text', args => []} ] };
