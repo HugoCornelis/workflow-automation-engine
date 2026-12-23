@@ -563,6 +563,9 @@ use warnings;
 use IO::File;
 use IO::Handle;
 my ($dir, $option_console_type, $pause) = @ARGV;
+# Exercise default SIGINT handling even when the test launcher inherited
+# SIG_IGN (for example from a non-interactive background shell).
+$SIG{'INT'} = 'DEFAULT';
 my $global_fd_output;
 my $global_console_width = 120;
 my $global_test_report = { description => { package => { name => 'fixture' } } };
@@ -606,6 +609,7 @@ sub run_fixture {
     $reporter->report_test_completed();
     $reporter->report_message_end('message_command', 'End of fixture');
     if ($pause) { sleep 30; }
+    $reporter->report_run_summary(3, '2026-12-23 21:28:42', '2026-12-23 21:35:34');
     $reporter->end();
     Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 }
@@ -637,11 +641,20 @@ class TestConsoleLayoutTests(unittest.TestCase):
                 self.assertIn('Activity: Starting Docker build attempt 1', [line.strip() for line in lines])
                 self.assertIn('Activity: Recording Docker build provenance', [line.strip() for line in lines])
                 self.assertIn('Activity: End of fixture', [line.strip() for line in lines])
+                summary = [line.strip() for line in lines]
+                activity = summary.index('Activity: Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)')
+                self.assertEqual(summary[activity + 1:activity + 3], [
+                    'Started at: 2026-12-23 21:28:42',
+                    'Finished at: 2026-12-23 21:35:34',
+                ])
                 if mode == 'multiplexer':
                     transcript = (Path(directory) / 'linear_log.txt').read_text()
                     self.assertIn('Starting Docker build attempt 1', transcript)
                     self.assertIn('Recording Docker build provenance', transcript)
                     self.assertNotIn('test(s) executed;', transcript)
+                    self.assertIn('Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)\n'
+                                  ' Started at: 2026-12-23 21:28:42,\n'
+                                  'Finished at: 2026-12-23 21:35:34.\n', transcript)
 
     def test_linear_output_is_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -654,6 +667,9 @@ class TestConsoleLayoutTests(unittest.TestCase):
             self.assertIn(b'*** Error 1: deliberate error', result.stdout)
             self.assertNotIn(b'Information:', result.stdout)
             self.assertNotIn(b'Activity:', result.stdout)
+            self.assertIn(b'Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)\n'
+                          b' Started at: 2026-12-23 21:28:42,\n'
+                          b'Finished at: 2026-12-23 21:35:34.\n', result.stdout)
 
 
     def terminal_output(self, mode, interrupt):
@@ -684,6 +700,9 @@ class TestConsoleLayoutTests(unittest.TestCase):
                     # Wait until the Activity row has been printed and the
                     # renderer has returned the cursor to its origin.
                     if interrupt and not sent and b'End of fixture\r' + b'\x1b[A' * 9 in output:
+                        # Give the fixture time to leave its flushed output
+                        # operation and enter the deliberate idle period.
+                        time.sleep(0.05)
                         process.send_signal(signal.SIGINT)
                         sent = True
                 else:
@@ -707,9 +726,9 @@ class TestConsoleLayoutTests(unittest.TestCase):
         for mode in ('status', 'multiplexer'):
             with self.subTest(mode=mode):
                 output = self.terminal_output(mode, interrupt=True)
-                # Last Issue is row 11, and the cursor is back on row zero.
-                # Move to row 12 without clearing the recorded diagnostics.
-                self.assertTrue(output.endswith(b'\r' + b'\r\n' * 12), output)
+                # Last Issue is row 13, and the cursor is back on row zero.
+                # Move to row 14 without clearing the recorded diagnostics.
+                self.assertTrue(output.endswith(b'\r' + b'\r\n' * 14), output)
                 self.assertIn(b'Last Issue:', output)
                 self.assertNotIn(b'Finished: Done', output)
 
@@ -718,6 +737,15 @@ class TestConsoleLayoutTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 output = self.terminal_output(mode, interrupt=False)
                 self.assertTrue(output.endswith(b'Finished: Done\r\n'), output)
+                # Each summary field occupies a distinct physical row and
+                # returns the cursor to the origin before the next update.
+                for row, message in (
+                    (9, b'   Activity: Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)'),
+                    (10, b' Started at: 2026-12-23 21:28:42'),
+                    (11, b'Finished at: 2026-12-23 21:35:34'),
+                ):
+                    self.assertIn(b'\r\n' * row + b'\x1b[2K\r' + message
+                                  + b'\r' + b'\x1b[A' * row, output)
 
 class LiveReportingTest(unittest.TestCase):
     def setUp(self):

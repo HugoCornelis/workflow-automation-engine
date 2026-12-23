@@ -309,23 +309,35 @@ my $global_console_window_configuration
                                  "line_number" => 9,
                                  "prompt" => "   Activity: ",
                                 },
+             "message_started_at" => {
+                                    "formatter" => "cw_note",
+                                    "length" => $global_console_width,
+                                    "line_number" => 10,
+                                    "prompt" => " Started at: ",
+                                   },
+             "message_finished_at" => {
+                                     "formatter" => "cw_note",
+                                     "length" => $global_console_width,
+                                     "line_number" => 11,
+                                     "prompt" => "Finished at: ",
+                                    },
 	     "message_warning" => {
 				   "formatter" => "cw_note",
 				   "length" => $global_console_width,
-				   "line_number" => 10,
+				   "line_number" => 12,
 				   "prompt" => "    Warning: ",
 				  },
 	     "message_error" => {
 				 "formatter" => "cw_note",
 				 "length" => $global_console_width,
-				 "line_number" => 11,
+				 "line_number" => 13,
 				 "prompt" => " Last Issue: ",
 				},
 	     "end" => {
 		       "enabled" => "yes",
 		       "formatter" => "cw_note",
 		       "length" => $global_console_width,
-		       "line_number" => 12,
+		       "line_number" => 14,
 		       "prompt" => "   Finished: ",
 		      },
 	    }, "Heterarch::Test::Reporting::ConsoleWindow");
@@ -9352,13 +9364,10 @@ sub ex_terminate
 
     my $reporter = $execution_context->{reporter};
 
-    my $outcomes = $reporter->outcome_counts();
-
-    $reporter->report_message("message_info", "
-Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $outcomes in total)
- Started at: $global_test_report->{global}->{time_start},
-Finished at: $global_test_report->{global}->{time_end}.
-");
+    $reporter->report_run_summary(
+        $global_test_report->{global}->{test_counters}->{current}->{command_test},
+        $global_test_report->{global}->{time_start},
+        $global_test_report->{global}->{time_end});
     # $reporter->report_message("message_info", "$report_text\n");
 
     #! this could be an error message
@@ -15363,6 +15372,19 @@ sub outcome_counts
     return format_outcome_counts($self->get_error_count(), $self->get_failure_count());
 }
 
+# Keep the structured completion summary separate from ordinary activity
+# messages, whose single-line preview deliberately flattens newlines.
+sub report_run_summary
+{
+    my ($self, $tests, $started_at, $finished_at) = @_;
+    my $outcomes = $self->outcome_counts();
+    $self->report_message("message_info", "
+Total of $tests test(s) (encountered $outcomes in total)
+ Started at: $started_at,
+Finished at: $finished_at.
+");
+}
+
 sub outcome_label
 {
     my ($arguments) = @_;
@@ -16570,6 +16592,13 @@ sub report_test_completed
 }
 
 
+sub report_run_summary
+{
+    my ($self, @summary) = @_;
+    $_->report_run_summary(@summary) for @{$self->{reporters}};
+}
+
+
 sub report_progress
 {
     my $self = shift;
@@ -16655,6 +16684,22 @@ sub message
     $type = 'message_activity'
         if $type eq 'message_info' && exists $self->{configuration}->{message_activity};
     $self->SUPER::message($type, $arguments);
+}
+
+sub report_run_summary
+{
+    my ($self, $tests, $started_at, $finished_at) = @_;
+    # Other console layouts retain their original presentation.
+    return $self->SUPER::report_run_summary($tests, $started_at, $finished_at)
+        unless exists $self->{configuration}->{message_started_at}
+            && exists $self->{configuration}->{message_finished_at};
+
+    my $outcomes = $self->outcome_counts();
+    $self->message('message_activity', {
+        message => "Total of $tests test(s) (encountered $outcomes in total)",
+    });
+    $self->message('message_started_at', { message => $started_at });
+    $self->message('message_finished_at', { message => $finished_at });
 }
 
 sub _report_test_counts
