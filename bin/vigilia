@@ -17001,7 +17001,8 @@ sub _resolve_conversion_object
 	return (undef, "conversion: $@") if $@;
 
 	# build the chain now so a malformed chain fails here, not mid-run
-	eval { $object->chain(); 1; } or return (undef, "conversion: $@");
+	eval { $object->{comparison_plan} = Neurospaces::Tester::Processing::comparison_plan($conversion, $object->chain()); 1; }
+            or return (undef, "conversion: $@");
 
 	return ($object, undef);
     }
@@ -17016,7 +17017,8 @@ sub _resolve_conversion_object
 
 	return (undef, "conversion: $@") if $@;
 
-	eval { $object->chain(); 1; } or return (undef, "conversion: $@");
+	eval { $object->{comparison_plan} = Neurospaces::Tester::Processing::comparison_plan($conversion, $object->chain()); 1; }
+            or return (undef, "conversion: $@");
 
 	return ($object, undef);
     }
@@ -17029,7 +17031,10 @@ sub _resolve_conversion_object
 	return (undef, "derive: unknown conversion type '$type'");
     }
 
-    return ($package->new({ type => $type, options => $options, }), undef);
+    my $object = $package->new({ type => $type, options => $options, });
+    eval { $object->{comparison_plan} = Neurospaces::Tester::Processing::comparison_plan($conversion, $object->chain()); 1; }
+        or return (undef, "conversion: $@");
+    return ($object, undef);
 }
 
 sub _derive_run_conversion
@@ -17420,7 +17425,11 @@ sub run
 
     my $stem = $run_options->{artifact_stem} // Neurospaces::Tester::Processing::artifact_stem($input);
     my $chain = $self->chain();
-    my @artifacts = map { Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $_) } @$chain;
+    my @artifacts;
+    my %produced;
+    my $stopped = 0;
+    # Validate all output paths before invoking any processing programs.
+    my @stage_paths = map { Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $_) } @$chain;
     my $index_path = "$output_base/derived-and-generated$sep/artifact-index.json";
     return "conversion: refusing symlink index $index_path" if -l $index_path;
     if (-e $index_path)
@@ -17433,7 +17442,14 @@ sub run
     foreach my $index (0 .. $#$chain)
     {
         my $stage = $chain->[$index];
-        my $artifact = $artifacts[$index];
+        next if $stage->{observed_only} && !$run_options->{after_stage};
+        if (exists $stage->{input})
+        {
+            $previous = $stage->{input};
+            return "conversion: comparison output '$previous' is unavailable" unless exists $produced{$previous};
+            $current_input = $produced{$previous};
+        }
+        my $artifact = $stage_paths[$index];
         my $stage_name = $artifact->{id};
         my $output_file = "$output_base/$artifact->{path}";
         my $stage_dir = dirname($output_file);
@@ -17461,7 +17477,7 @@ sub run
 	}
 
         return "conversion stage '$stage_name': output '$output_file' is missing or not a regular file"
-            unless -f $output_file;
+            unless -f $output_file && !-l $output_file;
 
 	my $descriptor
 	    = {
@@ -17495,11 +17511,28 @@ sub run
 	}
 
 	$current_input = $output_file;
+        push @artifacts, $artifact;
+        $produced{$stage_name} = $output_file;
+        if ($run_options->{after_stage})
+        {
+            my $checkpoint = $run_options->{after_stage}->($stage_name, $output_file);
+            for my $extra (@{$checkpoint->{artifacts} || []})
+            {
+                push @artifacts, $extra;
+                $produced{$extra->{id}} = "$output_base/$extra->{path}";
+            }
+            if ($checkpoint->{stop})
+            {
+                $stopped = 1;
+                last;
+            }
+        }
     }
 
     make_path(dirname($index_path));
     Neurospaces::Tester::Processing::write_index($index_path, {
         schema_version => 1, case => $mirror, source => $input, artifacts => \@artifacts,
+        ($run_options->{after_stage} ? (stopped_at_checkpoint => $stopped) : ()),
     });
     return undef;
 }
@@ -17683,12 +17716,13 @@ sub chain
         for my $field ('consumes', 'produces')
         {
             die "declarative chain: stage '$name' has invalid $field domain\n"
-                if exists($s->{$field}) && (!defined($s->{$field}) || ref($s->{$field}) || !length($s->{$field}));
+                if exists($s->{$field}) && (!defined($s->{$field}) || ref($s->{$field}) || !length($s->{$field}) || $s->{$field} =~ /[\x00-\x1f\x7f]/);
         }
 
 	# typed pipeline: a declared 'consumes' must match the upstream 'produces'
 	if (defined $previous_produces
 	    and defined $s->{consumes}
+            and not exists $s->{input}
 	    and $s->{consumes} ne $previous_produces)
 	{
 	    die "declarative chain: stage '$name' consumes '$s->{consumes}' but the previous stage produces '$previous_produces'\n";
@@ -17704,6 +17738,8 @@ sub chain
                produces => $produces,
                (defined($s->{consumes}) ? (consumes => $s->{consumes}) : ()),
 	       benchmark => ($s->{benchmark} ? 1 : 0),
+               observed_only => ($s->{observed_only} ? 1 : 0),
+               (exists($s->{input}) ? (input => $s->{input}) : ()),
 	       make_args => sub {
 		   my ($conv, $stage_input, $stage_output) = @_;
 
@@ -18021,7 +18057,7 @@ sub harness_command_timelines_document
 		{
 		    my $chain_error = $object->run($conversion->{input}, $expected_work, $mirror);
 
-		    if (not $chain_error and $render)
+		    if (not $chain_error and $render and not $render->{observed_only})
 		    {
 			my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
                             { name => $render->{name}, extension => $render->{ext} });
@@ -18160,7 +18196,7 @@ sub _conversion_render_stage
 
 	my $ext = exists $stage->{extension} ? $stage->{extension} : $stage->{name};
 
-	return { name => $stage->{name}, ext => $ext, media_type => 'image/svg+xml' };
+	return { name => $stage->{name}, ext => $ext, media_type => 'image/svg+xml', observed_only => $stage->{observed_only} };
     }
 
     my $name = $stage->{name};
@@ -18172,7 +18208,7 @@ sub _conversion_render_stage
 	? $render->{media_type}
 	: _media_type_for_ext($ext);
 
-    return { name => $name, ext => $ext, media_type => $media_type };
+    return { name => $name, ext => $ext, media_type => $media_type, observed_only => $stage->{observed_only} };
 }
 
 # Which stage's output is the comparison subject: compare.subject if given, else
@@ -18367,6 +18403,109 @@ sub _conversion_fetch
     return (File::Copy::copy($from, $to)) ? undef : "copy '$from' -> '$to' failed: $!";
 }
 
+# Ordered checkpoints: each verdict is persisted independently of later work.
+# The outer native assertion is finalized only after this function returns.
+sub _conversion_checkpoints
+{
+    my ($object, $plan, $input, $workdir, $mirror, $stem, $fail) = @_;
+    my $record_path = "$workdir/comparison-results.json";
+    my @records = map { { name => $_->{name}, subject => $_->{subject}, status => 'not-run' } } @$plan;
+    my $report = { schema_version => 1, case => $mirror, status => 'running', comparisons => \@records };
+    my $persist = sub { Neurospaces::Tester::Processing::write_index($record_path, $report); };
+    $persist->();
+    my @mismatches;
+    my $execution_error;
+    my $after_stage = sub {
+        my ($subject, $actual) = @_;
+        my @artifacts;
+        for my $i (0 .. $#$plan)
+        {
+            my $point = $plan->[$i];
+            next unless $point->{subject} eq $subject;
+            my $record = $records[$i];
+            my $name = $point->{name};
+            my $artifact;
+            my $ok = eval {
+                my %ctx = (expected => $point->{expected_path}, actual => $actual);
+                my $directory = "$workdir/derived-and-generated/$mirror/$name";
+                File::Path::make_path($directory);
+                if ($point->{output})
+                {
+                    $artifact = Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $point->{output});
+                    $ctx{output} = "$workdir/$artifact->{path}";
+                    die "comparison output already exists: $ctx{output}\n" if -e $ctx{output} || -l $ctx{output};
+                }
+                # Separate tolerance files prevent later comparisons changing earlier inputs.
+                my $policy_directory = "$workdir/comparison-inputs/$name";
+                File::Path::make_path($policy_directory);
+                $ctx{tolerance_file} = "$policy_directory/tolerance.yml";
+                Utilities::yaml_dump_file($ctx{tolerance_file}, $point->{tolerance} || {});
+                my @args = Heterarch::Test::Template::expand_args($point->{args}, \%ctx);
+                my ($text, $status) = _conversion_run_captured(_conversion_program($point->{program}), @args);
+                $record->{diagnostic} = $text;
+                $record->{wait_status} = $status;
+                die "comparator execution failed (wait status $status): $text\n" unless $status == 0 || $status == (1 << 8);
+                $record->{verdict} = $status == 0 ? 'passed' : 'failed';
+                if ($artifact)
+                {
+                    die "comparison '$name' output missing or not a regular file\n" unless -f $ctx{output} && !-l $ctx{output};
+                    $artifact->{input} = $subject;
+                    $artifact->{kind} = 'comparison';
+                    $artifact->{program} = $point->{program};
+                    $artifact->{render} = $point->{output}->{render} if $point->{output}->{render};
+                    Utilities::yaml_dump_file("$directory/descriptor.yml", {description => "Comparison $name output", tags => ['derived', 'comparison']});
+                    push @artifacts, $artifact;
+                    $record->{artifact} = $artifact->{path};
+                }
+                $record->{status} = $record->{verdict};
+                1;
+            };
+            if (!$ok)
+            {
+                $record->{status} = 'error';
+                $execution_error = "comparison '$name': " . ($@ || 'unknown execution error');
+                $record->{error} = $execution_error;
+                $persist->();
+                return { stop => 1, artifacts => \@artifacts };
+            }
+            $persist->();
+            if ($record->{status} eq 'failed')
+            {
+                push @mismatches, "comparison '$name' failed beyond tolerance:\n$record->{diagnostic}";
+                return { stop => 1, artifacts => \@artifacts } if $point->{on_mismatch} eq 'stop';
+            }
+        }
+        return { artifacts => \@artifacts };
+    };
+    my $chain_error;
+    my $ok = eval {
+        $chain_error = $object->run($input, $workdir, $mirror, {
+            fresh => 1, artifact_stem => $stem, after_stage => $after_stage,
+        });
+        1;
+    };
+    $chain_error = $@ || 'unknown processing exception' unless $ok;
+    $execution_error ||= "actual conversion failed: $chain_error" if $chain_error;
+    $report->{status} = $execution_error ? 'error' : @mismatches ? 'failed' : 'passed';
+    $report->{error} = $execution_error if $execution_error;
+    # A missing checkpoint can never silently produce a successful assertion.
+    if ($report->{status} eq 'passed' && grep { $_->{status} eq 'not-run' } @records)
+    {
+        $execution_error = $report->{error} = 'required comparison did not execute';
+        $report->{status} = 'error';
+    }
+    for my $record (@records)
+    {
+        $record->{reason} = $execution_error ? 'processing stopped after error' : 'processing stopped after mismatch'
+            if $record->{status} eq 'not-run';
+    }
+    $persist->();
+    return $fail->(join("\n", grep { defined $_ } ($execution_error, @mismatches))) if $execution_error;
+    return { error => join("\n", @mismatches), expected => 'all required comparisons match', before_match => join("\n", @mismatches) } if @mismatches;
+    return {};
+}
+
+
 sub ct_conversion_verify
 {
     my ($command_test, $execution_context) = @_;
@@ -18422,43 +18561,62 @@ sub _ct_conversion_verify
 	return $fail->($resolve_error || "unknown conversion type");
     }
 
-    return $fail->("conversion.compare must be a mapping")
-        if exists($conversion->{compare}) && ref($conversion->{compare}) ne 'HASH';
-    my $compare = $conversion->{compare} // {};
-
-    my ($subject, $subject_error) = _conversion_subject_stage($object, $compare);
-
-    if ($subject_error)
+    my $plan = $object->{comparison_plan} || [];
+    my ($compare, $subject, $subject_paths, $expected);
+    my $legacy_cpu = 0;
+    my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
+    if (@$plan)
     {
-	return $fail->($subject_error);
+        my %stages = map { $_->{name} => $_ } @{$object->chain()};
+        for my $point (@$plan)
+        {
+            Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $point->{output}) if $point->{output};
+            my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $stages{$point->{subject}});
+            $point->{expected_path} = "$benchmarks_base/$paths->{benchmark_path}";
+            return $fail->("committed benchmark not found: $point->{expected_path}") unless -f $point->{expected_path};
+        }
     }
+    else
+    {
+        return $fail->("conversion.compare must be a mapping")
+            if exists($conversion->{compare}) && ref($conversion->{compare}) ne 'HASH';
+        $compare = $conversion->{compare} // {};
 
-    # Legacy CPU transport and comparison defaults belong to that domain,
-    # not to generic processing. Explicit declarative contracts need neither.
-    my $legacy_cpu = ($conversion->{type} // '') eq 'linux-cpu-timeline'
-        || $subject->{name} eq 'cpu-timeline';
-    return $fail->("generic comparison requires compare.program and compare.args")
-        if !$legacy_cpu && (!defined($compare->{program}) || ref($compare->{args}) ne 'ARRAY');
-    return $fail->("compare.program must be a non-empty scalar")
-        if exists($compare->{program}) && (!defined($compare->{program}) || ref($compare->{program}) || !length($compare->{program}));
-    return $fail->("compare.args must be a list of scalar arguments")
-        if exists($compare->{args}) && (ref($compare->{args}) ne 'ARRAY'
-            || grep { !defined($_) || ref($_) } @{$compare->{args}});
+        my $subject_error;
+        ($subject, $subject_error) = _conversion_subject_stage($object, $compare);
+
+        if ($subject_error)
+        {
+        return $fail->($subject_error);
+        }
+
+        # Legacy CPU transport and comparison defaults belong to that domain,
+        # not to generic processing. Explicit declarative contracts need neither.
+        $legacy_cpu = ($conversion->{type} // '') eq 'linux-cpu-timeline'
+            || $subject->{name} eq 'cpu-timeline';
+        return $fail->("generic comparison requires compare.program and compare.args")
+            if !$legacy_cpu && (!defined($compare->{program}) || ref($compare->{args}) ne 'ARRAY');
+        return $fail->("compare.program must be a non-empty scalar")
+            if exists($compare->{program}) && (!defined($compare->{program}) || ref($compare->{program}) || !length($compare->{program}));
+        return $fail->("compare.args must be a list of scalar arguments")
+            if exists($compare->{args}) && (ref($compare->{args}) ne 'ARRAY'
+                || grep { !defined($_) || ref($_) } @{$compare->{args}});
+
+        # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/<subject>/<stem>.<ext>
+        $subject_paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
+            { name => $subject->{name}, extension => $subject->{ext}, benchmark => 1 });
+        $expected = "$benchmarks_base/$subject_paths->{benchmark_path}";
+
+        if (not -f $expected)
+        {
+        return $fail->("committed benchmark not found: $expected");
+        }
+
+    }
     return $fail->("generic acquisition requires actual.fetch")
         if !$legacy_cpu && !exists($actual->{fetch});
     return $fail->("actual.fetch must be a non-empty list")
         if exists($actual->{fetch}) && (ref($actual->{fetch}) ne 'ARRAY' || !@{$actual->{fetch}});
-
-    # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/<subject>/<stem>.<ext>
-    my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
-    my $subject_paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
-        { name => $subject->{name}, extension => $subject->{ext}, benchmark => 1 });
-    my $expected = "$benchmarks_base/$subject_paths->{benchmark_path}";
-
-    if (not -f $expected)
-    {
-	return $fail->("committed benchmark not found: $expected");
-    }
 
     # Work directory for observed artifacts and derived results.
     my $workdir = (defined $global_config->{reporting_directory} ? $global_config->{reporting_directory} : '.') . "/timeline-actual/$mirror";
@@ -18520,7 +18678,7 @@ sub _ct_conversion_verify
 	if ($@) { return $fail->("actual.fetch 'to': $@"); }
 
 	if (!Neurospaces::Tester::Processing::relative_path($to_rel)
-            || $to_rel =~ m{\A(?:derived-and-generated|benchmarks|tolerance\.yml)(?:/|\z)})
+            || $to_rel =~ m{\A(?:derived-and-generated|benchmarks|tolerance\.yml|comparison-results\.json|comparison-inputs)(?:/|\z)})
 	{
 	    return $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
 	}
@@ -18548,7 +18706,12 @@ sub _ct_conversion_verify
 	$chain_input = $to if $primary;
     }
 
-    # run the conversion chain on the actual (object resolved above)
+    if (@$plan)
+    {
+        return _conversion_checkpoints($object, $plan, $chain_input, $workdir, $mirror, $stem, $fail);
+    }
+
+    # run the legacy conversion chain on the actual (object resolved above)
     my $chain_error = $object->run($chain_input, $workdir, $mirror, { fresh => 1, artifact_stem => $stem });
 
     if ($chain_error)

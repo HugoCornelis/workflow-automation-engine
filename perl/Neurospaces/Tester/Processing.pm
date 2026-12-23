@@ -104,12 +104,84 @@ sub stage_paths {
         && length($stem) && $stem ne '.' && $stem ne '..' && $stem !~ /[\x00-\x1f\x7f\\\/]/;
     my $suffix = length($mirror) ? "/$mirror" : '';
     my $leaf = "$stem.$ext";
+    die "artifact filename conflicts with stage descriptor\n" if $leaf eq 'descriptor.yml';
     return {
         id => $name,
         path => "derived-and-generated$suffix/$name/$leaf",
         ($stage->{benchmark} ? (benchmark_path => "benchmarks$suffix/$name/$leaf") : ()),
         (defined($stage->{produces}) ? (domain => $stage->{produces}) : ()),
     };
+}
+
+# Validate comparison checkpoints against the resolved sequential chain.
+# A diagnostic tail may consume a comparison's single declared output; general
+# graph dependencies and multiple inputs remain a separate extension.
+sub comparison_plan {
+    my ($conversion, $chain) = @_;
+    my %stages = map { $_->{name} => $_ } @$chain;
+    my %names = map { $_ => 1 } keys %stages;
+    my @plan;
+    if (exists $conversion->{comparisons}) {
+        die "conversion.compare and conversion.comparisons are mutually exclusive\n"
+            if exists $conversion->{compare};
+        die "conversion.comparisons must be a non-empty list\n"
+            unless ref($conversion->{comparisons}) eq 'ARRAY' && @{$conversion->{comparisons}};
+        for my $item (@{$conversion->{comparisons}}) {
+            die "comparison must be a mapping\n" unless ref($item) eq 'HASH';
+            my $name = $item->{name};
+            die "invalid or duplicate comparison name\n"
+                unless identifier($name) && !$names{$name}++ && $name ne 'artifact-index.json';
+            my $subject = $item->{subject};
+            die "comparison '$name' requires a reference benchmark subject\n"
+                unless identifier($subject) && $stages{$subject} && $stages{$subject}->{benchmark}
+                    && !$stages{$subject}->{observed_only};
+            die "comparison '$name' needs a program and scalar args\n"
+                unless identifier($item->{program}) && ref($item->{args}) eq 'ARRAY'
+                    && !grep { !defined($_) || ref($_) } @{$item->{args}};
+            die "comparison '$name' tolerance must be a mapping\n"
+                if exists($item->{tolerance}) && ref($item->{tolerance}) ne 'HASH';
+            my $policy = $item->{on_mismatch} // 'stop';
+            die "comparison '$name' on_mismatch must be stop or continue\n"
+                unless !ref($policy) && ($policy eq 'stop' || $policy eq 'continue');
+            my %entry = (%$item, on_mismatch => $policy);
+            if (exists $item->{output}) {
+                my $out = $item->{output};
+                die "comparison '$name' output requires produces and a valid extension\n"
+                    unless ref($out) eq 'HASH' && defined($out->{produces}) && !ref($out->{produces})
+                        && length($out->{produces}) && $out->{produces} !~ /[\x00-\x1f\x7f]/
+                        && identifier($out->{extension});
+                $entry{output} = { %$out, name => $name, benchmark => 0 };
+            }
+            push @plan, \%entry;
+        }
+    }
+    my %outputs = map { $_->{name} => $_->{output} } grep { $_->{output} } @plan;
+    my $tail = 0;
+    for my $stage (@$chain) {
+        if ($stage->{observed_only}) {
+            die "observed-only stage '$stage->{name}' cannot be a benchmark\n" if $stage->{benchmark};
+            if (!$tail) {
+                die "observed-only stages require comparison checkpoints\n" unless @plan;
+                if (exists $stage->{input}) {
+                    my $input = $stage->{input};
+                    die "first observed-only stage input must name a comparison output\n"
+                        unless identifier($input) && $outputs{$input};
+                    die "observed-only stage '$stage->{name}' consumes incompatible domain\n"
+                        if defined($stage->{consumes}) && $stage->{consumes} ne $outputs{$input}->{produces};
+                }
+            } elsif (exists $stage->{input}) {
+                die "only the first observed-only stage may specify input (branching is not supported)\n";
+            }
+            $tail = 1;
+        } else {
+            die "reference stage cannot follow an observed-only stage\n" if $tail;
+            die "explicit stage input is only supported for the observed-only tail\n" if exists $stage->{input};
+        }
+    }
+    # Checkpoints run in chain order; declaration order breaks ties.
+    my %position;
+    $position{$chain->[$_]->{name}} = $_ for 0 .. $#$chain;
+    return [sort { $position{$a->{subject}} <=> $position{$b->{subject}} } @plan];
 }
 
 sub write_index {

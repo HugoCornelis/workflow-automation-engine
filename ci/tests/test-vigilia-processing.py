@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D0–D2: exercise production processing, artifact identities and assertion lifecycle."""
+"""D0–D3: exercise production processing, artifact identities and assertion lifecycle."""
 
 import json
 import os
@@ -60,7 +60,7 @@ sub yaml_dump_file {
 ''' + PACKAGES + '\npackage main;\n' + '\n'.join(function(n) for n in (
     '_resolve_conversion_object', '_conversion_program', '_conversion_shell_quote',
     '_conversion_subject_stage', '_conversion_run_captured', '_conversion_spawn_to_file',
-    '_conversion_spawn', '_conversion_fetch', 'ct_conversion_verify', '_ct_conversion_verify',
+    '_conversion_spawn', '_conversion_fetch', '_conversion_checkpoints', 'ct_conversion_verify', '_ct_conversion_verify',
 )) + r'''
 package Heterarch::Test::CommandTest;
 ''' + function('ct_run_complete') + r'''
@@ -431,6 +431,139 @@ Observed >1 ms execution gaps: 2
             self.assertTrue(list(f.report.rglob('reference.svg')))
 
 
+def checkpoint_fixture(f):
+    """Two reference checkpoints, followed by an observed residual diagnostic."""
+    conversion = f.test['conversion']
+    del conversion['compare']
+    conversion['chain'] = [
+        {'name': 'normalize', 'program': 'fixture-copy', 'args': ['{input}', '{output}'],
+         'consumes': 'raw-text', 'produces': 'text', 'extension': 'txt', 'benchmark': True},
+        {'name': 'second', 'program': 'fixture-copy', 'args': ['{input}', '{output}'],
+         'consumes': 'text', 'produces': 'second-text', 'extension': 'txt', 'benchmark': True},
+        {'name': 'diagnostic', 'program': 'fixture-diagnostic', 'args': ['{input}', '{output}'],
+         'input': 'residual', 'observed_only': True, 'consumes': 'residual-text',
+         'produces': 'svg', 'extension': 'svg', 'render': {'media_type': 'image/svg+xml'}},
+    ]
+    # Deliberately declare the second checkpoint first to exercise chain order.
+    conversion['comparisons'] = [
+        {'name': 'residual', 'subject': 'second', 'program': 'fixture-compare',
+         'args': ['{expected}', '{actual}', '{output}'],
+         'output': {'produces': 'residual-text', 'extension': 'txt'}, 'on_mismatch': 'continue'},
+        {'name': 'first', 'subject': 'normalize', 'program': 'fixture-first',
+         'args': ['{expected}', '{actual}'], 'on_mismatch': 'continue'},
+    ]
+    f.executable('fixture-first', '#!/bin/sh\nprintf first >> "$VIGILIA_PROCESSING_ROOT/order"\ntest "$(cat "$VIGILIA_PROCESSING_ROOT/converter-called")" = x || exit 2\ncmp "$1" "$2"\n')
+    f.executable('fixture-compare', '#!/bin/sh\nprintf second >> "$VIGILIA_PROCESSING_ROOT/order"\ntest "$(cat "$VIGILIA_PROCESSING_ROOT/converter-called")" = xx || exit 2\ncp -- "$2" "$3" || exit 2\ncmp "$1" "$2"\n')
+    f.executable('fixture-diagnostic', '#!/bin/sh\nprintf render >> "$VIGILIA_PROCESSING_ROOT/order"\ntest -f "$1" || exit 2\nprintf \'<svg xmlns="http://www.w3.org/2000/svg"><text>%s</text></svg>\' "$(cat "$1")" > "$2"\n')
+    return conversion
+
+
+class CheckpointTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='vigilia-checkpoints-')
+        self.addCleanup(temporary.cleanup)
+        self.fixture = Fixture(Path(temporary.name))
+        self.conversion = checkpoint_fixture(self.fixture)
+        self.fixture.offline(derive=True)
+        self.assertFalse((self.fixture.base / 'order').exists())
+        self.assertEqual(len(list((self.fixture.base / 'benchmarks').rglob('reference.txt'))), 2)
+        self.assertFalse(list((self.fixture.base / 'derived-and-generated').rglob('reference.svg')))
+        self.fixture.marker.unlink()
+
+    def verify(self, outcome, statuses, order):
+        f = self.fixture
+        checker = ProcessingTests()
+        checker.fixture = f
+        checker.check_outcome(outcome)
+        record_path, = f.report.rglob('comparison-results.json')
+        report = json.loads(record_path.read_text())
+        self.assertEqual(report['status'], outcome)
+        self.assertEqual([r['name'] for r in report['comparisons']], ['first', 'residual'])
+        self.assertEqual([r['status'] for r in report['comparisons']], statuses)
+        self.assertEqual((f.base / 'order').read_text() if (f.base / 'order').exists() else '', order)
+        return report
+
+    def test_multiple_matches_and_residual_diagnostic(self):
+        self.verify('passed', ['passed', 'passed'], 'firstsecondrender')
+        f = self.fixture
+        index_path, = f.report.rglob('artifact-index.json')
+        index = json.loads(index_path.read_text())
+        self.assertEqual([a['id'] for a in index['artifacts']], ['normalize', 'second', 'residual', 'diagnostic'])
+        self.assertEqual(index['artifacts'][-1]['input'], 'residual')
+        self.assertEqual(index['artifacts'][-2]['kind'], 'comparison')
+        self.assertEqual(ET.parse(index_path.parent / 'diagnostic/reference.svg').getroot()[0].text, 'expected')
+
+    def test_mismatch_continues_and_is_not_masked_by_render(self):
+        self.fixture.observed.write_text('different\n')
+        self.verify('failed', ['failed', 'failed'], 'firstsecondrender')
+        self.assertEqual(ET.parse(next(self.fixture.report.rglob('reference.svg'))).getroot()[0].text, 'different')
+
+    def test_later_matching_comparison_does_not_mask_mismatch(self):
+        self.fixture.observed.write_text('different\n')
+        self.fixture.executable('fixture-match', '#!/bin/sh\nprintf second >> "$VIGILIA_PROCESSING_ROOT/order"\ncp -- "$2" "$3"\n')
+        self.conversion['comparisons'][0]['program'] = 'fixture-match'
+        self.verify('failed', ['failed', 'passed'], 'firstsecondrender')
+
+    def test_observed_only_tail_can_consume_last_derivation(self):
+        stage = self.conversion['chain'][-1]
+        del stage['input']
+        stage['consumes'] = 'second-text'
+        self.verify('passed', ['passed', 'passed'], 'firstsecondrender')
+        index = json.loads(next(self.fixture.report.rglob('artifact-index.json')).read_text())
+        self.assertEqual(index['artifacts'][-1]['input'], 'second')
+
+    def test_mismatch_stops_by_default(self):
+        self.fixture.observed.write_text('different\n')
+        del self.conversion['comparisons'][1]['on_mismatch']
+        self.verify('failed', ['failed', 'not-run'], 'first')
+        self.assertFalse(list(self.fixture.report.rglob('reference.svg')))
+        self.assertEqual(self.fixture.marker.read_text(), 'x')
+        index = json.loads(next(self.fixture.report.rglob('artifact-index.json')).read_text())
+        self.assertEqual(index['stopped_at_checkpoint'], 1)
+
+    def test_error_stops_even_when_continue_requested(self):
+        self.conversion['comparisons'][1]['program'] = 'fixture-signal'
+        self.verify('error', ['error', 'not-run'], '')
+        self.assertFalse(list(self.fixture.report.rglob('reference.svg')))
+
+    def test_mismatch_then_processing_error_preserves_first_verdict(self):
+        self.fixture.observed.write_text('different\n')
+        self.conversion['chain'][1]['program'] = 'false'
+        self.verify('error', ['failed', 'not-run'], 'first')
+        self.assertIn('failed beyond tolerance', self.fixture.journal()[0]['error'])
+
+    def test_missing_comparison_output_is_error_even_if_verdict_matches(self):
+        self.conversion['comparisons'][0]['program'] = 'true'
+        report = self.verify('error', ['passed', 'error'], 'first')
+        self.assertEqual(report['comparisons'][1]['verdict'], 'passed')
+        self.assertIn('output missing', report['comparisons'][1]['error'])
+        self.assertFalse(list(self.fixture.report.rglob('reference.svg')))
+
+    def test_duplicate_comparison_refused_before_acquisition(self):
+        self.conversion['comparisons'][1]['name'] = 'residual'
+        checker = ProcessingTests(); checker.fixture = self.fixture
+        checker.check_outcome('error', 'duplicate comparison name')
+        self.assertFalse(self.fixture.marker.exists())
+
+    def test_observed_only_domain_mismatch_refused(self):
+        self.conversion['chain'][-1]['consumes'] = 'wrong-domain'
+        checker = ProcessingTests(); checker.fixture = self.fixture
+        checker.check_outcome('error', 'consumes incompatible domain')
+        self.assertFalse(self.fixture.marker.exists())
+
+    def test_legacy_and_checkpoint_contracts_mutually_exclusive(self):
+        self.conversion['compare'] = {'program': 'cmp', 'args': ['{expected}', '{actual}']}
+        checker = ProcessingTests(); checker.fixture = self.fixture
+        checker.check_outcome('error', 'mutually exclusive')
+        self.assertFalse(self.fixture.marker.exists())
+
+    def test_missing_second_benchmark_refused_before_first_checkpoint(self):
+        next((self.fixture.base / 'benchmarks').rglob('second/reference.txt')).unlink()
+        checker = ProcessingTests(); checker.fixture = self.fixture
+        checker.check_outcome('error', 'committed benchmark not found')
+        self.assertFalse(self.fixture.marker.exists())
+
+
 class UtilityTests(unittest.TestCase):
     def test_existing_domain_utilities(self):
         for utility in ('cpu_trace_2_timeline', 'cpu_timeline_compare', 'cpu_timeline_2_figure', 'ftrace_2_annotated'):
@@ -498,6 +631,25 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                 for side in ('expected', 'actual'):
                     self.assertIn('<svg', (publication / f'processing-fixture-{side}.html').read_text())
+
+    def test_native_ordered_checkpoints(self):
+        for expected in ('passed', 'failed'):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as work:
+                f = Fixture(Path(work)); checkpoint_fixture(f); f.write_spec()
+                p = f.cli('--config-filename', f.config, 'derive', '--output-directory', f.base)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertFalse((f.base / 'order').exists())
+                f.marker.unlink()
+                if expected == 'failed':
+                    f.observed.write_text('different\n')
+                f.write_spec(); f.observed.unlink()
+                p = f.cli('--config-filename', f.config, '--module', 'case.module.yml',
+                          '--reporting-directory', f.report, '--console-type', 'linear', '--output-xml-junit')
+                self.assertEqual(p.returncode, int(expected != 'passed'), p.stdout + p.stderr)
+                checker = ProcessingTests(); checker.fixture = f; checker.assert_evidence(expected)
+                self.assertEqual((f.base / 'order').read_text(), 'firstsecondrender')
+                self.assertEqual(json.loads(next(f.report.rglob('comparison-results.json')).read_text())['status'], expected)
+                self.assertTrue(list(f.report.rglob('reference.svg')))
 
     def test_template_selftest(self):
         p = run([ROOT / 'bin/vigilia', 'template-selftest'])
