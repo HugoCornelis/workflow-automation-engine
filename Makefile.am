@@ -70,6 +70,7 @@ EXTRA_DIST = \
 	docs/cpu_trace_2_timeline.md \
 	docs/vigilia-processing-pipelines.md \
 	docs/vigilia-processing-utilities.md \
+	docs/vigilia-processing-publication.md \
 	docs/vigilia-junit.md \
 	docs/vigilia-report-tools.md \
 	docs/vigilia-run-metadata.md \

@@ -109,7 +109,13 @@ processed for an expected-behavior publication, and observed data or comparison
 residuals may be rendered for diagnosis. Neither changes the authoritative
 specification or constitutes a new product execution. See the
 [processing pipeline architecture and roadmap](vigilia-processing-pipelines.md)
-for current limitations and planned integration with specification manuals.
+for the processing model. For already derived reference and observed artifacts,
+use the read-only [processing publisher](vigilia-processing-publication.md).
+Run `--show-domains` with the same selectors and a separate reporting directory
+to obtain its `processing-selection.json`, then pass that file to
+`vigilia-publish-processing --selection`. This pairs a semantic specification
+manual with a separately generated artifact publication by selected case identity;
+it does not execute processing during manual generation.
 Structured object-method calls and unusual clauses are presented as data for
 review. Use `--output-content-line-limit 0` for unabridged payload text; declared
 metadata is not truncated. Control characters (except tabs and newlines) are

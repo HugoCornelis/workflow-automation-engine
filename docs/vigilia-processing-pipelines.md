@@ -667,6 +667,34 @@ silently inferred. Preserve a new reference output base for immutable
 reference generations. Review retained argv, input files and diagnostics for
 confidentiality before publication or distribution.
 
+### 5.12. D7: publication of existing processing evidence
+
+`vigilia-publish-processing` is a standalone, standard-library HTML publisher.
+It consumes D6 processing records and their linked artifact inventories rather
+than traversing application execution or rerunning the conversion chain. It
+validates native report and reference provenance, checks a present evidence
+manifest, and rechecks the bytes read for previews. A valid failed or errored
+assertion can be published without changing its verification credit.
+
+All recorded artifact identities are presented per case, with multiple
+reference/observed images, escaped tabular and textual previews, comparison
+verdicts, diagnostic outputs and operation/graph dependency tables. Comparison
+inputs use the exact retained expected and observed bytes (or an explicit
+retention omission). A separately derived reference is identified as such and
+its benchmark digest is compared to the consumed benchmark, never substituted.
+Uncredited or missing outputs are not inferred from filenames.
+
+The native `--show-domains` inspection additionally writes a selection manifest
+with the case identities and domains selected by the native filters. The new
+publisher accepts that manifest or explicit case identities; specification
+manuals remain non-executing and can use the same selectors. The publisher
+produces a separate, self-contained HTML document. It does not merge manuals,
+render arbitrary active HTML/PDF, authenticate a signature, implement hosting,
+or prune the evidence. The legacy `timelines-document` command retains its
+reference-regenerating, single-renderable behavior rather than becoming an
+incompatible alias. See [the publication reference](vigilia-processing-publication.md)
+for commands, preview bounds, integrity and confidentiality boundaries.
+
 ## 6. Implementation roadmap D0–D8
 
 This is the next high-priority development cycle. The initial documentation and
@@ -681,10 +709,12 @@ inspection and help, installation and both local CI profiles). D4 passed local
 native acceptance at `dc63ea6` (60 processing tests, native inspection,
 installation and both local CI profiles). D5 passed local acceptance at
 `190fc33` (18 utility tests, 61 processing tests, 30 help assertions,
-installation and both CI profiles). D6 supplies processing provenance,
-external-input retention and independent validation/sealing integration;
-native acceptance remains required. Selective intermediate pruning and
+installation and both CI profiles). D6 passed local native acceptance at `7334042` (73 processing tests,
+12 console regressions, installation and both local CI profiles), after the
+isolated domain-inspection fixture correction. Selective intermediate pruning and
 transactional reference adoption remain follow-up work.
+D7 supplies a domain-neutral, read-only HTML publication command and native
+selection export; native acceptance remains required.
 Each phase should be delivered as reviewable Git commits, with unit tests and
 native Vigilia specifications appropriate to the change, followed by local
 smoke/regression validation and relevant hosted full-profile checks. Keep
@@ -699,7 +729,7 @@ compatibility fixtures throughout the migration.
 | D4 | Branching and multi-input processing | Explicit named dependencies and multiple inputs/outputs, validation before execution, shared results from one application run, deterministic order and independent branch outcomes. |
 | D5 | Reusable transformations and comparators | Representative filtering, quantization, statistics/binning, mathematical transforms and textual/numerical comparison with explicit policy; independent utility tests; legacy numerical comparator audit and migration plan. |
 | D6 | Preservation, provenance and reproducibility | Named artifacts and stage outcomes tied to current run/revision, hashes, retention and failure metadata; integrate independent validators and sealing without conflating integrity with correctness. |
-| D7 | Generalized rendering and publication | Multiple expected/observed/diagnostic representations, explicit media types and artifact lookup; domain-neutral publication interface with legacy alias; align selection with native tag queries and semantic manuals. |
+| D7 | Generalized rendering and publication | Multiple expected/observed/diagnostic representations, explicit media types and artifact lookup; domain-neutral read-only publication interface alongside the unchanged legacy command; align selection with native tag queries and semantic manuals. |
 | D8 | Tutorials and end-to-end demonstrations | Executable, tagged CPU scheduling, signal/audio and statistical examples; positive, negative and recovery cases; demonstrate shared inputs, multiple comparisons, post-comparison artifacts and publication. |
 
 D0–D2 establish correctness and compatibility boundaries; D3–D4 extend the

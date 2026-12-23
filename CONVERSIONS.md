@@ -263,7 +263,8 @@ reference benchmarks; it never runs the comparison checkpoints or observed-only
 steps. The runtime chain reads those existing references. Reference generation
 is not benchmark approval. `timelines-document` remains a single-renderable
 compatibility publisher; an observed-only selected figure has no expected
-counterpart. General selection of multiple rendered artifacts belongs to D7.
+counterpart. The D7 [read-only publisher](docs/vigilia-processing-publication.md)
+uses recorded artifact identities and supports multiple reference and observed artifacts.
 
 ### Named artifact graphs (D4)
 
@@ -599,8 +600,12 @@ else a local copy.
   (re)generate benchmarks in place.
 - `vigilia run-tests …` — run tests; a `conversion:` with an `actual:` triggers the
   3-wire compare.
-- `vigilia timelines-document --output-directory <dir>` — write expected/actual HTML
-  documents, embedding each case's render artifact by its media type.
+- `vigilia-publish-processing --reference-base <dir> --report <report> --output-directory <new-dir>` —
+  publish all credited processing artifacts and comparison outcomes from validated records, without execution.
+  Use `--case` or the `processing-selection.json` exported by `--show-domains` for selection.
+  See [publication contracts and examples](docs/vigilia-processing-publication.md).
+- `vigilia timelines-document --output-directory <dir>` — legacy expected/actual HTML
+  documents, explicitly regenerating reference artifacts and selecting one renderable stage per case.
 
 The comparator contract distinguishes a completed mismatch (exit 1) from
 execution errors (other nonzero exits, launch errors and signals). Conversion

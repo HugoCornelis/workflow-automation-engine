@@ -19,6 +19,8 @@ documentation:
     a checked-in time/frequency/statistical graph with pass, mismatch and recovery.
     Verify processing provenance, retained hashes, case-to-assertion identities,
     relocation, optional external snapshots and independent evidence sealing.
+    Verify read-only multi-artifact publication, selected case identities,
+    exact consumed benchmarks, missing/failed outputs and safe bounded previews.
 command_definitions:
   - description: Verify reusable processing utilities and legacy comparison boundaries
     command: python3 ci/tests/test-vigilia-process-utilities.py
