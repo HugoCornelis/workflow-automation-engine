@@ -612,7 +612,28 @@ processing regression additionally covers out-of-order declarations, cycles,
 unknown and incompatible inputs, duplicate artifacts, missing source bindings,
 invalid template references, failure propagation and successful independent
 branches. This extends the D0–D3 compatibility fixtures rather than replacing
-them. D5 and D8 will introduce more substantial domain-specific examples.
+them. D5 introduces a signal/statistical example; D8 will develop the tutorials.
+
+### 5.10. D5: representative domain-neutral utilities
+
+The standalone `vigilia-process` application uses the existing graph and
+comparator contracts without changing `bin/vigilia`. See the
+[utility reference](vigilia-processing-utilities.md) for precise file formats,
+finite-value requirements, rounding, statistical binning, one-sided FFT
+normalization, tolerances, comparison JSON, residual extraction and SVG
+rendering. Numeric comparisons use explicitly aligned rows and columns and
+symmetric absolute/relative tolerances; shape mismatch is a failed verdict,
+invalid numeric input is an error. Reference and observed derivations remain
+separate. The checked-in signal example combines time, frequency and statistical
+branches, exact histogram comparison and diagnostic rendering after comparison.
+Independent algorithm oracles and native pass/mismatch/recovery tests are part
+of the existing processing module. The legacy numerical fallback is
+characterized, not silently changed; its unbounded leading-record alignment
+requires a compatibility migration before altering defaults. The CPU comparator
+now rejects malformed/non-finite values and invalid tolerance parameters.
+Real multi-period CPU recordings, large-scale streaming, and richer scientific
+algorithms remain outside this increment. D6 will add provenance and retention;
+D7 will generalize publication of multiple figures.
 
 ## 6. Implementation roadmap D0–D8
 
@@ -624,8 +645,11 @@ local CI profiles on `b2a8cf0`. Hosted full-profile validation remains outstandi
 D2 passed local native acceptance at `f436e21` (29 processing tests, help,
 console and report analysis tests, installation and both local CI profiles).
 D3 passed local native acceptance at `da0933e` (44 processing tests, native
-inspection and help, installation and both local CI profiles). D4 is implemented
-with isolated regression coverage; native acceptance remains required.
+inspection and help, installation and both local CI profiles). D4 passed local
+native acceptance at `dc63ea6` (60 processing tests, native inspection,
+installation and both local CI profiles). D5 supplies reusable utilities,
+legacy comparator characterization and a signal-processing graph; native
+acceptance remains required.
 Each phase should be delivered as reviewable Git commits, with unit tests and
 native Vigilia specifications appropriate to the change, followed by local
 smoke/regression validation and relevant hosted full-profile checks. Keep

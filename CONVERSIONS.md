@@ -37,6 +37,17 @@ the chain produces their benchmark subjects; subsequent derivations and an
 observed-only diagnostic tail may follow. The optional D4 `graph:` form
 extends processing to branching, multi-input and multi-output derivations.
 
+## Reusable processing utilities
+
+The installed `vigilia-process` companion provides CSV column selection,
+normalization/quantization, descriptive statistics, histograms, one-sided FFT
+amplitudes, strict numerical comparison with residual JSON, residual extraction
+and SVG line plots. Its interface is independent of the engine, which continues
+to support arbitrary external programs. Use `cmp` for byte-exact comparison.
+See the [utility contracts and checked-in signal-processing example](docs/vigilia-processing-utilities.md)
+for explicit numerical policies, command examples and migration guidance for
+legacy numerical comparisons.
+
 ## The `conversion:` block
 
 Declared on a command_test (or shared in a module `summary.yml`):
