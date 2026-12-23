@@ -1,10 +1,9 @@
 # Declarative conversions — adding a domain without touching vigilia
 
-This reference describes the currently implemented sequential conversion interface.
-For the domain-neutral architectural model, implementation audit, and proposed
-branching derivation/comparison/renderer pipelines, see the
+This reference describes the sequential conversion and named artifact graph
+interfaces. For the domain-neutral architectural model, implementation audit
+and remaining development work, see the
 [processing architecture and roadmap](docs/vigilia-processing-pipelines.md).
-The proposed graph features are not yet part of this interface.
 
 vigilia can turn a captured test result into derived artifacts, including a
 *benchmark* and an optional renderable artifact, compare
@@ -35,7 +34,8 @@ comparison policy to the external program without interpreting its domain-specif
 keys. The legacy CPU comparator defaults are described below. The legacy singular `compare:` declaration runs after the complete chain.
 The optional D3 `comparisons:` list executes named comparison checkpoints as
 the chain produces their benchmark subjects; subsequent derivations and an
-observed-only diagnostic tail may follow. General branching is D4 work.
+observed-only diagnostic tail may follow. The optional D4 `graph:` form
+extends processing to branching, multi-input and multi-output derivations.
 
 ## The `conversion:` block
 
@@ -253,6 +253,160 @@ steps. The runtime chain reads those existing references. Reference generation
 is not benchmark approval. `timelines-document` remains a single-renderable
 compatibility publisher; an observed-only selected figure has no expected
 counterpart. General selection of multiple rendered artifacts belongs to D7.
+
+### Named artifact graphs (D4)
+
+For branching or joining, use `conversion.graph` **instead of** `chain` or
+singular `compare`. This is an opt-in extension of `conversion:`; existing
+inline, registered and built-in chains retain their sequential behavior.
+A graph is a list of derivation nodes. Each node has a unique `name`, a bare
+`program`, a literal `args` vector, and non-empty `inputs` and `outputs`
+mappings. The order of declaration is not the order of execution.
+
+The primary reference remains `conversion.input`. Its artifact ID is reserved
+as `source`; declare its representation with `source_domain`. Additional
+named reference sources are optional under `sources`; each has an `input` path
+and `produces` domain. For runtime, use exactly one `actual.fetch` entry with
+`input: true`, plus one entry with `source: <id>` for every additional source.
+All acquisition destinations and source bindings are validated before the
+first transport. Acquisition is still a common prerequisite: a failed fetch
+stops the assertion before any graph nodes run.
+
+A small working example is distributed in
+[`examples/processing-graph`](examples/processing-graph/vigilia/specifications/graph.module.yml).
+The following excerpt shows its split and join:
+
+```yaml
+conversion:
+  id: sample-characterization
+  input: reference.txt
+  source_domain: samples
+  sources:
+    offset:
+      input: reference-offset.txt
+      produces: offset
+  graph:
+    - name: combine
+      program: python3
+      inputs:
+        even: {artifact: even-samples, consumes: sample-subsequence}
+        odd: {artifact: odd-samples, consumes: sample-subsequence}
+        offset: {artifact: offset, consumes: offset}
+      outputs:
+        total: {produces: sample-total, extension: txt, benchmark: true}
+      args: [processing.py, combine, '{input.even}', '{input.odd}', '{input.offset}', '{output.total}']
+    - name: split
+      program: python3
+      inputs:
+        data: {artifact: source, consumes: samples}
+      outputs:
+        even-samples: {produces: sample-subsequence, extension: txt, benchmark: true}
+        odd-samples: {produces: sample-subsequence, extension: txt}
+      args: [processing.py, split, '{input.data}', '{output.even-samples}', '{output.odd-samples}']
+  actual:
+    fetch:
+      - {from: observed.txt, to: observed.txt, input: true}
+      - {from: observed-offset.txt, to: offset.txt, source: offset}
+  comparisons:
+    - name: sample-check
+      subject: even-samples
+      program: python3
+      args: [processing.py, residual, '{expected}', '{actual}', '{output}']
+      output: {produces: sample-residual, extension: txt}
+      on_mismatch: continue
+    - name: total-check
+      subject: total
+      program: cmp
+      args: ['{expected}', '{actual}']
+  on_error: continue-independent
+```
+
+The complete checked-in example also derives a diagnostic from `sample-check`.
+Input mapping keys are local port names. The value binds a global artifact ID
+and declares its `consumes` domain. Output mapping keys are artifact IDs;
+`produces` and `extension` are required, and `benchmark`, `render`,
+`description`, `explanation`, `documentation`, and `tags` are optional.
+Node names and artifact names are separate namespaces. Source IDs, derivation
+output IDs and comparison names must not conflict. Domain checks compare the
+exact declared names; they do not prove the contents implement those domains.
+
+Graph node templates provide `{input.<port>}` and `{output.<artifact-id>}`,
+`{stem}`, `{mirror}`, `{stage}`, `{type}` (graph) and `{opt.*}`. The stem is
+canonical for the case. Each argument remains one literal argument. Templates
+and dependencies are validated before processing. Comparators use the D3
+context and exit-status contract; a `subject` now names an output artifact
+with `benchmark: true`, not necessarily a node. A comparison can still
+produce at most one artifact, named after the comparison. A multi-output
+node runs once, and all its declared outputs must be regular non-symlink
+files before any is made available to consumers. Partial files can remain for
+diagnosis but are not credited in the inventory as completed outputs.
+
+Vigilia validates the complete dependency graph (unknown references, duplicate
+identities, cycles, and domain mismatches) before execution. It chooses the
+first ready node in declaration order, executing sequentially. Within a node,
+outputs are considered in sorted artifact-ID order; checkpoints for a common
+subject follow their declaration order. Checkpoints run before any dependent
+node. A node may use the same artifact as another node, or join outputs from
+several nodes. If it depends on an output of a comparison it must declare
+`observed_only: true`. Reference-compatible nodes cannot depend on observed-only
+outputs; observed-only nodes may occur anywhere in the graph and cannot create
+benchmarks. `derive` processes only reference-compatible nodes and never runs
+comparators.
+
+| Condition | Graph behavior |
+| --- | --- |
+| `on_mismatch: stop` (default per checkpoint) | Stop the whole graph and retain the mismatch. |
+| `on_mismatch: continue` | Continue; retain mismatch and validated comparator output. |
+| `on_error: stop` (default per graph) | Stop after a derivation or comparator error. |
+| `on_error: continue-independent` | Do not publish failed outputs; block consumers of unavailable artifacts, continue runnable nodes and comparisons. |
+| Acquisition or index-publication error | Stop; no complete verification credit. |
+
+An errored comparator does not invalidate the already completed derivation
+artifact. A branch consuming that artifact may continue; a branch consuming
+its missing residual cannot. Aggregate assertion precedence is unchanged:
+error over failure over pass; later success cannot erase an earlier verdict.
+The D1 boundary still prevents processing after a failed direct assertion.
+
+The existing `artifact-index.json` now additionally records graph `sources`,
+node statuses/dependencies, and each completed output's `node` and named
+`inputs`. A comparison output keeps its existing comparison metadata. Node
+statuses are `running`, `passed`, `error`, `blocked`, `not-run` or `skipped`
+(observed-only during reference generation). The graph index status describes
+processing, not the native assertion verdict: `completed`, `stopped`, `error`,
+or `running` if interrupted. `comparison-results.json` and the native journal
+remain the authoritative records of the comparison and assertion outcomes.
+This inventory is not yet a full provenance claim. Reference regeneration
+can replace previously generated files, but refuses destinations aliasing
+known available inputs; it is not transactional across
+multiple outputs or benchmark copies. Use a fresh reference output base for
+reviewable regeneration and a fresh reporting directory for each observed run.
+Source freshness, retention, integrity hashes and reference adoption remain D6.
+The legacy publisher still selects one renderable output until D7.
+
+To inspect and execute the checked-in example from the repository root, copy
+it to an isolated workspace. No additional Vigilia module or CI stage is
+introduced in the project's main specification library:
+
+```bash
+engine=$(realpath bin/vigilia)
+workspace=$(mktemp -d "$HOME/vigilia-graph.XXXXXX")
+cp -a examples/processing-graph/. "$workspace/"
+(
+    cd "$workspace" || exit 1
+    "$engine" --show-domains --reporting-directory inspection &&
+    "$engine" derive --output-directory vigilia &&
+    "$engine" --console-type linear --reporting-directory report --output-xml-junit
+)
+find "$workspace/report" -name artifact-index.json -o -name comparison-results.json
+```
+
+The application generates two artifacts. The split produces the two sample
+subsequences once, the join sums both subsequences and the offset (20), and
+the observed-only diagnostic sums the absolute residuals (0 on a match).
+The `--show-domains` invocation does not run the application or converters.
+Use a new workspace to repeat the run. The example is verified by the native
+processing regression; D5 and D8 will introduce more substantial signal and
+statistical processing examples.
 
 ### Comparison outcomes and processing artifacts
 

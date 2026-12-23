@@ -274,9 +274,9 @@ rendering, excluded and disabled assertions do not initiate actual processing.
 The original runner uses a single `current_input` variable and executes the
 entire chain before comparing one subject. D3 retains this legacy contract and
 adds ordered comparison checkpoints with optional produced artifacts and a
-linear observed-only diagnostic tail. General branching and multi-input stages
-remain D4 work. These are extensions of the existing runner, not reasons to
-discard the current schema.
+linear observed-only diagnostic tail. D4 adds an opt-in artifact graph with
+explicit typed dependencies, multiple source bindings, multiple outputs and
+a deterministic scheduler. The existing sequential runner remains supported.
 
 The expected/observed HTML publisher already embeds several media types (SVG,
 raster images, HTML and PDF), but chooses the first render-marked stage. D2
@@ -501,7 +501,7 @@ The D2 regression fixtures cover differing observed filenames, compound
 extensions, explicit case identities, sanitized-name collisions, unsafe and
 overlapping fetch destinations, generic contract refusal, publication lookup
 and legacy CPU chain execution. D3 introduces comparison points and their
-outcomes inside the chain; D4 will extend the current predecessor relation to
+outcomes inside the chain; D4 extends the current predecessor relation to
 general named dependencies and multiple inputs and outputs. No graph syntax,
 new scheduling policy or new numerical algorithm was introduced in D2.
 
@@ -526,8 +526,8 @@ continue from the previous derivation, or a trailing `observed_only` sequence
 can consume a comparison output as its first input. Such a tail is excluded
 from expected derivation, and cannot produce reference benchmarks. This permits
 post-comparison diagnostic generation without implementing unrestricted graph
-dependencies yet. D4 will extend this contract to general branching and
-multi-input/output stages.
+dependencies in the sequential form. D4 implements general branching and
+multi-input/output stages using the opt-in graph form.
 
 `on_mismatch: stop` is the conservative default; `continue` explicitly permits
 later derivations, comparisons and diagnostics. Errors stop the sequential
@@ -535,7 +535,7 @@ pipeline. A later successful comparison never erases a failure. A later
 execution error determines the aggregate assertion's `error` outcome, but the
 prior failed comparison is retained. The native assertion is still recorded
 exactly once under the D1 lifecycle. The original acquisition and reference
-freshness limitations remain; independent branch continuation is D4 work.
+freshness limitations remain; D4 adds independent branch continuation for graphs.
 
 The per-case `comparison-results.json` records individual checkpoint outcomes
 and diagnostics, including not-run checkpoints, and a final aggregate status.
@@ -564,6 +564,56 @@ CPU and single-comparison fixtures. See the [ordered checkpoint
 reference](../CONVERSIONS.md#ordered-comparison-checkpoints-d3) for the actual
 syntax and [domain inspection](../CONVERSIONS.md#inspect-processing-domains).
 
+### 5.9. D4 implementation: explicit artifact graphs
+
+The optional `conversion.graph` form declares nodes with named input ports
+and output artifacts. The graph planner lives in `Neurospaces::Tester::Processing`;
+the graph conversion adapter reuses the established comparator callback, artifact
+paths and native assertion lifecycle. Existing `chain`, registered chains and
+built-in CPU conversions remain compatible. The graph is opt-in rather than an
+implicit reinterpretation of sequential chains. See the [D4 reference and
+runnable example](../CONVERSIONS.md#named-artifact-graphs-d4).
+
+Source and output IDs share a representation namespace; node names identify
+execution units. Each input names its upstream artifact and domain. The primary
+reference has ID `source`; additional named references bind to declared runtime
+fetch destinations. The planner validates identities, shapes, domains, templates,
+reference/observed boundaries and acyclicity before invoking any processing
+programs. A stable topological order runs the first ready node in declaration
+order. Outputs from a successful node are available to multiple consumers;
+all declared outputs are validated before exposing any of them to the graph.
+Checkpoints operate on benchmark output identities, not execution-unit names.
+Reference-only derivation skips observed-only nodes and comparators.
+
+A failed node or comparator can stop processing (default) or, with the explicit
+`on_error: continue-independent` graph policy, allow independent work to finish.
+Missing required outputs block consumers; a completed behavioral mismatch
+retains its declared residual and follows `on_mismatch`. The native assertion
+remains a single outcome with error precedence and all earlier mismatches
+retained. A comparator is still a D3 checkpoint with one optional residual;
+D4 does not add arbitrary multi-output comparators or parallel execution.
+The common acquisition phase remains fail-fast, and a direct assertion failure
+still prevents processing. Explicit dependency semantics concern artifacts,
+not untracked side effects of trusted external applications.
+
+The graph inventory records source bindings, node dependencies and statuses,
+and artifact inputs and producer identities. It is updated incrementally;
+partial outputs of a failed node are not credited as available. This is not a
+transactional reference-adoption mechanism, a hash-based provenance record or a
+sandbox. All output and reference paths should be treated as trusted workspace
+paths. D6 will address integrity, reproducibility and retention. The old HTML
+publisher continues to select only one renderable output until D7.
+
+The checked-in standalone sample graph exercises a split producing two
+artifacts, a join consuming both and an additional source, checkpoints and
+an observed-only residual summary. Its specification can be inspected with
+`--show-domains` without generating or executing the application. The native
+processing regression additionally covers out-of-order declarations, cycles,
+unknown and incompatible inputs, duplicate artifacts, missing source bindings,
+invalid template references, failure propagation and successful independent
+branches. This extends the D0–D3 compatibility fixtures rather than replacing
+them. D5 and D8 will introduce more substantial domain-specific examples.
+
 ## 6. Implementation roadmap D0–D8
 
 This is the next high-priority development cycle. The initial documentation and
@@ -573,8 +623,9 @@ processing tests, the `19_processing_pipelines.module.yml` regression and both
 local CI profiles on `b2a8cf0`. Hosted full-profile validation remains outstanding.
 D2 passed local native acceptance at `f436e21` (29 processing tests, help,
 console and report analysis tests, installation and both local CI profiles).
-D3 is implemented with isolated regression coverage; native acceptance of the
-new checkpoint and domain-inspection changes remains required.
+D3 passed local native acceptance at `da0933e` (44 processing tests, native
+inspection and help, installation and both local CI profiles). D4 is implemented
+with isolated regression coverage; native acceptance remains required.
 Each phase should be delivered as reviewable Git commits, with unit tests and
 native Vigilia specifications appropriate to the change, followed by local
 smoke/regression validation and relevant hosted full-profile checks. Keep
