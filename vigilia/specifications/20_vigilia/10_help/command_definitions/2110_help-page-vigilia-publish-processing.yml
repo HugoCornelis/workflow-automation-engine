@@ -1,0 +1,22 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-publish-processing --help
+command_tests:
+  - description: Help page of vigilia-publish-processing
+    exit_code: 0
+    read: |
+      usage: vigilia-publish-processing --output-directory DIR [--reference-base DIR]
+             [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]
+
+      Publish validated processing records as static HTML without executing
+      specifications.
+
+      options:
+        -h, --help              show this help message and exit
+        --output-directory DIR  new publication directory
+        --reference-base DIR    existing reference derivation base
+        --report DIR            existing native verification report
+        --case ID               select an exact processing case (repeatable)
+        --selection FILE        processing-selection.json from specification
+                                inspection
+        --require-snapshots     refuse digest-only external input records
+description: Help page of vigilia-publish-processing

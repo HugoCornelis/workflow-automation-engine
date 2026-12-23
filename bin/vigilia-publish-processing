@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""Publish existing Vigilia processing evidence as a portable static HTML document."""
+
+import argparse
+import base64
+import csv
+import hashlib
+import html
+import io
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import sys
+
+
+# Use the same independent validation contract as evidence sealing. Neither
+# validator executes the specified application or any processing plugin.
+TOOLS = Path(__file__).resolve().parent
+VALIDATOR = runpy.run_path(str(TOOLS / 'vigilia-validate-processing'))
+METADATA = runpy.run_path(str(TOOLS / 'vigilia-validate-run-metadata'))
+EVIDENCE = runpy.run_path(str(TOOLS / 'vigilia-evidence'))
+require = VALIDATOR['require']
+parse = VALIDATOR['parse']
+safe_path = VALIDATOR['safe_path']
+fingerprint = VALIDATOR['fingerprint']
+
+IMAGE_LIMIT = 2 * 1024 * 1024
+PREVIEW_LIMIT = 64 * 1024
+MAX_ROWS = 20
+MAX_COLUMNS = 16
+IMAGES = {'image/svg+xml', 'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
+MEDIA = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
+         '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+         '.csv': 'text/csv', '.txt': 'text/plain', '.log': 'text/plain',
+         '.json': 'application/json', '.yaml': 'text/plain', '.yml': 'text/plain',
+         '.html': 'text/html', '.htm': 'text/html', '.pdf': 'application/pdf'}
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def safe_case(value):
+    return isinstance(value, str) and (value == '' or all(
+        re.fullmatch(r'[A-Za-z0-9._-]+', part) and part not in ('.', '..')
+        for part in value.split('/')))
+
+
+def case_label(case):
+    return case or '(explicit conversion)'
+
+
+def text_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2)
+
+
+def read_json(base, path):
+    return parse(safe_path(base, path).read_text(encoding='utf-8'))
+
+
+def retained(base, entry, limit):
+    """Recheck bytes while reading the preview; never follow original_path."""
+    expected, size = fingerprint(entry)
+    if entry['retention'] == 'digest-only':
+        return None
+    path = safe_path(base, entry['path'])
+    sha = hashlib.sha256()
+    count = 0
+    preview = bytearray()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            count += len(chunk)
+            sha.update(chunk)
+            if len(preview) < limit:
+                preview.extend(chunk[:limit - len(preview)])
+    require((sha.hexdigest(), count) == (expected, size),
+            f'processing artifact changed while publishing: {entry["path"]}')
+    return bytes(preview)
+
+
+def csv_preview(data):
+    # Do not parse a cut-off CSV record. Preview only complete small CSV files.
+    try:
+        rows = list(csv.reader(io.StringIO(data.decode('utf-8'), newline=''), strict=True))
+    except (UnicodeError, csv.Error):
+        return '<p>CSV preview unavailable; retained artifact fingerprint is shown above.</p>'
+    if not rows:
+        return '<p>Empty CSV artifact.</p>'
+    cells = []
+    for i, row in enumerate(rows[:MAX_ROWS + 1]):
+        tag = 'th' if i == 0 else 'td'
+        cells.append('<tr>' + ''.join(f'<{tag}>{esc(value)}</{tag}>' for value in row[:MAX_COLUMNS]) + '</tr>')
+    truncated = len(rows) > MAX_ROWS + 1 or any(len(row) > MAX_COLUMNS for row in rows)
+    return ('<div class="scroll"><table>' + ''.join(cells) + '</table></div>' +
+            ('<p class="muted">Preview limited to 20 data rows and 16 columns.</p>' if truncated else ''))
+
+
+def preview(base, entry, media=None):
+    sha, size = fingerprint(entry)
+    media = media or MEDIA.get(Path(entry['original_path']).suffix.lower(), 'application/octet-stream')
+    heading = (f'<p class="fingerprint">{esc(media)} · {size} bytes · SHA-256 <code>{sha}</code></p>')
+    if entry['retention'] == 'digest-only':
+        return heading + '<p class="missing">Bytes not retained (digest only).</p>'
+    limit = IMAGE_LIMIT if media in IMAGES else PREVIEW_LIMIT
+    data = retained(base, entry, limit)
+    if size > limit:
+        return heading + '<p class="muted">Artifact exceeds the inline preview limit; retained in the source evidence.</p>'
+    if media in IMAGES:
+        # SVG is an image, not inline markup or an object/iframe. The HTML CSP
+        # disallows scripts and network requests, including external images.
+        encoded = base64.b64encode(data).decode('ascii')
+        return heading + f'<img alt="{esc(media)} artifact" src="data:{media};base64,{encoded}">'
+    if media == 'text/csv':
+        return heading + csv_preview(data)
+    if media in ('text/plain', 'text/html', 'application/json'):
+        try:
+            content = data.decode('utf-8')
+        except UnicodeError:
+            return heading + '<p>Non-UTF-8 content; no inline preview.</p>'
+        return heading + '<pre>' + esc(content) + '</pre>'
+    return heading + '<p>Media not embedded; retained in the source evidence.</p>'
+
+
+def recorded_index(base, record, name):
+    entry = record['records'].get(name)
+    if entry is None:
+        return None
+    data = retained(base, entry, entry['size'])
+    return parse(data.decode('utf-8'))
+
+
+class Case:
+    def __init__(self, base, record, assertion=None):
+        self.base = base
+        self.record = record
+        self.assertion = assertion or {}
+        self.index = recorded_index(base, record, 'artifacts') or {}
+        self.checkpoints = recorded_index(base, record, 'comparisons') or {}
+        self.artifacts = {item['id']: item for item in self.index.get('artifacts', [])}
+        self.outputs = {entry['path']: entry for step in record['steps']
+                        for entry in step['outputs'].values()}
+
+    def artifact(self, identity):
+        item = self.artifacts.get(identity)
+        if item is None:
+            return '<p class="missing">No recorded artifact on this side.</p>'
+        entry = self.outputs[item['path']]
+        render = item.get('render')
+        media = render.get('media_type') if isinstance(render, dict) else None
+        details = {key: item[key] for key in ('node', 'input', 'inputs', 'domain', 'program', 'kind') if key in item}
+        return ('<p class="muted">' + esc(item['path']) + '</p><pre>' + esc(text_json(details)) + '</pre>' +
+                preview(self.base, entry, media))
+
+    def benchmark(self, identity):
+        artifact = self.artifacts.get(identity, {})
+        return self.outputs.get(artifact.get('benchmark_path'))
+
+
+def observed_cases(base, require_snapshots):
+    VALIDATOR['validate_report'](base, require_snapshots=require_snapshots)
+    METADATA['validate'](safe_path(base, 'run.json'))
+    run = read_json(base, 'run.json')
+    manifest = base / 'evidence-manifest.json'
+    if manifest.exists() or manifest.is_symlink():
+        EVIDENCE['verify_integrity'](base)
+        run['publication_integrity'] = 'Evidence manifest verified (signature not authenticated).'
+    else:
+        run['publication_integrity'] = 'No evidence manifest supplied; processing and run metadata validated.'
+    cases = {}
+    with safe_path(base, 'results.jsonl').open(encoding='utf-8') as stream:
+        for line in stream:
+            assertion = parse(line)
+            link = assertion.get('processing_provenance')
+            if not link:
+                continue
+            path = safe_path(base, link)
+            details = VALIDATOR['validate_record'](path.parent, path.name, require_snapshots=require_snapshots)
+            record = details['record']
+            require(record['case'] not in cases, 'duplicate observed processing case')
+            cases[record['case']] = Case(path.parent, record, assertion)
+    return run, cases
+
+
+def reference_cases(base, require_snapshots, selected=None):
+    cases = {}
+    root = base / 'derived-and-generated'
+    require(root.is_dir() and not root.is_symlink(), 'missing or unsafe reference artifact root')
+    # Selection is by case identity, never by basename of an artifact. Do not
+    # search other cases for substitute figures.
+    def walk_error(error):
+        raise error
+
+    for directory, subdirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+        require(not any((Path(directory) / d).is_symlink() for d in subdirs),
+                'symlink in reference artifact tree')
+        subdirs.sort()
+        if 'processing-provenance.json' not in files:
+            continue
+        candidate = Path(directory).relative_to(root).as_posix()
+        candidate = '' if candidate == '.' else candidate
+        if selected is not None and candidate not in selected:
+            continue
+        path = (Path(directory) / 'processing-provenance.json').relative_to(base).as_posix()
+        details = VALIDATOR['validate_record'](base, path, require_snapshots=require_snapshots)
+        record = details['record']
+        require(record['mode'] == 'reference' and record['case'] not in cases, 'invalid reference case')
+        cases[record['case']] = Case(base, record)
+    return cases
+
+
+def selection_cases(path):
+    require(not path.is_symlink() and path.is_file(), 'missing or unsafe processing selection')
+    data = parse(path.read_text(encoding='utf-8'))
+    require(isinstance(data, dict) and type(data.get('schema_version')) is int and data['schema_version'] == 1
+            and isinstance(data.get('cases'), list), 'invalid processing selection')
+    cases = {}
+    for item in data['cases']:
+        require(isinstance(item, dict) and safe_case(item.get('case')) and item['case'] not in cases,
+                'invalid or duplicate selected case')
+        require(isinstance(item.get('description'), str), 'invalid selected description')
+        cases[item['case']] = item
+    return cases
+
+
+def comparison_html(observed, reference):
+    steps = {step['name']: step for step in observed.record['steps'] if step['kind'] == 'comparison'}
+    # Include checkpoints that were never reached; legacy singular comparisons
+    # have no checkpoint file and are represented by their provenance step.
+    points = {point['name']: point for point in observed.checkpoints.get('comparisons', [])}
+    order = list(steps) + [name for name in points if name not in steps]
+    result = ['<h3>Comparisons</h3>']
+    if not order:
+        result.append('<p>No completed or scheduled comparison record available.</p>')
+    for name in order:
+        step = steps.get(name, {})
+        point = points.get(name, {})
+        subject = point.get('subject', step.get('details', {}).get('subject', name))
+        status = point.get('status', step.get('status', 'not-run'))
+        result.append(f'<section class="comparison"><h4>{esc(name)} · {esc(status)}</h4><p>Subject: {esc(subject)}</p>')
+        if point.get('reason'):
+            result.append('<p>' + esc(point['reason']) + '</p>')
+        if step.get('verdict') is not None:
+            result.append('<p>Recorded comparator verdict: ' + esc(step['verdict']) + '</p>')
+        if step.get('status') is not None and step['status'] != status:
+            result.append('<p>Processing operation outcome: ' + esc(step['status']) + '</p>')
+        if step.get('details') is not None:
+            result.append('<p>Declared comparison policy</p><pre>' + esc(text_json(step['details'])) + '</pre>')
+        if step.get('argv'):
+            # Keep full literal argv and original paths in evidence, not in the
+            # default shareable page. Policy may still contain sensitive data.
+            result.append('<p>Expanded command arguments retained in processing provenance.</p>')
+        expected = step.get('inputs', {}).get('expected')
+        actual = step.get('inputs', {}).get('actual')
+        if expected or actual:
+            result.append('<div class="pair"><div><h5>Expected benchmark consumed by this comparison</h5>' +
+                          (preview(observed.base, expected) if expected else '<p>Unavailable.</p>') +
+                          '</div><div><h5>Observed comparison input</h5>' +
+                          (preview(observed.base, actual) if actual else '<p>Unavailable.</p>') + '</div></div>')
+        if reference and expected:
+            other = reference.benchmark(subject)
+            match = other is not None and fingerprint(other) == fingerprint(expected)
+            result.append('<p class="' + ('muted' if match else 'missing') + '">Separate reference benchmark: ' +
+                          ('same recorded digest and size as consumed benchmark.' if match else
+                           'not established as the benchmark consumed by this comparison.') + '</p>')
+        for diagnostic in (point.get('error'), step.get('error'), step.get('diagnostic')):
+            if diagnostic:
+                result.append('<details><summary>Diagnostic (bounded preview)</summary><pre>' +
+                              esc(str(diagnostic)[:4096]) + '</pre></details>')
+        result.append('</section>')
+    return ''.join(result)
+
+
+def operations_html(case):
+    if not case:
+        return ''
+    rows = []
+    for step in case.record['steps']:
+        program = step.get('program', {})
+        identity = Path(program.get('resolved_path', '')).name or '(internal or unavailable)'
+        sha = program.get('sha256', '')
+        rows.append('<tr>' + ''.join('<td>' + esc(value) + '</td>' for value in (
+            step['ordinal'], step['kind'], step['name'], step['status'],
+            f'{step["duration_seconds"]:.6g}', identity, sha)) + '</tr>')
+    graph_rows = []
+    for node in case.index.get('nodes', []):
+        graph_rows.append('<tr>' + ''.join('<td>' + esc(value) + '</td>' for value in (
+            node['name'], node['status'], ', '.join(node.get('dependencies', [])))) + '</tr>')
+    return ('<details><summary>Processing provenance and graph outcomes (' + str(len(rows)) + ' operations)</summary>' +
+            '<p>External-input retention: ' + esc(case.record['external_inputs']) + '</p>' +
+            '<div class="scroll"><table><tr><th>Order</th><th>Kind</th><th>Identity</th><th>Outcome</th><th>Seconds</th>'
+            '<th>Executable</th><th>Executable SHA-256</th></tr>' + ''.join(rows) + '</table></div>' +
+            ('<table><tr><th>Node</th><th>Status</th><th>Dependencies</th></tr>' + ''.join(graph_rows) + '</table>' if graph_rows else '') +
+            '</details>')
+
+
+def render(run, references, observed, selected, descriptions):
+    out = ['''<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Vigilia processing publication</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:1250px;margin:2rem auto;padding:0 1rem;color:#17283b}
+h1,h2,h3,h4,h5{line-height:1.25}h2{border-top:2px solid #536e88;padding-top:1rem}a{color:#174e83}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:1rem}.pair>div{min-width:0;background:#f4f6f8;padding:.9rem}
+section.comparison,article{border:1px solid #bdc9d5;padding:1rem;margin:1rem 0;border-radius:4px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef2f6;padding:.6rem}
+.scroll{overflow:auto}table{border-collapse:collapse;font-size:.88rem}td,th{padding:.35rem .55rem;border:1px solid #c8d2dc;text-align:left;overflow-wrap:anywhere}th{background:#e5edf5}
+img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:#4a5b6b;font-size:.88rem;overflow-wrap:anywhere}details{margin:.8rem 0}code{overflow-wrap:anywhere}</style></head><body>
+<h1>Vigilia processing publication</h1>
+<p>Read-only publication of independently checked retained processing records. Integrity checking is not signature authentication or proof of product correctness. Reference derivations are separate from exact benchmarks consumed during runtime comparisons.</p>''']
+    if run:
+        out.append('<h2>Native run</h2><p>Run ID: <code>' + esc(run['run_id']) + '</code> · Status: ' + esc(run['status']) +
+                   ' · Exit code: ' + esc(run['exit_code']) + '</p><p>Source revision: ' +
+                   esc(run.get('source', {}).get('revision', 'unavailable')) + '</p><p>' +
+                   esc(run['publication_integrity']) + '</p>')
+    else:
+        out.append('<p>Reference-only publication. No runtime verdict is asserted.</p>')
+    out.append('<p>Selected processing cases: ' + str(len(selected)) + '</p><nav><ul>')
+    for i, name in enumerate(selected, 1):
+        out.append(f'<li><a href="#case-{i}">{esc(case_label(name))}</a></li>')
+    out.append('</ul></nav>')
+    if not selected:
+        out.append('<p>No selected processing cases with records, or the supplied selection is empty.</p>')
+    for i, name in enumerate(selected, 1):
+        ref, obs = references.get(name), observed.get(name)
+        desc = descriptions.get(name, {}).get('description', '')
+        out.append(f'<section id="case-{i}"><h2>{esc(case_label(name))}</h2>')
+        if desc:
+            out.append('<p>Selected specification (inspection, not runtime evidence): ' + esc(desc) + '</p>')
+        if ref:
+            out.append('<p>Reference processing status: ' + esc(ref.record['status']) + ' · Reference revision: ' +
+                       esc(ref.record.get('source_revision', {}).get('revision', 'unavailable')) + '</p>')
+        else:
+            out.append('<p class="missing">No reference derivation supplied for this case.</p>')
+        if obs:
+            out.append('<p><strong>Native assertion outcome: ' + esc(obs.assertion['status']) + '</strong> · Assertion ID: ' +
+                       esc(obs.assertion['id']) + '</p><p>' + esc(obs.assertion.get('description', '')) + '</p>')
+            if obs.assertion.get('requirements'):
+                out.append('<p>Requirements: ' + esc(', '.join(obs.assertion['requirements'])) + '</p>')
+            out.append(comparison_html(obs, ref))
+        else:
+            out.append('<p class="missing">No linked observed processing record. This does not establish a pass, failure or skip.</p>')
+        out.append('<h3>Artifact inventory</h3>')
+        identities = sorted(set(ref.artifacts if ref else ()) | set(obs.artifacts if obs else ()))
+        if not identities:
+            out.append('<p>No credited derived artifacts available.</p>')
+        for identity in identities:
+            out.append('<article><h4>' + esc(identity) + '</h4><div class="pair"><div><h5>Reference derivation</h5>' +
+                       (ref.artifact(identity) if ref else '<p>No reference record.</p>') +
+                       '</div><div><h5>Observed or diagnostic artifact</h5>' +
+                       (obs.artifact(identity) if obs else '<p>No observed record.</p>') + '</div></div></article>')
+        for label, item in (('Reference', ref), ('Observed', obs)):
+            if item:
+                out.append('<h3>' + label + ' processing details</h3>' + operations_html(item))
+        out.append('</section>')
+    out.append('<footer><p>Publication is not access control. Review content before distribution; the original evidence remains authoritative.</p></footer></body></html>\n')
+    return ''.join(out)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='vigilia-publish-processing',
+        usage='vigilia-publish-processing --output-directory DIR [--reference-base DIR]\n       [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]',
+        description='Publish validated processing records as static HTML without executing specifications.',
+        formatter_class=lambda prog: argparse.HelpFormatter(prog, width=80, max_help_position=28))
+    parser._optionals.title = 'options'
+    parser.add_argument('--output-directory', required=True, type=Path, metavar='DIR', help='new publication directory')
+    parser.add_argument('--reference-base', type=Path, metavar='DIR', help='existing reference derivation base')
+    parser.add_argument('--report', type=Path, metavar='DIR', help='existing native verification report')
+    parser.add_argument('--case', action='append', metavar='ID', help='select an exact processing case (repeatable)')
+    parser.add_argument('--selection', type=Path, metavar='FILE', help='processing-selection.json from specification inspection')
+    parser.add_argument('--require-snapshots', action='store_true', help='refuse digest-only external input records')
+    args = parser.parse_args()
+    try:
+        require(args.reference_base or args.report, 'supply a reference base, a native report, or both')
+        require(not (args.case is not None and args.selection), '--case and --selection are mutually exclusive')
+        descriptions = selection_cases(args.selection) if args.selection else {}
+        if args.case is not None:
+            require(all(safe_case(case) for case in args.case) and len(set(args.case)) == len(args.case), 'invalid or duplicate case selector')
+        selected = set(descriptions) if args.selection else set(args.case) if args.case is not None else None
+        output = args.output_directory.resolve()
+        require(not args.output_directory.is_symlink() and not output.exists(), 'publication directory must not exist')
+        report = args.report.resolve() if args.report else None
+        reference = args.reference_base.resolve() if args.reference_base else None
+        if report:
+            require(not output.is_relative_to(report), 'publication must be outside native evidence directory')
+        if reference:
+            require(not any(output.is_relative_to(reference / child) for child in ('derived-and-generated', 'benchmarks')),
+                    'publication must be outside managed reference artifact trees')
+        run, observed = observed_cases(report, args.require_snapshots) if report else (None, {})
+        references = reference_cases(reference, args.require_snapshots, selected) if reference else {}
+        available = set(references) | set(observed)
+        if args.case is not None:
+            require(selected <= available, 'unknown selected processing case: ' + ', '.join(sorted(selected - available)))
+        names = sorted(available if selected is None else selected)
+        document = render(run, references, observed, names, descriptions)
+        # No partial publication after failed validation/rendering. The fresh
+        # directory is never inside a sealed report and no existing file is replaced.
+        output.mkdir()
+        try:
+            with (output / 'index.html').open('x', encoding='utf-8') as handle:
+                handle.write(document)
+        except BaseException:
+            (output / 'index.html').unlink(missing_ok=True)
+            output.rmdir()
+            raise
+        print(f'Published {len(names)} processing case(s): {output / "index.html"}')
+        import shlex
+        print('xdg-open ' + shlex.quote(str(output / 'index.html')))
+        return 0
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, EVIDENCE['EvidenceError']) as error:
+        print(f'Cannot publish processing evidence: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

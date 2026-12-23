@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D0–D6: exercise production processing, artifact identities and assertion lifecycle."""
+"""D0–D7: exercise production processing, artifact identities and assertion lifecycle."""
 
 import json
 import os
@@ -859,6 +859,144 @@ class ProvenanceTests(unittest.TestCase):
         self.record['steps'][0]['outputs']['source']['path'] = '../reference.raw'
         self.rewrite()
         self.invoke(self.f.report, succeeds=False)
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='vigilia-publication-')
+        self.addCleanup(temp.cleanup)
+        self.f = Fixture(Path(temp.name))
+
+    def generate(self, mismatch=False, policy=None, second_figure=False):
+        f = self.f
+        if policy:
+            f.test['conversion']['provenance'] = {'external_inputs': policy}
+        if second_figure:
+            f.test['conversion']['chain'].append({'name': 'figure-two', 'program': 'fixture-render',
+                'args': ['{input}', '{output}'], 'consumes': 'figure', 'produces': 'svg',
+                'extension': 'svg', 'render': {'media_type': 'image/svg+xml'}})
+        f.offline(derive=True)
+        if mismatch:
+            f.observed.write_text('different\n')
+        f.offline()
+
+    def publish(self, *args, name='publication', succeeds=True):
+        output = self.f.base / name
+        p = run([ROOT / 'bin/vigilia-publish-processing', '--output-directory', output, *args])
+        self.assertEqual(p.returncode, 0 if succeeds else 1, p.stdout + p.stderr)
+        if succeeds:
+            self.assertIn('xdg-open ', p.stdout.splitlines()[-1])
+            return (output / 'index.html').read_text()
+        self.assertFalse(output.exists())
+        return p.stderr
+
+    def test_multiple_figures_exact_benchmark_and_sealed_report_read_only(self):
+        self.generate(second_figure=True)
+        f = self.f
+        p = run([ROOT / 'bin/vigilia-evidence', 'seal', f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        before = f.marker.read_bytes()
+        page = self.publish('--reference-base', f.base, '--report', f.report)
+        self.assertEqual(page.count('src="data:image/svg+xml;base64,'), 4)
+        self.assertIn('Native assertion outcome: passed', page)
+        self.assertIn('same recorded digest and size', page)
+        self.assertIn('Evidence manifest verified', page)
+        self.assertEqual(before, f.marker.read_bytes())
+        p = run([ROOT / 'bin/vigilia-evidence', 'verify', f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_reference_only_and_changed_reference_not_substituted(self):
+        self.generate(mismatch=True)
+        f = self.f
+        page = self.publish('--reference-base', f.base, name='reference-publication')
+        self.assertIn('Reference-only publication', page)
+        self.assertNotIn('Native assertion outcome:', page)
+        f.reference.write_text('changed reference\n')
+        f.offline(derive=True)
+        page = self.publish('--reference-base', f.base, '--report', f.report)
+        self.assertIn('not established as the benchmark consumed', page)
+        self.assertIn('Native assertion outcome: failed', page)
+        self.assertIn('<pre>expected\n</pre>', page)
+        self.assertIn('<pre>changed reference\n</pre>', page)
+        self.assertIn('<pre>different\n</pre>', page)
+
+    def test_relocated_report_without_references_and_digest_only(self):
+        self.generate()
+        f = self.f
+        relocated = f.base / 'relocated'
+        shutil.copytree(f.report, relocated)
+        shutil.rmtree(f.base / 'benchmarks')
+        f.reference.unlink()
+        page = self.publish('--report', relocated, '--require-snapshots')
+        self.assertIn('<pre>expected\n</pre>', page)
+        self.assertIn('No reference derivation supplied', page)
+
+    def test_digest_only_never_reads_original_reference(self):
+        self.generate(policy='digest-only')
+        f = self.f
+        shutil.rmtree(f.base / 'benchmarks')
+        page = self.publish('--report', f.report)
+        self.assertIn('Bytes not retained (digest only)', page)
+        self.publish('--report', f.report, '--require-snapshots', name='strict', succeeds=False)
+
+    def test_graph_mismatch_and_comparison_artifact(self):
+        f = self.f
+        graph_fixture(f)
+        self.generate(mismatch=True)
+        page = self.publish('--reference-base', f.base, '--report', f.report)
+        for item in ('Native assertion outcome: failed', 'combined-check · failed',
+                     'residual · failed', 'independent-check · passed', 'diagnostic-text',
+                     'No recorded artifact on this side', 'Graph', 'WV-PROCESS-001'):
+            self.assertIn(item.lower(), page.lower())
+
+    def test_error_and_not_run_checkpoint_are_explicit(self):
+        f = self.f
+        conversion = graph_fixture(f)
+        f.offline(derive=True)
+        next(node for node in conversion['graph'] if node['name'] == 'split')['program'] = 'false'
+        f.offline()
+        page = self.publish('--report', f.report)
+        self.assertIn('Native assertion outcome: error', page)
+        self.assertIn('combined-check · not-run', page)
+        self.assertNotIn('<h4>combined</h4>', page)
+
+    def test_selection_missing_case_and_empty_selection(self):
+        self.generate()
+        f = self.f
+        selection = f.base / 'processing-selection.json'
+        selection.write_text(json.dumps({'schema_version': 1, 'cases': [
+            {'case': 'other.module/absent', 'description': 'Selected <case>'}]}))
+        page = self.publish('--reference-base', f.base, '--report', f.report, '--selection', selection)
+        self.assertIn('Selected &lt;case&gt;', page)
+        self.assertIn('No linked observed processing record', page)
+        self.assertNotIn('case.module/case', page)
+        selection.write_text(json.dumps({'schema_version': 1, 'cases': []}))
+        page = self.publish('--report', f.report, '--selection', selection, name='empty')
+        self.assertIn('Selected processing cases: 0', page)
+        self.publish('--report', f.report, '--case', 'other.module/absent', name='unknown', succeeds=False)
+
+    def test_tampering_refused_and_no_output_inside_evidence(self):
+        self.generate()
+        f = self.f
+        p = run([ROOT / 'bin/vigilia-publish-processing', '--report', f.report,
+                 '--output-directory', f.report / 'publication'])
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertFalse((f.report / 'publication').exists())
+        path, = f.report.rglob('reference.svg')
+        path.write_text('tampered')
+        self.publish('--report', f.report, succeeds=False)
+
+    def test_active_markup_is_not_embedded_as_page_content(self):
+        f = self.f
+        f.reference.write_text('<script>alert(1)</script>\n')
+        f.observed.write_bytes(f.reference.read_bytes())
+        f.executable('fixture-render', '#!/bin/sh\nprintf \'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(2)</script></svg>\' > "$2"\n')
+        self.generate()
+        page = self.publish('--reference-base', f.base, '--report', f.report)
+        self.assertNotIn('<script>', page)
+        self.assertNotIn('<svg', page)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', page)
+        self.assertIn("default-src 'none'; img-src data:", page)
 
 
 class DomainTests(unittest.TestCase):
