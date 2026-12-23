@@ -14973,6 +14973,11 @@ sub ex_ct_run
     return { error => "processing domain inspection: $error" } if $error;
     my $domains = Neurospaces::Tester::Processing::domains($object->chain(), $object->{comparison_plan} || []);
     $self->{processing_domains}->{$_} = 1 for @$domains;
+    if (my $graph = $object->{graph_plan})
+    {
+        $self->{processing_domains}->{$graph->{source_domain}} = 1;
+        $self->{processing_domains}->{$_->{produces}} = 1 for values %{$graph->{sources}};
+    }
     return {};
 }
 
@@ -17023,9 +17028,9 @@ our $global_conversion_chains
     = {
       };
 
-# Resolve a conversion block to a runnable object, in precedence order: an inline
-# declarative chain, a named declarative chain (shadows a Perl package of the same
-# type), else the built-in Perl package.  Returns ($object, $error_string).
+# Resolve a conversion block to a runnable object: an explicit graph, an
+# inline declarative chain, a named declarative chain (shadows a Perl package
+# of the same type), else the built-in package. Returns ($object, $error_string).
 sub _resolve_conversion_object
 {
     my ($conversion) = @_;
@@ -17034,12 +17039,41 @@ sub _resolve_conversion_object
     return (undef, 'conversion must be a mapping') unless ref($conversion) eq 'HASH';
     my $type = defined $conversion->{type} ? $conversion->{type} : '';
     my $options = $conversion->{options} || {};
+    return (undef, 'conversion.options must be a mapping')
+        if exists($conversion->{options}) && ref($conversion->{options}) ne 'HASH';
+
+    if (exists $conversion->{graph})
+    {
+        my $object = eval {
+            my $plan = Neurospaces::Tester::Processing::graph_plan($conversion);
+            my $obj = Heterarch::Test::Conversion::Graph->new({ type => 'graph', options => $options });
+            $obj->{graph_plan} = $plan;
+            $obj->{comparison_plan} = $plan->{comparisons};
+            # Validate template keys without executing anything. Actual paths
+            # will be supplied by the runner after dependency resolution.
+            for my $node (@{$plan->{nodes}})
+            {
+                my %ctx = (stem => 'stem', mirror => 'mirror', stage => $node->{name}, type => 'graph');
+                $ctx{"opt.$_"} = $options->{$_} for keys %$options;
+                $ctx{"input.$_"} = 'input' for keys %{$node->{inputs}};
+                $ctx{"output." . $_->{name}} = 'output' for @{$node->{outputs}};
+                Heterarch::Test::Template::expand_args($node->{args}, \%ctx);
+            }
+            for my $point (@{$plan->{comparisons}})
+            {
+                my %ctx = (expected => 'expected', actual => 'actual', tolerance_file => 'tolerance',
+                    ($point->{output} ? (output => 'output') : ()));
+                Heterarch::Test::Template::expand_args($point->{args}, \%ctx);
+            }
+            $obj;
+        };
+        return (undef, "conversion: $@") if $@;
+        return ($object, undef);
+    }
 
     # 1. inline declarative chain
     return (undef, 'conversion.chain must be a list')
         if exists($conversion->{chain}) && ref($conversion->{chain}) ne 'ARRAY';
-    return (undef, 'conversion.options must be a mapping')
-        if exists($conversion->{options}) && ref($conversion->{options}) ne 'HASH';
     if (ref $conversion->{chain} eq 'ARRAY')
     {
 	my $object = eval {
@@ -17843,6 +17877,170 @@ sub _template_context
 }
 
 
+package Heterarch::Test::Conversion::Graph;
+
+# Opt-in graph adapter. The comparison callback and artifact path contract
+# are shared with sequential conversions; no second assertion lifecycle.
+our @ISA = ('Heterarch::Test::Conversion');
+
+sub chain
+{
+    my ($self) = @_;
+    # Expose output descriptors to the existing benchmark and publication code.
+    return $self->{graph_plan}->{outputs};
+}
+
+sub run
+{
+    my ($self, $input, $base, $mirror, $opts) = @_;
+    local $SIG{'__DIE__'} = undef;
+    $opts ||= {};
+    $mirror //= '';
+    Neurospaces::Tester::Processing::validate_mirror($mirror);
+    my $plan = $self->{graph_plan};
+    my $runtime = $opts->{after_stage};
+    my %available = (source => $input, $runtime ? %{$opts->{sources} || {}} :
+        map { $_ => $plan->{sources}->{$_}->{input} } keys %{$plan->{sources}});
+    for my $id ('source', sort keys %{$plan->{sources}})
+    {
+        return "graph source '$id' is missing or not a regular file" unless defined($available{$id}) && -f $available{$id};
+    }
+    # Do not overwrite or unlink an input artifact during reference regeneration.
+    # Compare identities rather than spelling, so aliases/hardlinks are caught.
+    my $refuse_input_alias = sub {
+        my ($target) = @_;
+        my @target_stat = stat($target);
+        return unless @target_stat;
+        for my $known (values %available)
+        {
+            my @known_stat = stat($known);
+            die "graph destination aliases an available input artifact: $target\n"
+                if @known_stat && $known_stat[0] == $target_stat[0] && $known_stat[1] == $target_stat[1];
+        }
+    };
+    my $stem = $opts->{artifact_stem} // Neurospaces::Tester::Processing::artifact_stem($input);
+    my %paths = map { $_->{name} => Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $_) } @{$plan->{outputs}};
+    my $index_path = "$base/derived-and-generated" . (length($mirror) ? "/$mirror" : '') . '/artifact-index.json';
+    return "graph: refusing symlink index $index_path" if -l $index_path;
+    return "graph: index already exists: $index_path" if $opts->{fresh} && -e $index_path;
+    File::Path::make_path(File::Basename::dirname($index_path));
+    my @artifacts;
+    my @records = map { { name => $_->{name}, status => 'not-run', dependencies => $_->{dependencies} } } @{$plan->{nodes}};
+    my $index = { schema_version => 1, case => $mirror, source => $input, sources => { %available },
+        artifacts => \@artifacts, nodes => \@records, status => 'running' };
+    my $persist = sub { Neurospaces::Tester::Processing::write_index($index_path, $index); };
+    $persist->();
+    my @errors;
+    my $stopped = 0;
+    my $checkpoint_error = 0;
+    for my $i (0 .. $#records)
+    {
+        my $node = $plan->{nodes}->[$i];
+        my $record = $records[$i];
+        if (!$runtime && $node->{observed_only})
+        {
+            $record->{status} = 'skipped'; $record->{reason} = 'observed-only'; next;
+        }
+        if ($stopped)
+        {
+            $record->{reason} = 'processing stopped'; next;
+        }
+        my @missing = grep { !exists $available{$_} } map { $_->{artifact} } values %{$node->{inputs}};
+        if (@missing)
+        {
+            $record->{status} = 'blocked'; $record->{reason} = 'unavailable artifacts: ' . join(', ', sort @missing);
+            $persist->(); next;
+        }
+        $record->{status} = 'running';
+        $persist->();
+        my @pending;
+        my $ok = eval {
+            my %ctx = (stem => $stem, mirror => $mirror, stage => $node->{name}, type => 'graph');
+            for my $key (keys %{$self->{options}}) { $ctx{"opt.$key"} = $self->{options}->{$key}; }
+            for my $port (keys %{$node->{inputs}}) { $ctx{"input.$port"} = $available{$node->{inputs}{$port}->{artifact}}; }
+            for my $out (@{$node->{outputs}})
+            {
+                my $id = $out->{name};
+                my $artifact = { %{$paths{$id}} };
+                my $path = "$base/$artifact->{path}";
+                File::Path::make_path(File::Basename::dirname($path));
+                die "graph output already exists or is unsafe: $path\n"
+                    if -l $path || (-e $path && ($opts->{fresh} || !-f $path));
+                # Reference regeneration must not mistake an old output for a new one.
+                $refuse_input_alias->($path);
+                unlink($path) or die "cannot remove previous output '$path': $!\n" if -e $path;
+                $ctx{"output.$id"} = $path;
+                $artifact->{inputs} = { map { $_ => $node->{inputs}{$_}->{artifact} } keys %{$node->{inputs}} };
+                $artifact->{node} = $node->{name}; $artifact->{program} = $node->{program};
+                $artifact->{render} = $out->{render} if $out->{render};
+                push @pending, [$artifact, $path, $out];
+            }
+            my @args = Heterarch::Test::Template::expand_args($node->{args}, \%ctx);
+            my $program = $self->_program_path($node->{program});
+            local $SIG{CHLD} = 'DEFAULT';
+            my $status = system { $program } $program, @args;
+            die "program failed (wait status $status)\n" if $status != 0;
+            for my $entry (@pending)
+            {
+                die "graph output '$entry->[1]' is missing or not a regular file\n" unless -f $entry->[1] && !-l $entry->[1];
+            }
+            # Only publish the node's outputs after all have been validated.
+            for my $entry (@pending)
+            {
+                my ($artifact, $path, $out) = @$entry;
+                my $descriptor = { description => $out->{description} // "$artifact->{id} stage output",
+                    explanation => $out->{explanation} // "Produced by $node->{program}",
+                    documentation => $out->{documentation} // '', tags => $out->{tags} || ['derived', 'graph', $node->{name}] };
+                Utilities::yaml_dump_file(File::Basename::dirname($path) . '/descriptor.yml', $descriptor);
+                if ($artifact->{benchmark_path})
+                {
+                    my $benchmark = "$base/$artifact->{benchmark_path}";
+                    File::Path::make_path(File::Basename::dirname($benchmark));
+                    die "unsafe graph benchmark '$benchmark'\n" if -l $benchmark || (-e $benchmark && !-f $benchmark);
+                    $refuse_input_alias->($benchmark);
+                    File::Copy::copy($path, $benchmark) or die "benchmark copy failed: $!\n";
+                    Utilities::yaml_dump_file(File::Basename::dirname($benchmark) . '/descriptor.yml', $descriptor);
+                }
+            }
+            1;
+        };
+        if (!$ok)
+        {
+            $record->{status} = 'error'; $record->{error} = $@ || 'unknown graph execution error';
+            push @errors, "graph node '$node->{name}': $record->{error}";
+            $stopped = 1 if $plan->{on_error} eq 'stop';
+            $persist->(); next;
+        }
+        $record->{status} = 'passed';
+        for my $entry (@pending)
+        {
+            my ($artifact, $path) = @$entry;
+            push @artifacts, $artifact;
+            $available{$artifact->{id}} = $path;
+        }
+        $persist->(); # completed outputs are available even if a checkpoint is interrupted
+        if ($runtime)
+        {
+            for my $entry (@pending)
+            {
+                my $checkpoint = $runtime->($entry->[0]->{id}, $entry->[1]);
+                for my $extra (@{$checkpoint->{artifacts} || []})
+                {
+                    push @artifacts, $extra; $available{$extra->{id}} = "$base/$extra->{path}";
+                }
+                if ($checkpoint->{error}) { $checkpoint_error = 1; $record->{checkpoint_error} = 1; }
+                $persist->();
+                if ($checkpoint->{stop}) { $stopped = 1; last; }
+            }
+        }
+        $persist->();
+    }
+    $index->{status} = (@errors || $checkpoint_error) ? 'error' : $stopped ? 'stopped' : 'completed';
+    $persist->();
+    return @errors ? join("\n", @errors) : undef;
+}
+
+
 package main;
 
 # ======================================================================
@@ -18456,7 +18654,7 @@ sub _conversion_fetch
 # The outer native assertion is finalized only after this function returns.
 sub _conversion_checkpoints
 {
-    my ($object, $plan, $input, $workdir, $mirror, $stem, $fail) = @_;
+    my ($object, $plan, $input, $workdir, $mirror, $stem, $fail, $sources) = @_;
     my $record_path = "$workdir/comparison-results.json";
     my @records = map { { name => $_->{name}, subject => $_->{subject}, status => 'not-run' } } @$plan;
     my $report = { schema_version => 1, case => $mirror, status => 'running', comparisons => \@records };
@@ -18467,6 +18665,7 @@ sub _conversion_checkpoints
     my $after_stage = sub {
         my ($subject, $actual) = @_;
         my @artifacts;
+        my $checkpoint_error = 0;
         for my $i (0 .. $#$plan)
         {
             my $point = $plan->[$i];
@@ -18512,29 +18711,34 @@ sub _conversion_checkpoints
             if (!$ok)
             {
                 $record->{status} = 'error';
-                $execution_error = "comparison '$name': " . ($@ || 'unknown execution error');
-                $record->{error} = $execution_error;
+                $checkpoint_error = 1;
+                $record->{error} = "comparison '$name': " . ($@ || 'unknown execution error');
+                $execution_error = join("\n", grep { defined $_ } ($execution_error, $record->{error}));
                 $persist->();
-                return { stop => 1, artifacts => \@artifacts };
+                if ($object->{graph_plan} && $object->{graph_plan}->{on_error} eq 'continue-independent')
+                {
+                    next;
+                }
+                return { stop => 1, artifacts => \@artifacts, error => 1 };
             }
             $persist->();
             if ($record->{status} eq 'failed')
             {
                 push @mismatches, "comparison '$name' failed beyond tolerance:\n$record->{diagnostic}";
-                return { stop => 1, artifacts => \@artifacts } if $point->{on_mismatch} eq 'stop';
+                return { stop => 1, artifacts => \@artifacts, error => $checkpoint_error } if $point->{on_mismatch} eq 'stop';
             }
         }
-        return { artifacts => \@artifacts };
+        return { artifacts => \@artifacts, error => $checkpoint_error };
     };
     my $chain_error;
     my $ok = eval {
         $chain_error = $object->run($input, $workdir, $mirror, {
-            fresh => 1, artifact_stem => $stem, after_stage => $after_stage,
+            fresh => 1, artifact_stem => $stem, after_stage => $after_stage, sources => $sources,
         });
         1;
     };
     $chain_error = $@ || 'unknown processing exception' unless $ok;
-    $execution_error ||= "actual conversion failed: $chain_error" if $chain_error;
+    $execution_error = join("\n", grep { defined $_ } ($execution_error, "actual conversion failed: $chain_error")) if $chain_error;
     $report->{status} = $execution_error ? 'error' : @mismatches ? 'failed' : 'passed';
     $report->{error} = $execution_error if $execution_error;
     # A missing checkpoint can never silently produce a successful assertion.
@@ -18545,8 +18749,9 @@ sub _conversion_checkpoints
     }
     for my $record (@records)
     {
-        $record->{reason} = $execution_error ? 'processing stopped after error' : 'processing stopped after mismatch'
-            if $record->{status} eq 'not-run';
+        $record->{reason} = $execution_error
+            ? ($object->{graph_plan} ? 'subject unavailable or processing stopped after error' : 'processing stopped after error')
+            : 'processing stopped after mismatch' if $record->{status} eq 'not-run';
     }
     $persist->();
     return $fail->(join("\n", grep { defined $_ } ($execution_error, @mismatches))) if $execution_error;
@@ -18709,6 +18914,8 @@ sub _ct_conversion_verify
     my $chain_input;
     my @fetch_plan;
     my %destinations;
+    my %source_destinations;
+    my $graph_sources = $object->{graph_plan} ? $object->{graph_plan}->{sources} : {};
 
     foreach my $entry (@$fetch_list)
     {
@@ -18735,12 +18942,21 @@ sub _ct_conversion_verify
         return $fail->("duplicate or overlapping fetch destination: $to_rel")
             if grep { $_ eq $to_rel || index($_, "$to_rel/") == 0 || index($to_rel, "$_/") == 0 } keys %destinations;
         $destinations{$to_rel} = 1;
-        push @fetch_plan, [$from, $to_rel, $entry->{input}];
+        my $source_id = $entry->{source};
+        if (exists $entry->{source})
+        {
+            return $fail->("unknown or duplicate graph source in actual.fetch")
+                unless Neurospaces::Tester::Processing::identifier($source_id) && exists($graph_sources->{$source_id})
+                    && !$source_destinations{$source_id}++ && !$entry->{input};
+        }
+        push @fetch_plan, [$from, $to_rel, $entry->{input}, $source_id];
     }
 
+    return $fail->("actual.fetch missing graph source '$_'") for grep { !$source_destinations{$_} } sort keys %$graph_sources;
+    my %acquired_sources;
     foreach my $entry (@fetch_plan)
     {
-        my ($from, $to_rel, $primary) = @$entry;
+        my ($from, $to_rel, $primary, $source_id) = @$entry;
         my $to = "$workdir/$to_rel";
         return $fail->("duplicate or existing fetch destination: $to_rel") if -e $to || -l $to;
         make_path(dirname($to));
@@ -18753,11 +18969,12 @@ sub _ct_conversion_verify
 
         return $fail->("fetched artifact '$to' is missing or not a regular file") unless -f $to;
 	$chain_input = $to if $primary;
+        $acquired_sources{$source_id} = $to if defined $source_id;
     }
 
     if (@$plan)
     {
-        return _conversion_checkpoints($object, $plan, $chain_input, $workdir, $mirror, $stem, $fail);
+        return _conversion_checkpoints($object, $plan, $chain_input, $workdir, $mirror, $stem, $fail, \%acquired_sources);
     }
 
     # run the legacy conversion chain on the actual (object resolved above)

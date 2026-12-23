@@ -1,6 +1,6 @@
 package Neurospaces::Tester::Processing;
 
-# Domain-neutral identities and paths for sequential artifact processing.
+# Domain-neutral identities, paths and plans for artifact processing.
 # No execution, shell expansion, filesystem discovery or publication here.
 use strict;
 use warnings;
@@ -114,10 +114,10 @@ sub stage_paths {
 }
 
 # Validate comparison checkpoints against the resolved sequential chain.
-# A diagnostic tail may consume a comparison's single declared output; general
-# graph dependencies and multiple inputs remain a separate extension.
+# For graph mode, validate the same comparator contract against named output
+# descriptors; graph_plan validates dependencies instead of a sequential tail.
 sub comparison_plan {
-    my ($conversion, $chain) = @_;
+    my ($conversion, $chain, $graph) = @_;
     my %stages = map { $_->{name} => $_ } @$chain;
     my %names = map { $_ => 1 } keys %stages;
     my @plan;
@@ -155,6 +155,7 @@ sub comparison_plan {
             push @plan, \%entry;
         }
     }
+    return \@plan if $graph;
     my %outputs = map { $_->{name} => $_->{output} } grep { $_->{output} } @plan;
     my $tail = 0;
     for my $stage (@$chain) {
@@ -182,6 +183,105 @@ sub comparison_plan {
     my %position;
     $position{$chain->[$_]->{name}} = $_ for 0 .. $#$chain;
     return [sort { $position{$a->{subject}} <=> $position{$b->{subject}} } @plan];
+}
+
+# Explicit graph declarations are opt-in. The old chain planner remains intact.
+# A node produces named artifacts; comparison outputs share that namespace.
+sub graph_plan {
+    my ($conversion) = @_;
+    my $graph = $conversion->{graph};
+    die "conversion.graph must be a non-empty list\n" unless ref($graph) eq 'ARRAY' && @$graph;
+    die "conversion.graph cannot be combined with chain or compare\n"
+        if exists($conversion->{chain}) || exists($conversion->{compare});
+    my $policy = $conversion->{on_error} // 'stop';
+    die "graph on_error must be stop or continue-independent\n"
+        unless !ref($policy) && ($policy eq 'stop' || $policy eq 'continue-independent');
+    my $domain = sub { defined($_[0]) && !ref($_[0]) && length($_[0]) && $_[0] !~ /[\x00-\x1f\x7f]/ };
+    die "graph requires source_domain\n" unless $domain->($conversion->{source_domain});
+    die "graph requires a reference input path\n"
+        unless defined($conversion->{input}) && !ref($conversion->{input}) && length($conversion->{input});
+    my %artifacts = (source => { produces => $conversion->{source_domain} });
+    my $sources = $conversion->{sources} // {};
+    die "graph sources must be a mapping\n" unless ref($sources) eq 'HASH';
+    for my $id (sort keys %$sources) {
+        my $entry = $sources->{$id};
+        die "invalid graph source '$id'\n" unless identifier($id) && !$artifacts{$id}
+            && ref($entry) eq 'HASH' && $domain->($entry->{produces})
+            && defined($entry->{input}) && !ref($entry->{input}) && length($entry->{input});
+        $artifacts{$id} = { produces => $entry->{produces} };
+    }
+    my (%nodes, %producer, @nodes, @outputs);
+    for my $node (@$graph) {
+        die "graph node must be a mapping\n" unless ref($node) eq 'HASH';
+        my $name = $node->{name};
+        die "invalid or duplicate graph node name\n" unless identifier($name) && !$nodes{$name};
+        die "graph node '$name' needs a program and scalar args\n"
+            unless identifier($node->{program}) && ref($node->{args}) eq 'ARRAY'
+                && !grep { !defined($_) || ref($_) } @{$node->{args}};
+        for my $field (qw(inputs outputs)) {
+            die "graph node '$name' requires non-empty $field mapping\n"
+                unless ref($node->{$field}) eq 'HASH' && keys %{$node->{$field}};
+        }
+        my %copy = %$node;
+        $copy{inputs} = { %{$node->{inputs}} };
+        $copy{outputs} = [];
+        for my $id (sort keys %{$node->{outputs}}) {
+            my $out = $node->{outputs}{$id};
+            die "invalid or duplicate graph artifact '$id'\n"
+                unless identifier($id) && $id ne 'artifact-index.json' && !$artifacts{$id};
+            die "graph artifact '$id' requires produces and a valid extension\n"
+                unless ref($out) eq 'HASH' && $domain->($out->{produces}) && identifier($out->{extension});
+            die "observed-only graph output '$id' cannot be a benchmark\n" if $node->{observed_only} && $out->{benchmark};
+            my $entry = { %$out, name => $id, observed_only => $node->{observed_only} ? 1 : 0 };
+            $artifacts{$id} = $entry;
+            $producer{$id} = $name;
+            push @outputs, $entry;
+            push @{$copy{outputs}}, $entry;
+        }
+        $nodes{$name} = \%copy;
+        push @nodes, \%copy;
+    }
+    # The existing comparison validator owns comparator declarations and
+    # their output contract. Graph outputs are synthetic subject stages.
+    my $comparisons = comparison_plan($conversion, \@outputs, 1);
+    die "runtime graph requires comparison checkpoints\n" if exists($conversion->{actual}) && !@$comparisons;
+    for my $point (@$comparisons) {
+        die "comparison name '$point->{name}' conflicts with graph source\n" if $artifacts{$point->{name}};
+        next unless $point->{output};
+        $artifacts{$point->{name}} = { %{$point->{output}}, observed_only => 1 };
+        $producer{$point->{name}} = $producer{$point->{subject}};
+    }
+    for my $node (@nodes) {
+        my %deps;
+        for my $port (sort keys %{$node->{inputs}}) {
+            my $in = $node->{inputs}{$port};
+            die "invalid graph input port '$port'\n" unless identifier($port);
+            die "graph input '$port' requires artifact and consumes\n"
+                unless ref($in) eq 'HASH' && identifier($in->{artifact}) && $domain->($in->{consumes});
+            my $id = $in->{artifact};
+            die "unknown graph artifact '$id'\n" unless $artifacts{$id};
+            die "graph input '$port' consumes incompatible domain for '$id'\n"
+                unless $in->{consumes} eq $artifacts{$id}->{produces};
+            die "reference graph node '$node->{name}' depends on observed-only artifact '$id'\n"
+                if !$node->{observed_only} && $artifacts{$id}->{observed_only};
+            $deps{$producer{$id}} = 1 if exists $producer{$id};
+        }
+        $node->{dependencies} = [sort keys %deps];
+    }
+    # Stable topological order: the first ready node in declaration order.
+    my (@ordered, %done);
+    while (@ordered < @nodes) {
+        my ($ready) = grep { !$done{$_->{name}} && !grep { !$done{$_} } @{$_->{dependencies}} } @nodes;
+        die "cyclic graph artifact dependencies\n" unless $ready;
+        push @ordered, $ready;
+        $done{$ready->{name}} = 1;
+    }
+    my @ordered_outputs = map { @{$_->{outputs}} } @ordered;
+    my %position;
+    $position{$ordered_outputs[$_]->{name}} = $_ for 0 .. $#ordered_outputs;
+    @$comparisons = sort { $position{$a->{subject}} <=> $position{$b->{subject}} } @$comparisons;
+    return { nodes => \@ordered, outputs => \@ordered_outputs, comparisons => $comparisons,
+        on_error => $policy, source_domain => $conversion->{source_domain}, sources => $sources };
 }
 
 sub domains {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D0–D3: exercise production processing, artifact identities and assertion lifecycle."""
+"""D0–D4: exercise production processing, artifact identities and assertion lifecycle."""
 
 import json
 import os
@@ -564,6 +564,142 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse(self.fixture.marker.exists())
 
 
+def graph_fixture(f):
+    """One source forks into two outputs, with a second acquired source and a join."""
+    c = f.test['conversion']
+    del c['chain']; del c['compare']
+    c['source_domain'] = 'raw-text'
+    (f.base / 'reference-extra.txt').write_text('extra\n')
+    (f.base / 'observed-extra.txt').write_text('extra\n')
+    c['sources'] = {'extra': {'input': str(f.base / 'reference-extra.txt'), 'produces': 'extra-text'}}
+    c['actual']['fetch'].append({'from': str(f.base / 'observed-extra.txt'), 'to': 'extra.txt', 'source': 'extra'})
+    def port(artifact, consumes):
+        return {'artifact': artifact, 'consumes': consumes}
+    def out(domain, benchmark=False):
+        return {'produces': domain, 'extension': 'txt', 'benchmark': benchmark}
+    c['graph'] = [
+        {'name': 'join', 'program': 'fixture-join', 'inputs': {'a': port('left', 'text'), 'b': port('right', 'text'), 'c': port('extra', 'extra-text')},
+         'outputs': {'combined': out('combined-text', True)}, 'args': ['{input.a}', '{input.b}', '{input.c}', '{output.combined}']},
+        {'name': 'diagnose', 'observed_only': True, 'program': 'fixture-copy', 'inputs': {'residual': port('residual', 'residual-text')},
+         'outputs': {'diagnostic': out('diagnostic-text')}, 'args': ['{input.residual}', '{output.diagnostic}']},
+        {'name': 'split', 'program': 'fixture-split', 'inputs': {'raw': port('source', 'raw-text')},
+         'outputs': {'left': out('text', True), 'right': out('text', True)}, 'args': ['{input.raw}', '{output.left}', '{output.right}']},
+        {'name': 'independent', 'program': 'fixture-copy', 'inputs': {'raw': port('extra', 'extra-text')},
+         'outputs': {'independent-result': out('extra-text', True)}, 'args': ['{input.raw}', '{output.independent-result}']},
+    ]
+    c['comparisons'] = [
+        {'name': 'combined-check', 'subject': 'combined', 'program': 'cmp', 'args': ['{expected}', '{actual}'], 'on_mismatch': 'continue'},
+        {'name': 'residual', 'subject': 'left', 'program': 'fixture-residual', 'args': ['{expected}', '{actual}', '{output}'], 'output': out('residual-text'), 'on_mismatch': 'continue'},
+        {'name': 'independent-check', 'subject': 'independent-result', 'program': 'cmp', 'args': ['{expected}', '{actual}']},
+    ]
+    f.executable('fixture-split', '#!/bin/sh\ncp "$1" "$2" && cp "$1" "$3"\n')
+    f.executable('fixture-join', '#!/bin/sh\ncat "$1" "$2" "$3" > "$4"\n')
+    f.executable('fixture-residual', '#!/bin/sh\ncp "$2" "$3" || exit 2\ncmp "$1" "$2"\n')
+    return c
+
+
+class GraphTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='vigilia-graph-')
+        self.addCleanup(temp.cleanup)
+        self.f = Fixture(Path(temp.name)); self.c = graph_fixture(self.f)
+        self.f.offline(derive=True)
+        if self.f.marker.exists(): self.f.marker.unlink()
+
+    def verify(self, outcome):
+        checker = ProcessingTests(); checker.fixture = self.f
+        checker.check_outcome(outcome)
+        index, = self.f.report.rglob('artifact-index.json')
+        comparison, = self.f.report.rglob('comparison-results.json')
+        return json.loads(index.read_text()), json.loads(comparison.read_text())
+
+    def test_graph_join_and_multiple_outputs(self):
+        index, comparison = self.verify('passed')
+        self.assertEqual([n['name'] for n in index['nodes']], ['split', 'join', 'diagnose', 'independent'])
+        self.assertEqual([n['status'] for n in index['nodes']], ['passed'] * 4)
+        self.assertEqual([c['status'] for c in comparison['comparisons']], ['passed'] * 3)
+        self.assertEqual(next(self.f.report.rglob('combined/reference.txt')).read_text(), 'expected\nexpected\nextra\n')
+        self.assertEqual(next(a for a in index['artifacts'] if a['id'] == 'combined')['inputs'], {'a': 'left', 'b': 'right', 'c': 'extra'})
+        self.assertFalse(list((self.f.base / 'derived-and-generated').rglob('diagnostic/reference.txt')))
+
+    def test_graph_mismatch_continues(self):
+        self.f.observed.write_text('different\n')
+        _, comparison = self.verify('failed')
+        self.assertEqual([c['status'] for c in comparison['comparisons']], ['failed', 'failed', 'passed'])
+        self.assertEqual(next(self.f.report.rglob('diagnostic/reference.txt')).read_text(), 'different\n')
+
+    def test_graph_failed_node_blocks_dependents_but_not_independent(self):
+        self.c['on_error'] = 'continue-independent'
+        self.f.executable('fixture-split', '#!/bin/sh\ncp "$1" "$2"\n')
+        index, comparison = self.verify('error')
+        self.assertEqual([n['status'] for n in index['nodes']], ['error', 'blocked', 'blocked', 'passed'])
+        self.assertEqual([c['status'] for c in comparison['comparisons']], ['not-run', 'not-run', 'passed'])
+        self.assertNotIn('left', [a['id'] for a in index['artifacts']])
+
+    def test_graph_comparator_error_blocks_only_residual(self):
+        self.c['on_error'] = 'continue-independent'
+        self.f.executable('fixture-residual', '#!/bin/sh\nexit 2\n')
+        index, comparison = self.verify('error')
+        self.assertEqual([n['status'] for n in index['nodes']], ['passed', 'passed', 'blocked', 'passed'])
+        self.assertEqual([c['status'] for c in comparison['comparisons']], ['error', 'passed', 'passed'])
+        self.assertEqual(index['status'], 'error')
+
+    def test_graph_default_error_stops(self):
+        self.f.executable('fixture-split', '#!/bin/sh\nexit 2\n')
+        index, comparison = self.verify('error')
+        self.assertEqual([n['status'] for n in index['nodes']], ['error', 'not-run', 'not-run', 'not-run'])
+        self.assertEqual([c['status'] for c in comparison['comparisons']], ['not-run'] * 3)
+
+    def invalid(self, text):
+        checker = ProcessingTests(); checker.fixture = self.f
+        checker.check_outcome('error', text)
+        self.assertFalse(self.f.marker.exists())
+        self.assertFalse(list(self.f.report.rglob('reference.txt')))
+
+    def test_graph_cycle_refused(self):
+        self.c['graph'][2]['inputs']['raw'] = {'artifact': 'combined', 'consumes': 'combined-text'}
+        self.invalid('cyclic graph')
+
+    def test_graph_unknown_input_refused(self):
+        self.c['graph'][0]['inputs']['a']['artifact'] = 'missing'
+        self.invalid('unknown graph artifact')
+
+    def test_graph_domain_mismatch_refused(self):
+        self.c['graph'][0]['inputs']['a']['consumes'] = 'wrong'
+        self.invalid('incompatible domain')
+
+    def test_graph_reference_cannot_consume_comparison_artifact(self):
+        del self.c['graph'][1]['observed_only']
+        self.invalid('depends on observed-only artifact')
+
+    def test_graph_duplicate_artifact_refused(self):
+        self.c['graph'][3]['outputs']['left'] = {'produces': 'text', 'extension': 'txt'}
+        self.invalid('duplicate graph artifact')
+
+    def test_graph_bad_template_refused_before_processing(self):
+        self.c['graph'][0]['args'][0] = '{input.absent}'
+        self.invalid('undefined placeholder')
+
+    def test_graph_mismatch_stop_blocks_all_later_nodes(self):
+        self.c['comparisons'][1]['on_mismatch'] = 'stop'
+        self.f.observed.write_text('different\n')
+        index, comparison = self.verify('failed')
+        self.assertEqual([n['status'] for n in index['nodes']], ['passed', 'not-run', 'not-run', 'not-run'])
+        self.assertEqual([c['status'] for c in comparison['comparisons']], ['failed', 'not-run', 'not-run'])
+
+    def test_graph_reference_input_cannot_be_overwritten(self):
+        existing, = (self.f.base / 'derived-and-generated').rglob('left/reference.txt')
+        self.c['input'] = str(existing)
+        original = existing.read_bytes()
+        with self.assertRaisesRegex(AssertionError, 'destination aliases an available input artifact'):
+            self.f.offline(derive=True)
+        self.assertEqual(existing.read_bytes(), original)
+
+    def test_graph_missing_named_acquisition_refused(self):
+        self.c['actual']['fetch'].pop()
+        self.invalid('missing graph source')
+
+
 class DomainTests(unittest.TestCase):
     def test_domain_inspector_resolves_and_deduplicates_declared_domains(self):
         formatter_start = SOURCE.index('package Heterarch::Test::Output::Formatter::Domains;')
@@ -600,6 +736,14 @@ $obj->ex_terminate();
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             self.assertEqual(result.stdout.splitlines(), ['Processing domains:', 'annotated-ftrace',
                 'cpu-timeline', 'input-domain', 'raw-text', 'residual-text', 'second-text', 'svg', 'text'])
+            self.assertFalse(f.marker.exists())
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); conversion = graph_fixture(f)
+            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], data=json.dumps(conversion))
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertEqual(result.stdout.splitlines(), ['Processing domains:', 'annotated-ftrace',
+                'combined-text', 'cpu-timeline', 'diagnostic-text', 'extra-text', 'input-domain',
+                'raw-text', 'residual-text', 'svg', 'text'])
             self.assertFalse(f.marker.exists())
 
 
@@ -719,6 +863,22 @@ class NativeTests(unittest.TestCase):
             p = f.cli('--config-filename', f.config, '--show-domains', '--output-html')
             self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertFalse(f.observed.exists())
+
+    def test_native_graph(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); graph_fixture(f); f.write_spec()
+            p = f.cli('--config-filename', f.config, '--show-domains', '--reporting-directory', f.base / 'inspect')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn('combined-text\ndiagnostic-text\nextra-text\nraw-text\nresidual-text\ntext', p.stdout)
+            self.assertFalse(f.marker.exists())
+            p = f.cli('--config-filename', f.config, 'derive', '--output-directory', f.base)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            f.observed.unlink()
+            p = f.cli('--config-filename', f.config, '--module', 'case.module.yml',
+                      '--reporting-directory', f.report, '--console-type', 'linear', '--output-xml-junit')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            checker = ProcessingTests(); checker.fixture = f; checker.assert_evidence('passed')
+            self.assertEqual(next(f.report.rglob('combined/reference.txt')).read_text(), 'expected\nexpected\nextra\n')
 
     def test_template_selftest(self):
         p = run([ROOT / 'bin/vigilia', 'template-selftest'])
