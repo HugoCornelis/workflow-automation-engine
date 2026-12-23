@@ -196,7 +196,7 @@ class DistributedReportToolsTests(EvidenceFixture, unittest.TestCase):
         super().setUp()
         self.installed = self.root / "custom-prefix" / "bin"
         self.installed.mkdir(parents=True)
-        for name in ("vigilia-validate-junit", "vigilia-validate-run-metadata", "vigilia-evidence"):
+        for name in ("vigilia-validate-junit", "vigilia-validate-run-metadata", "vigilia-validate-processing", "vigilia-evidence"):
             shutil.copy2(ROOT / "bin" / name, self.installed / name)
         self.junit = self.report / "junit.xml"
         self.junit.write_text(

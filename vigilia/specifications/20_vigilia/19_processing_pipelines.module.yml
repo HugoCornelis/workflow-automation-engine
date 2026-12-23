@@ -17,6 +17,8 @@ documentation:
     validation, independent failure propagation and the checked-in example.
     Exercise reusable data transformations, strict numeric comparisons and
     a checked-in time/frequency/statistical graph with pass, mismatch and recovery.
+    Verify processing provenance, retained hashes, case-to-assertion identities,
+    relocation, optional external snapshots and independent evidence sealing.
 command_definitions:
   - description: Verify reusable processing utilities and legacy comparison boundaries
     command: python3 ci/tests/test-vigilia-process-utilities.py
@@ -29,4 +31,4 @@ command_definitions:
     command_tests:
       - description: Are required derived-artifact comparisons recorded as part of the original assertion?
         exit_code: 0
-        timeout: 360
+        timeout: 480

@@ -24,6 +24,7 @@ dist_bin_SCRIPTS = \
 	bin/vigilia-modules \
 	bin/vigilia-validate-junit \
 	bin/vigilia-validate-run-metadata \
+	bin/vigilia-validate-processing \
 	bin/vigilia-evidence \
 	bin/vigilia-process \
 	bin/workflow \

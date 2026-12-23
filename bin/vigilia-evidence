@@ -132,9 +132,23 @@ def check_run_metadata(directory):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
-        return module.validate(directory / "run.json")
+        result = module.validate(directory / "run.json")
     except module.MetadataError as error:
         raise EvidenceError(f"invalid run metadata: {error}") from error
+    # Processing provenance is an additive native evidence extension. Verify
+    # its assertion links and retained byte hashes before sealing or accepting
+    # an existing seal. Older reports without such records remain valid.
+    processing_file = Path(__file__).resolve().with_name("vigilia-validate-processing")
+    processing_loader = importlib.machinery.SourceFileLoader(
+        "vigilia_processing_validator", str(processing_file))
+    processing_spec = importlib.util.spec_from_file_location(processing_loader.name, str(processing_file), loader=processing_loader)
+    processing = importlib.util.module_from_spec(processing_spec)
+    try:
+        processing_loader.exec_module(processing)
+        processing.validate_report(directory)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        raise EvidenceError(f"invalid processing provenance: {error}") from error
+    return result
 
 
 def seal(directory):

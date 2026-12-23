@@ -11,6 +11,8 @@ command_definitions:
         conversion:
           id: sample-characterization
           input: reference.txt
+          provenance:
+            inputs: {converter-script: processing.py}
           source_domain: samples
           sources:
             offset:

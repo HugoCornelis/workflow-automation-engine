@@ -11,6 +11,8 @@ command_definitions:
         conversion:
           id: signal-characterization
           input: reference.csv
+          provenance:
+            inputs: {application-script: produce.py}
           source_domain: signal-with-build-metadata
           graph:
             - name: select-samples

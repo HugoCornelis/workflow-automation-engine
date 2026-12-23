@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Independently verify retained processing bytes and native assertion links."""
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sys
+
+
+class ProcessingError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise ProcessingError(message)
+
+
+def unique_object(items):
+    result = {}
+    for key, value in items:
+        require(key not in result, f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def parse(text):
+    def invalid(value):
+        raise ProcessingError(f"non-finite JSON value: {value}")
+    return json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid)
+
+
+def safe_path(base, value):
+    require(isinstance(value, str) and value and not re.search(r"[\x00-\x1f\x7f\\]", value)
+            and all(part not in ("", ".", "..") for part in value.split("/")),
+            f"unsafe processing path: {value!r}")
+    path = base
+    for part in value.split("/"):
+        path = path / part
+        require(not path.is_symlink(), f"symlink in processing path: {value}")
+    require(path.is_file(), f"missing processing file: {value}")
+    return path
+
+
+def digest(path):
+    sha = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            sha.update(chunk)
+            size += len(chunk)
+    return sha.hexdigest(), size
+
+
+def fingerprint(entry):
+    require(isinstance(entry, dict) and isinstance(entry.get("sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+            and type(entry.get("size")) is int and entry["size"] >= 0,
+            "invalid processing fingerprint")
+    return entry["sha256"], entry["size"]
+
+
+def number(value):
+    return type(value) in (float, int) and math.isfinite(value)
+
+
+def validate_record(base, path, *, require_snapshots=False):
+    """Check one case. External paths and executable paths are never followed."""
+    base = Path(base).resolve()
+    path = safe_path(base, str(path))
+    journal = parse(path.read_text(encoding="utf-8"))
+    require(isinstance(journal, dict) and type(journal.get("schema_version")) is int
+            and journal["schema_version"] == 1, "unsupported processing provenance schema")
+    mode, case, status = (journal.get(k) for k in ("mode", "case", "status"))
+    require(mode in ("reference", "observed") and isinstance(case, str)
+            and (not case or all(re.fullmatch(r"[A-Za-z0-9._-]+", p) and p not in (".", "..")
+                                 for p in case.split("/"))), "invalid processing case")
+    require(status in (("completed", "error") if mode == "reference" else ("passed", "failed", "error")),
+            "processing record is not finalized or has an invalid outcome")
+    require(not journal.get("integrity_error"), "producer reported inconsistent retained artifacts")
+    require(number(journal.get("started_at_epoch")) and number(journal.get("finished_at_epoch")),
+            "missing processing lifecycle timestamps")
+    retention = journal.get("external_inputs")
+    require(retention in ("snapshot", "digest-only"), "invalid external input retention policy")
+    prefix = "derived-and-generated" + (f"/{case}" if case else "")
+    expected_path = f"{prefix}/processing-provenance.json" if mode == "reference" else "processing-provenance.json"
+    require(path.relative_to(base).as_posix() == expected_path, "processing provenance path/case mismatch")
+    snapshots = path.parent.relative_to(base) / "processing-snapshots"
+    checked = {}
+    omitted = 0
+
+    def check_file(entry, output=False):
+        nonlocal omitted
+        recorded = fingerprint(entry)
+        require(isinstance(entry.get("original_path"), str), "missing original artifact path")
+        disposition = entry.get("retention")
+        require(disposition in ("in-place", "snapshot", "digest-only"), "invalid artifact retention")
+        require(not output or disposition == "in-place", "output must be retained in place")
+        if disposition == "digest-only":
+            require(retention == "digest-only" and "path" not in entry, "invalid omitted input")
+            require(not require_snapshots, "external input was retained as digest only")
+            omitted += 1
+            return recorded
+        relative = entry.get("path")
+        if disposition == "snapshot":
+            require(relative == (snapshots / recorded[0]).as_posix(), "invalid snapshot identity")
+        retained = safe_path(base, relative)
+        if relative not in checked:
+            checked[relative] = digest(retained)
+        require(checked[relative] == recorded, f"processing digest/size mismatch: {relative}")
+        return recorded
+
+    declared = journal.get("declared_inputs")
+    declared_paths = journal.get("declared_input_paths")
+    require(isinstance(declared, dict) and isinstance(declared_paths, dict) and set(declared) <= set(declared_paths),
+            "missing or invalid declared processing inputs")
+    require(status == "error" or set(declared) == set(declared_paths), "uncaptured required supporting input")
+    for identity, entry in declared.items():
+        require(re.fullmatch(r"[A-Za-z0-9._-]+", identity) and identity not in (".", ".."), "invalid declared input identity")
+        require(entry.get("original_path") == declared_paths[identity], "declared input path mismatch")
+        check_file(entry)
+    steps = journal.get("steps")
+    require(isinstance(steps, list), "missing processing steps")
+    produced = {}
+    comparisons = []
+    for ordinal, step in enumerate(steps, 1):
+        require(isinstance(step, dict) and type(step.get("ordinal")) is int and step["ordinal"] == ordinal,
+                "invalid processing operation ordinal")
+        kind, outcome = step.get("kind"), step.get("status")
+        require(kind in ("acquisition", "derivation", "benchmark", "comparison")
+                and outcome in ("passed", "failed", "error") and isinstance(step.get("name"), str)
+                and bool(step["name"]), "invalid or incomplete processing operation")
+        require(number(step.get("started_at_epoch")) and number(step.get("finished_at_epoch"))
+                and number(step.get("duration_seconds")) and step["duration_seconds"] >= 0,
+                "invalid processing operation timing")
+        argv = step.get("argv")
+        require(isinstance(argv, list) and all(isinstance(arg, str) for arg in argv), "invalid expanded argv")
+        require(step.get("status_source") == ("operation" if kind in ("acquisition", "benchmark") else "wait"),
+                "invalid processing status source")
+        wait = step.get("wait_status")
+        require(wait is None or type(wait) is int, "invalid raw wait status")
+        if outcome != "error":
+            require(wait == (0 if outcome == "passed" else 256), "operation verdict/wait status mismatch")
+            require(outcome != "failed" or kind == "comparison", "non-comparison mismatch")
+        if outcome != "error" and (argv or kind in ("derivation", "comparison")):
+            require(bool(argv) and isinstance(step.get("program"), dict), "missing program identity")
+            fingerprint(step["program"])
+            require(isinstance(step["program"].get("resolved_path"), str), "missing resolved program path")
+        elif "program" in step and not step["program"].get("unavailable"):
+            fingerprint(step["program"])
+        inputs, outputs = step.get("inputs"), step.get("outputs")
+        require(isinstance(inputs, dict) and isinstance(outputs, dict), "invalid processing artifact maps")
+        require(outcome != "error" or not outputs, "errored operation credits output")
+        for entry in inputs.values():
+            check_file(entry)
+        for identity, entry in outputs.items():
+            check_file(entry, output=True)
+            require(entry["path"] not in produced, "duplicate processing output path")
+            produced[entry["path"]] = (identity, kind, entry)
+        if outcome == "passed" and kind != "comparison":
+            require(bool(outputs), "successful operation lacks output")
+        if outcome == "passed" and kind == "benchmark":
+            require(len(inputs) == len(outputs) == 1 and fingerprint(next(iter(inputs.values()))) ==
+                    fingerprint(next(iter(outputs.values()))), "benchmark copy differs from input")
+        if outcome == "passed" and kind == "acquisition" and inputs:
+            require(len(inputs) == len(outputs) == 1 and fingerprint(next(iter(inputs.values()))) ==
+                    fingerprint(next(iter(outputs.values()))), "local acquisition differs from input")
+        if kind == "comparison":
+            if wait in (0, 256):
+                require(step.get("verdict") == ("passed" if wait == 0 else "failed"), "comparison verdict disagrees with wait status")
+            comparisons.append(outcome)
+    require(status == "error" or not any(s["status"] == "error" for s in steps),
+            "case outcome conceals processing error")
+    if mode == "reference":
+        require(not comparisons, "reference derivation contains comparisons")
+    elif status != "error":
+        require(bool(comparisons) and ("failed" in comparisons) == (status == "failed"),
+                "case verdict disagrees with comparisons")
+    records = journal.get("records")
+    require(isinstance(records, dict) and set(records) <= {"artifacts", "comparisons"}, "invalid processing record links")
+    require(status not in ("passed", "completed") or "artifacts" in records, "missing completed artifact index")
+    for name, entry in records.items():
+        check_file(entry, output=True)
+        expected = f"{prefix}/artifact-index.json" if name == "artifacts" else "comparison-results.json"
+        require(entry["path"] == expected, "wrong processing index path")
+        index = parse(safe_path(base, expected).read_text(encoding="utf-8"))
+        require(isinstance(index, dict) and index.get("schema_version") == 1 and index.get("case") == case,
+                "processing index identity mismatch")
+        if name == "artifacts":
+            require(isinstance(index.get("artifacts"), list), "invalid artifact inventory")
+            ids = set()
+            for artifact in index["artifacts"]:
+                require(isinstance(artifact, dict) and isinstance(artifact.get("id"), str)
+                        and artifact["id"] not in ids, "invalid artifact inventory identity")
+                ids.add(artifact["id"])
+                candidate = produced.get(artifact.get("path"))
+                require(candidate is not None and candidate[0] == artifact["id"]
+                        and candidate[1] in ("derivation", "comparison"), "inventory credits unrecorded artifact")
+                if "benchmark_path" in artifact:
+                    benchmark = produced.get(artifact["benchmark_path"])
+                    require(benchmark is not None and benchmark[1] == "benchmark" and
+                            fingerprint(benchmark[2]) == fingerprint(candidate[2]), "unrecorded or inconsistent benchmark")
+        else:
+            require(index.get("status") == status or status == "error", "comparison report outcome mismatch")
+            require(isinstance(index.get("comparisons"), list), "invalid comparison report")
+            recorded = {s["name"]: s for s in steps if s["kind"] == "comparison"}
+            for point in index["comparisons"]:
+                require(isinstance(point, dict) and point.get("status") in ("passed", "failed", "error", "not-run"),
+                        "invalid checkpoint outcome")
+                if point["status"] in ("passed", "failed"):
+                    step = recorded.get(point.get("name"))
+                    require(step and step["status"] == point["status"], "checkpoint disagrees with processing provenance")
+                    if "artifact" in point:
+                        require(point["artifact"] in produced and produced[point["artifact"]][0] == point["name"],
+                                "checkpoint artifact not recorded")
+    return {"record": journal, "files": len(checked), "digest_only_inputs": omitted, "steps": len(steps)}
+
+
+def validate_report(directory, *, require_snapshots=False):
+    directory = Path(directory).resolve()
+    run = parse(safe_path(directory, "run.json").read_text(encoding="utf-8"))
+    require(isinstance(run, dict) and isinstance(run.get("run_id"), str), "missing native run identity")
+    require(run.get("status") in ("Finished", "Interrupted", "Died", "ReportingError") and run.get("finished_at"),
+            "native run is not finalized")
+    seen = set()
+    summary = {"cases": 0, "files": 0, "digest_only_inputs": 0, "steps": 0}
+    with safe_path(directory, "results.jsonl").open(encoding="utf-8") as source:
+        for line in source:
+            entry = parse(line)
+            if "processing_provenance" not in entry:
+                continue
+            relative = entry["processing_provenance"]
+            require(isinstance(relative, str) and relative.startswith("timeline-actual/")
+                    and relative.endswith("/processing-provenance.json") and relative not in seen,
+                    "invalid or duplicate native processing record link")
+            path = safe_path(directory, relative)
+            details = validate_record(path.parent, path.name, require_snapshots=require_snapshots)
+            record = details["record"]
+            require(record["mode"] == "observed" and relative == f"timeline-actual/{record['case']}/processing-provenance.json"
+                    and record.get("run_id") == run["run_id"] == entry.get("run_id")
+                    and entry.get("kind") == "test" and record.get("assertion_id") == entry.get("id")
+                    and record["status"] == entry.get("status"), "native assertion/provenance identity or outcome mismatch")
+            seen.add(relative)
+            summary["cases"] += 1
+            for key in ("files", "digest_only_inputs", "steps"):
+                summary[key] += details[key]
+    actual = {p.relative_to(directory).as_posix() for p in (directory / "timeline-actual").rglob("processing-provenance.json")
+              if p.is_file() or p.is_symlink()}
+    require(actual == seen, "unlinked or missing processing provenance record")
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="vigilia-validate-processing",
+        usage="vigilia-validate-processing REPORT [--require-snapshots]\n       vigilia-validate-processing BASE --reference PATH [--require-snapshots]",
+        description="Validate retained processing artifacts and native assertion links.",
+        formatter_class=lambda prog: argparse.HelpFormatter(prog, width=80, max_help_position=28))
+    parser._optionals.title = "options"
+    parser.add_argument("directory", metavar="REPORT", type=Path, help="native report directory or reference output base")
+    parser.add_argument("--reference", metavar="PATH", help="reference provenance path relative to the output base")
+    parser.add_argument("--require-snapshots", action="store_true", help="refuse digest-only external input records")
+    args = parser.parse_args()
+    try:
+        if args.reference:
+            result = validate_record(args.directory, args.reference, require_snapshots=args.require_snapshots)
+            require(result.pop("record")["mode"] == "reference", "not a reference provenance record")
+        else:
+            result = validate_report(args.directory, require_snapshots=args.require_snapshots)
+        print("Valid processing provenance:", result)
+        return 0
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        print(f"Invalid processing provenance: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

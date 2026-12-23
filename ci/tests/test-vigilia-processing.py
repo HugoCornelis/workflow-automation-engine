@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D0–D5: exercise production processing, artifact identities and assertion lifecycle."""
+"""D0–D6: exercise production processing, artifact identities and assertion lifecycle."""
 
 import json
 import os
@@ -106,8 +106,8 @@ my $executor = bless {runtime => $data->{runtime}, direct => $data->{direct}}, '
 if ($data->{derive}) {
     my ($object, $error) = _resolve_conversion_object($test->{conversion});
     die $error if $error;
-    $error = $object->run($test->{conversion}->{input}, $data->{base},
-        Neurospaces::Tester::Processing::case_mirror($module, $test));
+    $error = $object->run_reference($test->{conversion}->{input}, $data->{base},
+        Neurospaces::Tester::Processing::case_mirror($module, $test), $test->{conversion}->{provenance});
     die $error if $error;
     print JSON::PP::encode_json({derived => 1});
     exit 0;
@@ -228,6 +228,7 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(xml.get('errors'), str(int(expected == 'error')))
         for command in ([ROOT / 'bin/vigilia-validate-junit', f.report / 'junit.xml'],
                         [ROOT / 'bin/vigilia-validate-run-metadata', f.report / 'run.json'],
+                        [ROOT / 'bin/vigilia-validate-processing', f.report],
                         [sys.executable, ROOT / 'ci/requirements-trace.py', 'generate', f.report, '--catalog', f.catalog]):
             p = run(command)
             self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
@@ -701,6 +702,165 @@ class GraphTests(unittest.TestCase):
         self.invalid('missing graph source')
 
 
+class ProvenanceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='vigilia-provenance-')
+        self.addCleanup(temporary.cleanup)
+        self.f = Fixture(Path(temporary.name))
+
+    def generate(self, *, mismatch=False, policy=None, graph=False):
+        f = self.f
+        if graph:
+            graph_fixture(f)
+        if policy is not None:
+            f.test['conversion']['provenance'] = {'external_inputs': policy}
+        f.offline(derive=True)
+        if mismatch:
+            f.observed.write_text('different\n')
+        f.offline()
+        self.record_path, = f.report.rglob('processing-provenance.json')
+        self.record = json.loads(self.record_path.read_text())
+        return self.record
+
+    def invoke(self, *args, succeeds=True):
+        p = run([ROOT / 'bin/vigilia-validate-processing', *args])
+        self.assertEqual(p.returncode, 0 if succeeds else 1, p.stdout + p.stderr)
+        return p
+
+    def rewrite(self):
+        self.record_path.write_text(json.dumps(self.record))
+
+    def test_reference_and_runtime_are_relocatable_and_sealable(self):
+        f = self.f
+        record = self.generate()
+        self.invoke(f.base, '--reference', 'derived-and-generated/case.module/case/processing-provenance.json')
+        self.assertEqual(record['status'], 'passed')
+        self.assertEqual(record['run_id'], f.journal()[0]['run_id'])
+        self.assertEqual(record['assertion_id'], f.journal()[0]['id'])
+        self.assertEqual([s['kind'] for s in record['steps']],
+                         ['acquisition', 'derivation', 'benchmark', 'derivation', 'comparison'])
+        self.assertEqual(len(record['steps'][1]['program']['sha256']), 64)
+        self.assertGreaterEqual(record['steps'][1]['duration_seconds'], 0)
+        expected = record['steps'][-1]['inputs']['expected']
+        self.assertEqual(expected['retention'], 'snapshot')
+        self.assertTrue((self.record_path.parent / expected['path']).is_file())
+        for action in ('seal', 'verify'):
+            p = run([ROOT / 'bin/vigilia-evidence', action, f.report])
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        moved = f.base / 'relocated-report'
+        shutil.copytree(f.report, moved)
+        shutil.rmtree(f.base / 'benchmarks')
+        f.reference.unlink(); f.observed.unlink()
+        self.invoke(moved, '--require-snapshots')
+        p = run([ROOT / 'bin/vigilia-evidence', 'verify', moved])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_graph_mismatch_is_valid_evidence(self):
+        record = self.generate(graph=True, mismatch=True)
+        self.assertEqual(record['status'], 'failed')
+        self.assertIn('failed', [s['status'] for s in record['steps'] if s['kind'] == 'comparison'])
+        self.assertTrue(any(len(s['outputs']) == 2 for s in record['steps'] if s['kind'] == 'derivation'))
+        self.invoke(self.f.report)
+        p = run([ROOT / 'bin/vigilia-evidence', 'seal', self.f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_external_digest_only_is_explicit(self):
+        record = self.generate(policy='digest-only')
+        expected = record['steps'][-1]['inputs']['expected']
+        self.assertEqual(expected['retention'], 'digest-only')
+        self.assertNotIn('path', expected)
+        self.assertFalse((self.record_path.parent / 'processing-snapshots').exists())
+        self.invoke(self.f.report)
+        self.invoke(self.f.report, '--require-snapshots', succeeds=False)
+
+    def test_output_tampering_is_refused_before_sealing(self):
+        self.generate()
+        path = self.record['steps'][1]['outputs']['normalized']['path']
+        (self.record_path.parent / path).write_text('tampered\n')
+        self.invoke(self.f.report, succeeds=False)
+        p = run([ROOT / 'bin/vigilia-evidence', 'seal', self.f.report])
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse((self.f.report / 'evidence-manifest.json').exists())
+
+    def test_missing_snapshot_and_symlink_are_refused(self):
+        self.generate()
+        path = self.record_path.parent / self.record['steps'][-1]['inputs']['expected']['path']
+        path.unlink()
+        self.invoke(self.f.report, succeeds=False)
+        path.symlink_to(self.f.reference)
+        self.invoke(self.f.report, succeeds=False)
+
+    def test_running_record_and_wrong_run_are_refused(self):
+        self.generate()
+        self.record['status'] = 'running'; self.rewrite()
+        self.invoke(self.f.report, succeeds=False)
+        self.record['status'] = 'passed'; self.record['run_id'] = 'another-run'; self.rewrite()
+        self.invoke(self.f.report, succeeds=False)
+
+    def test_unlinked_record_and_missing_record_are_refused(self):
+        self.generate()
+        path = self.f.report / 'results.jsonl'
+        original = path.read_text()
+        entry = json.loads(original); del entry['processing_provenance']
+        path.write_text(json.dumps(entry) + '\n')
+        self.invoke(self.f.report, succeeds=False)
+        path.write_text(original); self.record_path.unlink()
+        self.invoke(self.f.report, succeeds=False)
+
+    def test_error_retains_operation_without_crediting_missing_output(self):
+        self.f.offline(derive=True)
+        self.f.test['conversion']['chain'][0]['program'] = 'true'
+        self.f.offline()
+        path, = self.f.report.rglob('processing-provenance.json')
+        record = json.loads(path.read_text())
+        self.assertEqual(record['status'], 'error')
+        self.assertEqual(record['steps'][-1]['status'], 'error')
+        self.assertEqual(record['steps'][-1]['outputs'], {})
+        self.invoke(self.f.report)
+
+    def test_input_mutation_is_error_not_verified_behavior(self):
+        self.f.offline(derive=True)
+        self.f.executable('mutate', '#!/bin/sh\ncp "$1" "$2"\nprintf changed > "$1"\n')
+        self.f.test['conversion']['chain'][0]['program'] = 'mutate'
+        self.f.offline()
+        self.assertEqual(self.f.journal()[0]['status'], 'error')
+        path, = self.f.report.rglob('processing-provenance.json')
+        self.assertIn('integrity_error', json.loads(path.read_text()))
+        self.invoke(self.f.report, succeeds=False)
+
+    def test_declared_script_is_preserved_and_transport_arguments_are_expanded(self):
+        f = self.f
+        script = f.base / 'support.py'
+        script.write_text('print("support")\n')
+        f.test['conversion']['provenance'] = {'inputs': {'script': str(script)}}
+        f.test['conversion']['actual']['transport'] = {'mode': 'copy', 'args': ['cp', '{from}', '{to}']}
+        record = self.generate()
+        entry = record['declared_inputs']['script']
+        self.assertEqual(entry['retention'], 'snapshot')
+        self.assertEqual((self.record_path.parent / entry['path']).read_bytes(), script.read_bytes())
+        acquisition = record['steps'][0]
+        self.assertEqual(acquisition['argv'][0], 'cp')
+        self.assertEqual(acquisition['argv'][1], str(f.observed))
+        self.assertEqual(len(acquisition['program']['sha256']), 64)
+        self.invoke(f.report, '--require-snapshots')
+
+    def test_missing_declared_script_is_an_execution_error(self):
+        f = self.f
+        f.offline(derive=True)
+        f.test['conversion']['provenance'] = {'inputs': {'missing': str(f.base / 'absent-script')}}
+        f.offline()
+        self.assertEqual(f.journal()[0]['status'], 'error')
+        path, = f.report.rglob('processing-provenance.json')
+        self.assertEqual(json.loads(path.read_text())['steps'], [])
+        self.invoke(f.report)
+
+    def test_path_escape_refused_even_when_bytes_match(self):
+        self.generate()
+        self.record['steps'][0]['outputs']['source']['path'] = '../reference.raw'
+        self.rewrite()
+        self.invoke(self.f.report, succeeds=False)
+
+
 class DomainTests(unittest.TestCase):
     def test_domain_inspector_resolves_and_deduplicates_declared_domains(self):
         formatter_start = SOURCE.index('package Heterarch::Test::Output::Formatter::Domains;')
@@ -953,7 +1113,8 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(counts, [2, 0, 4, 2] if not fault else [2, 0, 5, 1])
                 self.assertEqual(benchmark.read_bytes(), original)
                 for command in ([ROOT / 'bin/vigilia-validate-junit', report / 'junit.xml'],
-                                [ROOT / 'bin/vigilia-validate-run-metadata', report / 'run.json']):
+                                [ROOT / 'bin/vigilia-validate-run-metadata', report / 'run.json'],
+                                [ROOT / 'bin/vigilia-validate-processing', report, '--require-snapshots']):
                     validation = run(command)
                     self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
 
