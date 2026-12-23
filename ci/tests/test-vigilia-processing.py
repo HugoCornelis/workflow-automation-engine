@@ -1010,22 +1010,26 @@ use JSON::PP;
 use Neurospaces::Tester::Processing ();
 # The extracted conversion packages also reference the runtime configuration.
 our $global_config = {};
+our $global_processing_case_collisions = {};
 our $global_conversion_type_2_package = {'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu'};
 our $global_conversion_chains = { reusable => [ {name => 'one', program => 'never-execute',
     consumes => 'input-domain', produces => 'text', args => []} ] };
 my $global_test_report = {};
+$global_config->{reporting_directory} = $ENV{VIGILIA_SELECTION_DIR} if $ENV{VIGILIA_SELECTION_DIR};
 ''' + PACKAGES + '\npackage main;\n' + function('_resolve_conversion_object') + '\n' + formatter + r'''
 package Heterarch::Test::Output::Summarizer;
 sub ex_cd_start { die 'unexpected runtime command startup' }
 package DomainReporter;
 sub report_message_info_no_rulers { print $_[2] }
+package DomainContext;
+sub get_module_definition { return {name => 'example.module.yml'} }
 package main;
-my $obj = bless {execution_context => {reporter => bless({}, 'DomainReporter')}},
+my $obj = bless {execution_context => bless({reporter => bless({}, 'DomainReporter')}, 'DomainContext')},
     'Heterarch::Test::Output::Formatter::Domains';
 $obj->ex_cd_start();
 my $conversion = JSON::PP::decode_json(do { local $/; <STDIN> });
-for my $test ({conversion => $conversion}, {conversion => {type => 'reusable'}},
-              {conversion => {type => 'linux-cpu-timeline'}}, {conversion => {type => 'reusable'}}, {}) {
+for my $test ({name => 'inline', conversion => $conversion}, {name => 'one', conversion => {type => 'reusable'}},
+              {name => 'cpu', conversion => {type => 'linux-cpu-timeline'}}, {name => 'two', conversion => {type => 'reusable'}}, {}) {
     my $result = $obj->ex_ct_run($test);
     die $result->{error} if $result->{error};
 }
@@ -1033,14 +1037,19 @@ $obj->ex_terminate();
 '''
         with tempfile.TemporaryDirectory() as work:
             f = Fixture(Path(work)); conversion = checkpoint_fixture(f)
-            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], data=json.dumps(conversion))
+            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], data=json.dumps(conversion),
+                         env=dict(os.environ, VIGILIA_SELECTION_DIR=work))
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             self.assertEqual(result.stdout.splitlines(), ['Processing domains:', 'annotated-ftrace',
                 'cpu-timeline', 'input-domain', 'raw-text', 'residual-text', 'second-text', 'svg', 'text'])
             self.assertFalse(f.marker.exists())
+            selection = json.loads((Path(work) / 'processing-selection.json').read_text())
+            self.assertEqual([item['case'] for item in selection['cases']],
+                             ['example.module/cpu', 'example.module/inline', 'example.module/one', 'example.module/two'])
         with tempfile.TemporaryDirectory() as work:
             f = Fixture(Path(work)); conversion = graph_fixture(f)
-            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], data=json.dumps(conversion))
+            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], data=json.dumps(conversion),
+                         env=dict(os.environ, VIGILIA_SELECTION_DIR=work))
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             self.assertEqual(result.stdout.splitlines(), ['Processing domains:', 'annotated-ftrace',
                 'combined-text', 'cpu-timeline', 'diagnostic-text', 'extra-text', 'input-domain',
@@ -1161,6 +1170,9 @@ class NativeTests(unittest.TestCase):
                 self.assertFalse(f.marker.exists())
                 self.assertFalse((f.base / 'order').exists())
                 self.assertFalse((f.base / 'domains-inspection' / 'results.jsonl').exists())
+                selection = json.loads((f.base / 'domains-inspection' / 'processing-selection.json').read_text())
+                self.assertEqual(selection['domains'], domains)
+                self.assertEqual(len(selection['cases']), 1 if opts and domains else 2 if domains else 0)
             p = f.cli('--config-filename', f.config, '--show-domains', '--output-html')
             self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertFalse(f.observed.exists())
@@ -1216,6 +1228,9 @@ class NativeTests(unittest.TestCase):
             for domain in ('amplitude-spectrum', 'histogram', 'spectral-residual', 'comparison-json'):
                 self.assertIn(domain, p.stdout.splitlines())
             self.assertFalse((example / 'observed.csv').exists())
+            selection = example / 'inspect/processing-selection.json'
+            selected = json.loads(selection.read_text())
+            self.assertEqual([item['case'] for item in selected['cases']], ['signal.module/signal-characterization'])
             p = invoke('derive', '--output-directory', 'vigilia')
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             benchmark, = (example / 'vigilia/benchmarks').rglob('spectrum/reference.csv')
@@ -1257,6 +1272,19 @@ class NativeTests(unittest.TestCase):
                                 [ROOT / 'bin/vigilia-validate-processing', report, '--require-snapshots']):
                     validation = run(command)
                     self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+                publication = example / ('publication-' + label)
+                p = run([ROOT / 'bin/vigilia-publish-processing', '--reference-base', example / 'vigilia',
+                         '--report', report, '--selection', selection, '--output-directory', publication,
+                         '--require-snapshots'])
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                page = (publication / 'index.html').read_text()
+                self.assertEqual(page.count('src="data:image/svg+xml;base64,'), 5)
+                self.assertIn('Native assertion outcome: ' + expected, page)
+                for name in ('waveform-check', 'spectrum-check', 'statistics-check', 'histogram-check'):
+                    self.assertIn(name + ' · ' + expected, page)
+                self.assertIn('<th>frequency_hz</th>', page)
+                self.assertIn('No recorded artifact on this side', page)
+                self.assertEqual(benchmark.read_bytes(), original)
 
     def test_template_selftest(self):
         p = run([ROOT / 'bin/vigilia', 'template-selftest'])

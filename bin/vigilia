@@ -14981,7 +14981,23 @@ sub ex_ct_run
     my ($self, $command_test) = @_;
     return {} unless exists $command_test->{conversion};
     my ($object, $error) = main::_resolve_conversion_object($command_test->{conversion});
-    return { error => "processing domain inspection: $error" } if $error;
+    if ($error)
+    {
+        $self->{processing_selection_error} = 1;
+        return { error => "processing domain inspection: $error" };
+    }
+    local $SIG{'__DIE__'} = undef;
+    my $case = eval { Neurospaces::Tester::Processing::case_mirror(
+        $self->{execution_context}->get_module_definition(), $command_test) };
+    if (!defined($case) || $global_processing_case_collisions->{$case} || exists $self->{processing_cases}->{$case})
+    {
+        $self->{processing_selection_error} = 1;
+        return { error => "processing case inspection: " . ($@ || "ambiguous case '$case'") };
+    }
+    $self->{processing_cases}->{$case} = {
+        case => $case, description => $command_test->{description} // '',
+        has_actual => exists($command_test->{conversion}->{actual}) ? JSON::PP::true : JSON::PP::false,
+    };
     my $domains = Neurospaces::Tester::Processing::domains($object->chain(), $object->{comparison_plan} || []);
     $self->{processing_domains}->{$_} = 1 for @$domains;
     if (my $graph = $object->{graph_plan})
@@ -14997,6 +15013,22 @@ sub ex_terminate
     my ($self) = @_;
     my @domains = sort keys %{$self->{processing_domains} || {}};
     $global_test_report->{processing_domains} = \@domains;
+    my @cases = map { $self->{processing_cases}->{$_} } sort keys %{$self->{processing_cases} || {}};
+    $global_test_report->{processing_cases} = \@cases;
+    if (defined $global_config->{reporting_directory})
+    {
+        my $path = "$global_config->{reporting_directory}/processing-selection.json";
+        if (!$self->{processing_selection_error})
+        {
+            Neurospaces::Tester::Processing::write_index($path, {
+                schema_version => 1, cases => \@cases, domains => \@domains,
+            });
+        }
+        elsif (-e $path || -l $path)
+        {
+            unlink($path) or die "cannot invalidate previous processing selection: $!\n";
+        }
+    }
     $self->{execution_context}->{reporter}->report_message_info_no_rulers(
         'message_info', "Processing domains:\n" . (@domains ? join("\n", @domains) : '(none)'));
 }
