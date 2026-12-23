@@ -118,7 +118,7 @@ lists completed outputs only, including comparison-generated outputs. A
 checkpoint-enabled runtime index also includes `stopped_at_checkpoint` (0 or 1).
 It is an inventory of outputs, **not** a passed comparison, authenticity claim
 or complete provenance record. A failed derivation may leave partial files
-without a completed index. Hashes, retention and stage-level evidence are D6 work. The currently
+without a completed index. D6 adds a separate [processing provenance record](#processing-provenance-and-retention-d6). The currently
 supported publisher resolves known case-specific locations, not arbitrary
 recursive filename matches; missing or ambiguous observed artifacts are not
 silently substituted with a different case's result.
@@ -391,7 +391,7 @@ can replace previously generated files, but refuses destinations aliasing
 known available inputs; it is not transactional across
 multiple outputs or benchmark copies. Use a fresh reference output base for
 reviewable regeneration and a fresh reporting directory for each observed run.
-Source freshness, retention, integrity hashes and reference adoption remain D6.
+D6 adds integrity hashes and conservative preservation. Source freshness and transactional reference adoption remain open.
 The legacy publisher still selects one renderable output until D7.
 
 To inspect and execute the checked-in example from the repository root, copy
@@ -435,8 +435,131 @@ than replaces the single native assertion in JUnit and `results.jsonl`.
 Each comparison artifact is also included in the completed artifact index with
 `kind: comparison`, its subject as `input`, and its declared domain. This is
 useful to other applications, but the index is not a seal or a comprehensive
-processing journal. D6 will address hashes, partial-stage provenance and
-retention policies.
+processing journal. D6 adds the separate [processing provenance record](#processing-provenance-and-retention-d6).
+
+### Processing provenance and retention (D6)
+
+Every native runtime conversion that creates its fresh case workspace now
+writes `timeline-actual/<case>/processing-provenance.json` relative to the
+reporting directory. The native assertion record in `results.jsonl` links to
+that file using `processing_provenance`; the case record carries the same
+native run ID and assertion ID. The run's existing `run.json` supplies source
+revision and executor provenance. Reference derivation (`derive`, including the
+reference derivation used by `timelines-document`) writes a separate record at
+`derived-and-generated/<case>/processing-provenance.json` relative to its
+output base, without a native assertion verdict. Its `source_revision` records
+available Git working-tree information for the specification directory; it is
+not a claim that externally supplied inputs are committed.
+
+Each record is schema version 1. It is atomically updated before and after each
+acquisition, derivation, benchmark copy or comparison operation. It contains:
+
+- case identity, mode, native run/assertion IDs where applicable, working
+  directory, start/end epoch timestamps and final case status;
+- operation ordinal, identity, kind, literal expanded argument vector and
+  resolved executable SHA-256/size when available;
+- named declared inputs and outputs, original paths, retained paths, sizes and
+  SHA-256 hashes; graph input ports are associated with artifact IDs;
+- operation start/end epoch timestamps and monotonic elapsed seconds;
+- raw wait status for converter/comparator processes (`status_source: wait`),
+  or synthetic 0/512 success/error for acquisition and copy operations
+  (`status_source: operation`); comparator verdicts remain distinguishable
+  from missing-output or infrastructure errors;
+- digests of the completed artifact index and checkpoint report when present.
+
+Reference cases finish as `completed` or `error`; observed cases finish as
+`passed`, `failed` or `error`. A case or operation still marked `running` is
+partial evidence, never a successful completed verification. A failed
+multi-output operation does not credit any output; its partial files can still
+exist and remain available for diagnosis. A failure before a case workspace is
+created is recorded by the native assertion rather than by a case sidecar.
+
+**Preservation.** All acquired and generated artifacts are retained in place.
+For inputs outside the case's processing base, the default is to copy the
+consumed bytes into a case-local `processing-snapshots/<sha256>` store. This
+includes the exact reference benchmarks consumed during verification, so later
+reference regeneration does not change the evidence for an earlier run. Equal
+external input contents within one case share a snapshot. All retained paths
+are relative to the processing base, even though the recorded argv and original
+paths may contain absolute paths.
+
+For large external inputs or where copying them is undesirable, declare:
+
+```yaml
+conversion:
+  provenance:
+    external_inputs: digest-only
+    inputs:
+      converter-script: processing.py
+      calibration: calibration.json
+  # remaining conversion declaration ...
+```
+
+`external_inputs` accepts `snapshot` (the default) or `digest-only`. The latter
+records the digest, size, original path and disposition of external input
+bytes without copying them. Inputs already inside the processing base remain
+in place. `inputs` is an optional mapping of additional named supporting files,
+resolved in the converter's working directory; use it for interpreter scripts,
+calibration files, auxiliary configuration and other file dependencies not
+represented by the graph. Those files are captured at processing start and
+checked before and after each operation. It does not create graph edges or
+change the arguments. Executables are fingerprinted, not copied. The built-in
+CPU annotation stage also records its existing sibling log as an input.
+
+Declared input or executable changes during processing are execution errors.
+The producer checks retained hashes again at case finalization, and records an
+integrity error if a previously recorded artifact changed. This protects
+against ordinary accidental mutation; it is not an immutable filesystem,
+protection against a malicious plugin, or proof of application freshness.
+Remote acquisition identifies the transport and records acquired bytes, not a
+verified digest of the remote origin. Transport argv and declared acquisition
+parameters are retained, so do not pass secrets inline and review evidence
+before sharing it.
+
+**Independent validation.** From a report directory's parent:
+
+```bash
+vigilia-validate-processing report-pass
+vigilia-validate-processing report-pass --require-snapshots
+vigilia-evidence seal report-pass
+vigilia-evidence verify report-pass
+```
+
+The first command validates case-to-assertion identities, operation records,
+retained file sizes and hashes, comparison outcomes and links to the artifact
+index. The strict snapshot option refuses digest-only external input records.
+Neither option follows original external input or executable paths: the
+validator checks retained data, not whether today's installed executable
+matches the recorded fingerprint. An execution error or behavioral mismatch
+can have valid evidence. The processing validator does not replace the native
+run-metadata, JUnit or requirements quality gates.
+
+To validate reference derivation separately (substitute the actual case path):
+
+```bash
+vigilia-validate-processing vigilia \
+    --reference derived-and-generated/signal.module/signal-characterization/processing-provenance.json
+```
+
+The existing seal and verification commands invoke the processing validator
+as part of native evidence validation, before sealing and when accepting an
+existing seal. Historical reports with neither processing links nor records
+remain supported. A missing linked record, orphan record, incomplete case,
+path traversal, inconsistent identity or altered retained artifact is refused.
+The complete seal also covers files outside the processing provenance model.
+A seal without a trusted signature does not establish authenticity.
+
+**Limits.** This is a conservative preservation policy, not garbage
+collection: D6 does not delete intermediate or diagnostic artifacts, nor
+provide selective pruning or transactional multi-artifact reference adoption.
+Reference regeneration may overwrite the previous reference case record;
+choose a fresh output base when preserving a generation as immutable evidence.
+The engine does not discover arbitrary files, shared libraries, interpreter
+modules, environment variables, network services or other implicit program
+dependencies. Explicit supporting files and the existing run provenance improve
+reproducibility without promising a hermetic replay. The hash of an acquired
+artifact alone does not establish that it was produced by the current tested
+application execution.
 
 ### Inspect processing domains
 

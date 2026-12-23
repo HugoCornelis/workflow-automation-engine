@@ -632,8 +632,40 @@ characterized, not silently changed; its unbounded leading-record alignment
 requires a compatibility migration before altering defaults. The CPU comparator
 now rejects malformed/non-finite values and invalid tolerance parameters.
 Real multi-period CPU recordings, large-scale streaming, and richer scientific
-algorithms remain outside this increment. D6 will add provenance and retention;
-D7 will generalize publication of multiple figures.
+algorithms remain outside this increment. D6 adds processing provenance and
+conservative retention; D7 will generalize publication of multiple figures.
+
+### 5.11. D6: processing provenance and retained artifact integrity
+
+Each processing case now has a versioned `processing-provenance.json` record
+with operation identities, literal expanded argv, executable fingerprints,
+input/output SHA-256 and sizes, monotonic durations and independent outcomes.
+Observed records carry native run and assertion identities and are linked from
+`results.jsonl`; the run metadata supplies the revision/executor context.
+Reference records are separate and do not claim a runtime verification result.
+External reference/input files are snapshotted by content digest by default;
+`conversion.provenance.external_inputs: digest-only` is an explicit storage
+trade-off. `conversion.provenance.inputs` names additional supporting files
+such as interpreter scripts and calibration data. Acquired and derived files
+are retained in place; partial outputs are not credited as completed artifacts.
+
+The independent `vigilia-validate-processing` companion checks retained
+bytes, native assertion links, operation outcomes and the artifact/checkpoint
+indexes. `vigilia-evidence seal` and `verify` invoke it before accepting a
+native report. A valid mismatch or execution error is valid evidence, not
+verification success. Interrupted/incomplete cases remain diagnostic records
+and are refused as finalized processing evidence. The optional
+`--require-snapshots` policy refuses digest-only external input records.
+Historical reports without processing links/records remain compatible.
+
+See the [implemented processing provenance contract](../CONVERSIONS.md#processing-provenance-and-retention-d6).
+This increment does not establish hermetic reproducibility, remote origin
+attestation, application-artifact freshness, selective intermediate pruning,
+or transactional reference adoption. Explicit declared inputs are checked,
+not discovered from arbitrary plugins. Snapshot omission is recorded, not
+silently inferred. Preserve a new reference output base for immutable
+reference generations. Review retained argv, input files and diagnostics for
+confidentiality before publication or distribution.
 
 ## 6. Implementation roadmap D0–D8
 
@@ -647,9 +679,12 @@ console and report analysis tests, installation and both local CI profiles).
 D3 passed local native acceptance at `da0933e` (44 processing tests, native
 inspection and help, installation and both local CI profiles). D4 passed local
 native acceptance at `dc63ea6` (60 processing tests, native inspection,
-installation and both local CI profiles). D5 supplies reusable utilities,
-legacy comparator characterization and a signal-processing graph; native
-acceptance remains required.
+installation and both local CI profiles). D5 passed local acceptance at
+`190fc33` (18 utility tests, 61 processing tests, 30 help assertions,
+installation and both CI profiles). D6 supplies processing provenance,
+external-input retention and independent validation/sealing integration;
+native acceptance remains required. Selective intermediate pruning and
+transactional reference adoption remain follow-up work.
 Each phase should be delivered as reviewable Git commits, with unit tests and
 native Vigilia specifications appropriate to the change, followed by local
 smoke/regression validation and relevant hosted full-profile checks. Keep
