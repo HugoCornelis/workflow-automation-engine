@@ -4797,6 +4797,8 @@ sub ct_run_complete
             duration => Time::HiRes::time() - $result_started,
             ($error ? (error => "$error") : ()),
         };
+        $properties->{processing_provenance} = $execution_result->{processing_provenance}
+            if defined $execution_result->{processing_provenance};
         for my $field (qw(expected_exit_code actual_exit_code exit_signal))
         {
             $properties->{$field} = $execution_result->{$field}
@@ -17133,7 +17135,7 @@ sub _derive_run_conversion
 	return $error;
     }
 
-    return $object->run($input, $output_directory, $mirror);
+    return $object->run_reference($input, $output_directory, $mirror, $conversion->{provenance});
 }
 
 sub harness_command_template_selftest
@@ -17485,6 +17487,34 @@ sub _program_path
     return -x $beside ? $beside : $program;
 }
 
+sub run_reference
+{
+    my ($self, $input, $base, $mirror, $policy) = @_;
+    local $Neurospaces::Tester::Processing::ACTIVE;
+    local $SIG{'__DIE__'} = undef;
+    my $result;
+    my $ok = eval {
+        $mirror //= '';
+        Neurospaces::Tester::Processing::validate_mirror($mirror);
+        my $prefix = 'derived-and-generated' . (length($mirror) ? "/$mirror" : '');
+        Neurospaces::Tester::Processing::provenance_begin(base => $base,
+            path => "$prefix/processing-provenance.json", mode => 'reference',
+            case => $mirror, policy => $policy,
+            source_directory => $global_config->{tests_directory},
+            protected_paths => [$input, ($self->{graph_plan} ? map { $_->{input} } values %{$self->{graph_plan}->{sources}} : ())]);
+        $result = $self->run($input, $base, $mirror);
+        1;
+    };
+    $result = $@ || 'reference processing exception' unless $ok;
+    my $finalized = eval {
+        Neurospaces::Tester::Processing::provenance_finish($result ? 'error' : 'completed',
+            ($result ? {} : { artifacts => "$base/derived-and-generated" . (length($mirror // '') ? "/$mirror" : '') . '/artifact-index.json' }), $result);
+        1;
+    };
+    return $@ || 'reference provenance finalization failed' unless $finalized;
+    return $result;
+}
+
 sub run
 {
     my $self = shift;
@@ -17552,7 +17582,28 @@ sub run
 	my @command = ( $program, @args );
 
         local $SIG{CHLD} = 'DEFAULT';
-	my $status = system { $program } @command;
+        # Reference regeneration must not reuse stale outputs or overwrite a
+        # source/intermediate through a hard link or alias.
+        if (-e $output_file || -l $output_file)
+        {
+            return "unsafe previous conversion output: $output_file" if -l $output_file || !-f $output_file;
+            my @target = stat($output_file);
+            for my $known ($input, $current_input, values %produced)
+            {
+                my @source = stat($known);
+                return "conversion destination aliases input: $output_file" if @source && $source[0] == $target[0] && $source[1] == $target[1];
+            }
+            unlink($output_file) or return "cannot remove previous output '$output_file': $!";
+        }
+        my %inputs = (defined($artifact->{input}) ? ($artifact->{input} => $current_input) : (source => $current_input));
+        # The historical annotation tool consumes a sibling log implicitly.
+        if ($stage->{program} eq 'ftrace_2_annotated')
+        {
+            (my $log = $current_input) =~ s/\.[^.]+$/.log/;
+            $inputs{'annotation-log'} = $log if -f $log && $log ne $current_input;
+        }
+        my $status = Neurospaces::Tester::Processing::provenance_step('derivation', $stage_name,
+            \@command, \%inputs, { $stage_name => $output_file }, sub { system { $program } @command });
 
 	if ($status != 0)
 	{
@@ -17587,8 +17638,20 @@ sub run
 
 	    make_path($benchmark_dir);
 
-	    copy($output_file, $benchmark_file)
-                or return "conversion stage '$stage_name': benchmark copy failed: $!";
+            return "unsafe benchmark '$benchmark_file'" if -l $benchmark_file || (-e $benchmark_file && !-f $benchmark_file);
+            if (-e $benchmark_file)
+            {
+                my @target = stat($benchmark_file);
+                for my $known ($input, $current_input, $output_file, values %produced)
+                {
+                    my @source = stat($known);
+                    return "benchmark aliases input: $benchmark_file" if @source && $source[0] == $target[0] && $source[1] == $target[1];
+                }
+            }
+            my $copy_status = Neurospaces::Tester::Processing::provenance_step('benchmark', $stage_name,
+                [], { $stage_name => $output_file }, { benchmark => $benchmark_file },
+                sub { copy($output_file, $benchmark_file) ? 0 : 512 });
+            return "conversion stage '$stage_name': benchmark copy failed: $!" if $copy_status;
 
 	    Utilities::yaml_dump_file("$benchmark_dir/descriptor.yml", $descriptor);
 	}
@@ -17978,7 +18041,10 @@ sub run
             my @args = Heterarch::Test::Template::expand_args($node->{args}, \%ctx);
             my $program = $self->_program_path($node->{program});
             local $SIG{CHLD} = 'DEFAULT';
-            my $status = system { $program } $program, @args;
+            my $status = Neurospaces::Tester::Processing::provenance_step('derivation', $node->{name},
+                [$program, @args], { map { $_ => $ctx{"input.$_"} } keys %{$node->{inputs}} },
+                { map { $_->[0]->{id} => $_->[1] } @pending }, sub { system { $program } $program, @args },
+                { inputs => { map { $_ => $node->{inputs}{$_}->{artifact} } keys %{$node->{inputs}} } });
             die "program failed (wait status $status)\n" if $status != 0;
             for my $entry (@pending)
             {
@@ -17998,7 +18064,10 @@ sub run
                     File::Path::make_path(File::Basename::dirname($benchmark));
                     die "unsafe graph benchmark '$benchmark'\n" if -l $benchmark || (-e $benchmark && !-f $benchmark);
                     $refuse_input_alias->($benchmark);
-                    File::Copy::copy($path, $benchmark) or die "benchmark copy failed: $!\n";
+                    my $copy_status = Neurospaces::Tester::Processing::provenance_step('benchmark', $artifact->{id},
+                        [], { $artifact->{id} => $path }, { benchmark => $benchmark },
+                        sub { File::Copy::copy($path, $benchmark) ? 0 : 512 });
+                    die "benchmark copy failed: $!\n" if $copy_status;
                     Utilities::yaml_dump_file(File::Basename::dirname($benchmark) . '/descriptor.yml', $descriptor);
                 }
             }
@@ -18302,7 +18371,7 @@ sub harness_command_timelines_document
 
 		if ($object and not $resolve_error)
 		{
-		    my $chain_error = $object->run($conversion->{input}, $expected_work, $mirror);
+		    my $chain_error = $object->run_reference($conversion->{input}, $expected_work, $mirror, $conversion->{provenance});
 
 		    if (not $chain_error and $render and not $render->{observed_only})
 		    {
@@ -18625,6 +18694,7 @@ sub _conversion_fetch
 
 	return "transport args: $@" if $@;
 
+        Neurospaces::Tester::Processing::provenance_transport_argv(@cmd);
 	return ($mode eq 'stdout')
 	    ? _conversion_spawn_to_file($to, @cmd)
 	    : _conversion_spawn(@cmd);
@@ -18637,13 +18707,15 @@ sub _conversion_fetch
     {
 	if (ref $ssh eq 'ARRAY')
 	{
+            Neurospaces::Tester::Processing::provenance_transport_argv(@$ssh, 'cat', $from);
 	    return _conversion_spawn_to_file($to, @$ssh, 'cat', $from);
 	}
 
 	# legacy string form: one controlled shell (back-compat)
 	my $command = "$ssh cat " . _conversion_shell_quote($from) . " > " . _conversion_shell_quote($to);
 
-	return (system($command) == 0) ? undef : "ssh fetch failed: $command";
+        Neurospaces::Tester::Processing::provenance_transport_argv('/bin/sh', '-c', $command);
+	return (system { '/bin/sh' } '/bin/sh', '-c', $command) == 0 ? undef : "ssh fetch failed: $command";
     }
 
     # 3. built-in local copy (shell-free)
@@ -18689,7 +18761,18 @@ sub _conversion_checkpoints
                 $ctx{tolerance_file} = "$policy_directory/tolerance.yml";
                 Utilities::yaml_dump_file($ctx{tolerance_file}, $point->{tolerance} || {});
                 my @args = Heterarch::Test::Template::expand_args($point->{args}, \%ctx);
-                my ($text, $status) = _conversion_run_captured(_conversion_program($point->{program}), @args);
+                my @command = (_conversion_program($point->{program}), @args);
+                my ($status, $text) = Neurospaces::Tester::Processing::provenance_step('comparison', $name,
+                    \@command, { expected => $ctx{expected}, actual => $ctx{actual}, tolerance => $ctx{tolerance_file} },
+                    ($artifact ? { $name => $ctx{output} } : {}), sub {
+                        my ($diagnostic, $wait) = _conversion_run_captured(@command);
+                        # Preserve the comparator verdict even when its declared
+                        # output is subsequently found missing or invalid.
+                        $record->{diagnostic} = $diagnostic;
+                        $record->{wait_status} = $wait;
+                        $record->{verdict} = $wait == 0 ? 'passed' : 'failed' if $wait == 0 || $wait == 256;
+                        return ($wait, $diagnostic);
+                    }, { subject => $subject, tolerance => $point->{tolerance} || {}, on_mismatch => $point->{on_mismatch} });
                 $record->{diagnostic} = $text;
                 $record->{wait_status} = $status;
                 die "comparator execution failed (wait status $status): $text\n" unless $status == 0 || $status == (1 << 8);
@@ -18767,8 +18850,23 @@ sub ct_conversion_verify
     # Configuration/IO/template exceptions are assertion execution errors.
     # Signal handlers retain their existing termination behavior.
     local $SIG{'__DIE__'} = undef;
+    local $Neurospaces::Tester::Processing::ACTIVE;
     my $result = eval { _ct_conversion_verify($command_test, $execution_context) };
-    return { error => "conversion verification: $@", processing_error => 1 } if $@;
+    $result = { error => "conversion verification: $@", processing_error => 1 } if $@;
+    if (my $active = $Neurospaces::Tester::Processing::ACTIVE)
+    {
+        my $base = $active->{base};
+        my $case = $active->{record}->{case};
+        my $status = $result->{error} ? ($result->{processing_error} ? 'error' : 'failed') : 'passed';
+        my $ok = eval {
+            Neurospaces::Tester::Processing::provenance_finish($status, {
+                artifacts => "$base/derived-and-generated/$case/artifact-index.json",
+                comparisons => "$base/comparison-results.json" }, $result->{error});
+            1;
+        };
+        $result = { error => "processing provenance finalization: $@", processing_error => 1 } unless $ok;
+        $result->{processing_provenance} = "timeline-actual/$case/processing-provenance.json";
+    }
     return $result;
 }
 
@@ -18880,6 +18978,11 @@ sub _ct_conversion_verify
         if -e $workdir || -l $workdir;
     make_path(dirname($workdir));
     mkdir($workdir) or return $fail->("cannot create actual work directory '$workdir': $!");
+    Neurospaces::Tester::Processing::provenance_begin(base => $workdir,
+        path => 'processing-provenance.json', mode => 'observed', case => $mirror,
+        policy => $conversion->{provenance},
+        run_id => ($global_result_recorder ? $global_result_recorder->run_id() : undef),
+        assertion_id => ($global_result_recorder ? $global_result_recorder->identity_for($command_test)->{id} : undef));
 
     # fetch the actual artifact(s): a declared 'fetch' list, else the default
     # <base>.trace (chain input) + <base>.log sibling.
@@ -18934,7 +19037,8 @@ sub _ct_conversion_verify
 	if ($@) { return $fail->("actual.fetch 'to': $@"); }
 
 	if (!Neurospaces::Tester::Processing::relative_path($to_rel)
-            || $to_rel =~ m{\A(?:derived-and-generated|benchmarks|tolerance\.yml|comparison-results\.json|comparison-inputs)(?:/|\z)})
+            || $to_rel =~ m{(?:\A|/)processing-provenance\.json(?:/|\z)}
+            || $to_rel =~ m{\A(?:derived-and-generated|benchmarks|tolerance\.yml|comparison-results\.json|comparison-inputs|processing-provenance\.json|processing-snapshots)(?:/|\z)})
 	{
 	    return $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
 	}
@@ -18960,7 +19064,15 @@ sub _ct_conversion_verify
         my $to = "$workdir/$to_rel";
         return $fail->("duplicate or existing fetch destination: $to_rel") if -e $to || -l $to;
         make_path(dirname($to));
-	my $fetch_error = _conversion_fetch($from, $to, $actual, \%fetch_ctx);
+        my $fetch_error;
+        my $remote = defined($actual->{ssh}) || ref($actual->{transport}) eq 'HASH';
+        my $identity = $primary ? 'source' : $source_id // $to_rel;
+        my $fetch_status = Neurospaces::Tester::Processing::provenance_step('acquisition', $identity,
+            [], (!$remote && -f $from ? { origin => $from } : {}), { $identity => $to }, sub {
+                $fetch_error = _conversion_fetch($from, $to, $actual, \%fetch_ctx);
+                return ($fetch_error ? 512 : 0, $fetch_error);
+            }, { from => $from, destination => $to_rel, method => $remote ? 'transport' : 'copy',
+                ($remote ? (transport => $actual->{transport}, ssh => $actual->{ssh}) : ()) });
 
 	if ($fetch_error)
 	{
@@ -19029,7 +19141,13 @@ sub _ct_conversion_verify
     }
 
     # run the comparator as an argument list (no shell), capturing stdout+stderr
-    my ($report, $status) = _conversion_run_captured(@cmp);
+    my %comparison_inputs = (expected => $expected, actual => $actual_artifact);
+    $comparison_inputs{tolerance} = "$workdir/tolerance.yml" if -f "$workdir/tolerance.yml";
+    my ($status, $report) = Neurospaces::Tester::Processing::provenance_step('comparison', $subject->{name},
+        \@cmp, \%comparison_inputs, {}, sub {
+            my ($text, $wait) = _conversion_run_captured(@cmp);
+            return ($wait, $text);
+        }, { subject => $subject->{name}, tolerance => $tolerance });
 
     if ($status == 0)
     {

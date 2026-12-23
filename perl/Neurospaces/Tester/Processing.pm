@@ -7,6 +7,13 @@ use warnings;
 use File::Basename qw(basename dirname);
 use JSON::PP ();
 use File::Temp qw(tempfile);
+use Cwd ();
+use Digest::SHA ();
+use File::Copy ();
+use File::Path ();
+use File::Spec ();
+use Time::HiRes ();
+use Neurospaces::Tester::Provenance ();
 
 sub identifier {
     my ($value) = @_;
@@ -99,12 +106,12 @@ sub stage_paths {
     validate_mirror($mirror);
     my $name = $stage->{name};
     my $ext = exists($stage->{extension}) ? $stage->{extension} : $name;
-    die "invalid processing stage name or extension\n" unless identifier($name) && identifier($ext) && $name ne 'artifact-index.json';
+    die "invalid processing stage name or extension\n" unless identifier($name) && identifier($ext) && $name !~ /\A(?:artifact-index\.json|processing-provenance\.json|processing-snapshots)\z/;
     die "invalid processing artifact stem\n" unless defined($stem) && !ref($stem)
         && length($stem) && $stem ne '.' && $stem ne '..' && $stem !~ /[\x00-\x1f\x7f\\\/]/;
     my $suffix = length($mirror) ? "/$mirror" : '';
     my $leaf = "$stem.$ext";
-    die "artifact filename conflicts with stage descriptor\n" if $leaf eq 'descriptor.yml';
+    die "artifact filename conflicts with stage descriptor\n" if $leaf eq 'descriptor.yml' || $leaf eq 'processing-provenance.json';
     return {
         id => $name,
         path => "derived-and-generated$suffix/$name/$leaf",
@@ -130,7 +137,7 @@ sub comparison_plan {
             die "comparison must be a mapping\n" unless ref($item) eq 'HASH';
             my $name = $item->{name};
             die "invalid or duplicate comparison name\n"
-                unless identifier($name) && !$names{$name}++ && $name ne 'artifact-index.json';
+                unless identifier($name) && !$names{$name}++ && $name !~ /\A(?:artifact-index\.json|processing-provenance\.json|processing-snapshots)\z/;
             my $subject = $item->{subject};
             die "comparison '$name' requires a reference benchmark subject\n"
                 unless identifier($subject) && $stages{$subject} && $stages{$subject}->{benchmark}
@@ -228,7 +235,7 @@ sub graph_plan {
         for my $id (sort keys %{$node->{outputs}}) {
             my $out = $node->{outputs}{$id};
             die "invalid or duplicate graph artifact '$id'\n"
-                unless identifier($id) && $id ne 'artifact-index.json' && !$artifacts{$id};
+                unless identifier($id) && $id !~ /\A(?:artifact-index\.json|processing-provenance\.json|processing-snapshots)\z/ && !$artifacts{$id};
             die "graph artifact '$id' requires produces and a valid extension\n"
                 unless ref($out) eq 'HASH' && $domain->($out->{produces}) && identifier($out->{extension});
             die "observed-only graph output '$id' cannot be a benchmark\n" if $node->{observed_only} && $out->{benchmark};
@@ -313,6 +320,255 @@ sub write_index {
         unlink $temporary;
         die $error;
     }
+}
+
+# Case-scoped processing provenance. The engine is the sole writer; atomic
+# snapshots leave a running record after interruption. This is not a sandbox,
+# a signature, or a claim that arbitrary plugin dependencies are exhaustive.
+our $ACTIVE;
+
+sub _fingerprint {
+    my ($path) = @_;
+    die "processing evidence: not a regular file: $path\n" unless -f $path;
+    open my $fh, '<:raw', $path or die "cannot open $path: $!\n";
+    my $sha = Digest::SHA->new(256);
+    my $size = 0;
+    while (1) {
+        my $n = read($fh, my $buffer, 1024 * 1024);
+        die "cannot read $path: $!\n" unless defined $n;
+        last unless $n;
+        $sha->add($buffer); $size += $n;
+    }
+    close $fh or die "cannot close $path: $!\n";
+    return { sha256 => $sha->hexdigest, size => $size };
+}
+
+sub _same_content {
+    my ($a, $b) = @_;
+    return $a->{sha256} eq $b->{sha256} && $a->{size} == $b->{size};
+}
+
+sub _relative_to_base {
+    my ($absolute) = @_;
+    my $prefix = $ACTIVE->{base};
+    $prefix .= '/' unless $prefix =~ m{/$};
+    return undef unless index($absolute, $prefix) == 0;
+    my $relative = substr($absolute, length($prefix));
+    return relative_path($relative) ? $relative : undef;
+}
+
+sub _persist_provenance {
+    write_index($ACTIVE->{filename}, $ACTIVE->{record});
+}
+
+sub provenance_begin {
+    my (%args) = @_;
+    my $policy = $args{policy} // {};
+    die "conversion.provenance must be a mapping with optional external_inputs and inputs\n"
+        unless ref($policy) eq 'HASH' && !grep { $_ ne 'external_inputs' && $_ ne 'inputs' } keys %$policy;
+    my $declared = $policy->{inputs} // {};
+    die "provenance.inputs must map identifiers to file paths\n" unless ref($declared) eq 'HASH'
+        && !grep { !identifier($_) || !defined($declared->{$_}) || ref($declared->{$_}) || !length($declared->{$_}) } keys %$declared;
+    my $retention = $policy->{external_inputs} // 'snapshot';
+    die "provenance.external_inputs must be snapshot or digest-only\n"
+        unless !ref($retention) && ($retention eq 'snapshot' || $retention eq 'digest-only');
+    File::Path::make_path($args{base});
+    my $base = Cwd::abs_path($args{base}) or die "cannot resolve processing base\n";
+    my $filename = "$base/$args{path}";
+    die "unsafe provenance path\n" unless relative_path($args{path});
+    File::Path::make_path(dirname($filename));
+    die "unsafe provenance directory\n" unless Cwd::abs_path(dirname($filename)) eq dirname($filename);
+    die "unsafe provenance record: $filename\n" if -l $filename || (-e $filename && ($args{mode} eq 'observed' || !-f $filename));
+    if (-e $filename) {
+        my @target = stat($filename);
+        for my $known (@{$args{protected_paths} || []}, values %$declared) {
+            my @source = stat($known);
+            die "provenance record aliases an input: $filename\n" if @source && $source[0] == $target[0] && $source[1] == $target[1];
+        }
+    }
+    my $reference_source;
+    if ($args{mode} eq 'reference') {
+        local $SIG{CHLD} = 'DEFAULT';
+        $reference_source = Neurospaces::Tester::Provenance::source($args{source_directory});
+    }
+    $ACTIVE = { base => $base, filename => $filename, retention => $retention,
+        record => { schema_version => 1, mode => $args{mode}, case => $args{case},
+            run_id => $args{run_id}, assertion_id => $args{assertion_id},
+            ($reference_source ? (source_revision => $reference_source) : ()),
+            external_inputs => $retention, status => 'running',
+            started_at_epoch => Time::HiRes::time(), working_directory => Cwd::getcwd(), steps => [], records => {}, declared_inputs => {}, declared_input_paths => $declared },
+        declared_paths => $declared };
+    _persist_provenance();
+    for my $id (sort keys %$declared) {
+        $ACTIVE->{record}{declared_inputs}{$id} = _file_evidence($declared->{$id}, 0);
+        _persist_provenance();
+    }
+}
+
+# Inputs inside the processing base are retained in place. External inputs
+# (especially committed benchmarks) are copied by digest unless explicitly
+# configured otherwise. Executables are fingerprinted, not copied.
+sub _file_evidence {
+    my ($path, $output) = @_;
+    my $resolved = Cwd::abs_path($path);
+    die "processing evidence: missing file '$path'\n" unless defined($resolved) && -f $resolved;
+    my $relative = _relative_to_base($resolved);
+    my $entry = { %{_fingerprint($resolved)}, original_path => "$path" };
+    if (defined $relative) {
+        die "processing evidence: unsafe output '$path'\n" if $output && -l $path;
+        $entry->{path} = $relative;
+        $entry->{retention} = 'in-place';
+    } elsif ($output) {
+        die "processing output outside evidence base: $path\n";
+    } elsif ($ACTIVE->{retention} eq 'snapshot') {
+        my $folder = dirname($ACTIVE->{filename}) . '/processing-snapshots';
+        File::Path::make_path($folder);
+        die "unsafe processing snapshot directory\n" unless Cwd::abs_path($folder) eq $folder;
+        my $target = "$folder/$entry->{sha256}";
+        die "unsafe processing snapshot\n" if -l $target;
+        if (!-e $target) {
+            my ($handle, $temporary) = tempfile('.snapshot.XXXXXXXX', DIR => $folder, UNLINK => 0);
+            close $handle or die "cannot close snapshot: $!\n";
+            if (!File::Copy::copy($resolved, $temporary) || !_same_content($entry, _fingerprint($temporary))) {
+                unlink $temporary;
+                die "cannot preserve external processing input '$path'\n";
+            }
+            rename($temporary, $target) or die "cannot publish snapshot: $!\n";
+        }
+        die "processing snapshot digest mismatch\n" unless _same_content($entry, _fingerprint($target));
+        $entry->{path} = _relative_to_base($target);
+        $entry->{retention} = 'snapshot';
+    } else {
+        $entry->{retention} = 'digest-only';
+    }
+    return $entry;
+}
+
+sub _program_evidence {
+    my ($name) = @_;
+    my @candidates = $name =~ m{/} ? ($name) : map { "$_/$name" } File::Spec->path();
+    for my $candidate (@candidates) {
+        next unless -f $candidate && -x $candidate;
+        my $resolved = Cwd::abs_path($candidate);
+        return { resolved_path => $resolved, %{_fingerprint($resolved)} };
+    }
+    return { unavailable => JSON::PP::true };
+}
+
+# Called by acquisition transports once their actual argv is expanded.
+sub provenance_transport_argv {
+    my (@argv) = @_;
+    return unless $ACTIVE;
+    die "transport needs an executable\n" unless @argv && defined($argv[0]) && length($argv[0]);
+    my $record = $ACTIVE->{record}{steps}[-1];
+    die "transport provenance outside acquisition\n" unless $record->{kind} eq 'acquisition' && $record->{status} eq 'running';
+    $record->{argv} = [map { "$_" } @argv];
+    $record->{program} = _program_evidence($argv[0]);
+    _persist_provenance();
+}
+
+sub _check_declared_inputs {
+    for my $id (sort keys %{$ACTIVE->{declared_paths}}) {
+        my $entry = $ACTIVE->{record}{declared_inputs}{$id};
+        die "declared processing input '$id' changed or was not captured\n" unless $entry
+            && _same_content($entry, _fingerprint($ACTIVE->{declared_paths}{$id}));
+    }
+}
+
+# Record the exact expanded argv and declared inputs before launch. The
+# callback returns a raw wait status (or synthetic copy status); successful
+# outputs are credited only after all of them exist and inputs are unchanged.
+sub provenance_step {
+    my ($kind, $name, $argv, $inputs, $outputs, $execute, $details) = @_;
+    unless ($ACTIVE) {
+        my @result = $execute->();
+        return wantarray ? @result : $result[0];
+    }
+    my $record = { ordinal => scalar(@{$ACTIVE->{record}{steps}}) + 1,
+        kind => $kind, name => $name, argv => [map { "$_" } @$argv], status => 'running',
+        status_source => ($kind eq 'acquisition' || $kind eq 'benchmark' ? 'operation' : 'wait'),
+        inputs => {}, outputs => {}, started_at_epoch => Time::HiRes::time(),
+        ($details ? (details => $details) : ()) };
+    push @{$ACTIVE->{record}{steps}}, $record;
+    my $start = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC());
+    _persist_provenance();
+    my @result;
+    my $ok = eval {
+        _check_declared_inputs();
+        for my $id (sort keys %$inputs) { $record->{inputs}{$id} = _file_evidence($inputs->{$id}, 0); }
+        $record->{program} = _program_evidence($argv->[0]) if @$argv;
+        _persist_provenance();
+        @result = $execute->();
+        my $status = $result[0];
+        $record->{wait_status} = $status;
+        $record->{diagnostic} = "$result[1]" if $status && defined($result[1]);
+        $record->{verdict} = $status == 0 ? 'passed' : 'failed'
+            if $kind eq 'comparison' && ($status == 0 || $status == 256);
+        for my $id (sort keys %$inputs) {
+            die "processing input changed during '$name': $inputs->{$id}\n"
+                unless _same_content($record->{inputs}{$id}, _fingerprint($inputs->{$id}));
+        }
+        _check_declared_inputs();
+        if (@{$record->{argv}} && !$record->{program}{unavailable}) {
+            my $after = _program_evidence($record->{argv}[0]);
+            die "processing executable changed during '$name'\n"
+                if $after->{unavailable} || $after->{resolved_path} ne $record->{program}{resolved_path}
+                    || !_same_content($record->{program}, $after);
+        }
+        if ($status == 0 || ($kind eq 'comparison' && $status == 256)) {
+            my %complete;
+            for my $id (sort keys %$outputs) {
+                my $path = $outputs->{$id};
+                die "$kind '$name' output missing or not a regular file: $path\n" unless -f $path && !-l $path;
+                $complete{$id} = _file_evidence($path, 1);
+            }
+            $record->{outputs} = \%complete;
+            $record->{status} = $status ? 'failed' : 'passed';
+        } else { $record->{status} = 'error'; }
+        1;
+    };
+    my $error = $@;
+    if (!$ok) { $record->{status} = 'error'; $record->{error} = "$error"; }
+    $record->{duration_seconds} = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) - $start;
+    $record->{finished_at_epoch} = Time::HiRes::time();
+    _persist_provenance();
+    die $error unless $ok;
+    return wantarray ? @result : $result[0];
+}
+
+sub provenance_finish {
+    my ($status, $records, $diagnostic) = @_;
+    return unless $ACTIVE;
+    $ACTIVE->{record}{diagnostic} = "$diagnostic" if defined($diagnostic) && length($diagnostic);
+    for my $id (sort keys %$records) {
+        my $path = $records->{$id};
+        $ACTIVE->{record}{records}{$id} = _file_evidence($path, 1) if -f $path;
+    }
+    my $integrity = eval {
+        my %checked;
+        for my $entry (values %{$ACTIVE->{record}{declared_inputs}}) {
+            next unless defined $entry->{path};
+            $checked{$entry->{path}} = _fingerprint("$ACTIVE->{base}/$entry->{path}");
+            die "retained declared processing input changed: $entry->{path}\n"
+                unless _same_content($entry, $checked{$entry->{path}});
+        }
+        for my $step (@{$ACTIVE->{record}{steps}}) {
+            for my $entry (values %{$step->{inputs}}, values %{$step->{outputs}}) {
+                next unless defined $entry->{path};
+                my $key = $entry->{path};
+                $checked{$key} //= _fingerprint("$ACTIVE->{base}/$key");
+                die "retained processing artifact changed: $key\n"
+                    unless _same_content($entry, $checked{$key});
+            }
+        }
+        1;
+    };
+    my $error = $@;
+    $ACTIVE->{record}{status} = $integrity ? $status : 'error';
+    $ACTIVE->{record}{integrity_error} = "$error" unless $integrity;
+    $ACTIVE->{record}{finished_at_epoch} = Time::HiRes::time();
+    _persist_provenance();
+    die $error unless $integrity;
 }
 
 1;
