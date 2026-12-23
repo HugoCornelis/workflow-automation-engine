@@ -267,20 +267,22 @@ and duration. A mismatch is a failed assertion, not a passed assertion followed
 by a separate infrastructure event. Acquisition, conversion and comparator
 execution failures are errors associated with the assertion. A direct assertion
 failure prevents the conversion from running; continuing independent diagnostic
-steps after failure is an explicit D3 development objective. Inspection,
+steps after a failed direct assertion remains outside D3; D3 allows continuation
+after a derived comparison mismatch. Inspection,
 rendering, excluded and disabled assertions do not initiate actual processing.
 
-The base runner uses a single `current_input` variable. It executes the entire
-chain (including figure generation) before `ct_conversion_verify()` compares one
-subject. Several benchmark stages can be declared, but a single comparison
-subject is resolved. There is no native branching, multi-input stage, comparison
-node or post-comparison dependency on a produced residual. These are extensions
-of the existing runner, not reasons to discard the current schema.
+The original runner uses a single `current_input` variable and executes the
+entire chain before comparing one subject. D3 retains this legacy contract and
+adds ordered comparison checkpoints with optional produced artifacts and a
+linear observed-only diagnostic tail. General branching and multi-input stages
+remain D4 work. These are extensions of the existing runner, not reasons to
+discard the current schema.
 
 The expected/observed HTML publisher already embeds several media types (SVG,
-raster images, HTML and PDF), but chooses the first render-marked stage and may
-fall back to recursive filename matching. That lookup can select an ambiguous
-artifact. Multiple rendered outputs and explicit producer identities are needed.
+raster images, HTML and PDF), but chooses the first render-marked stage. D2
+removed recursive filename fallback; D3 preserves the observed-only rendering
+boundary. Multiple rendered outputs and explicit producer identities are still
+needed.
 `derive` and `timelines-document` walk conversion cases using their own traversal;
 selection and effective tag semantics should be audited against ordinary native
 selection before using them for publication. Reference derivation is explicit,
@@ -498,12 +500,69 @@ named artifacts from other cases. The legacy `timelines-document` command and
 The D2 regression fixtures cover differing observed filenames, compound
 extensions, explicit case identities, sanitized-name collisions, unsafe and
 overlapping fetch destinations, generic contract refusal, publication lookup
-and legacy CPU chain execution. D3 will introduce comparison points and their
+and legacy CPU chain execution. D3 introduces comparison points and their
 outcomes inside the chain; D4 will extend the current predecessor relation to
-named dependencies and multiple inputs and outputs. No graph syntax, new
-scheduling policy or new numerical algorithm is introduced in D2.
+general named dependencies and multiple inputs and outputs. No graph syntax,
+new scheduling policy or new numerical algorithm was introduced in D2.
 
 See [the current conversion reference](../CONVERSIONS.md#case-and-artifact-identity).
+
+### 5.8. D3 implementation: ordered comparison checkpoints and domain inspection
+
+D3 extends the existing sequential contract rather than replacing it with a
+second pipeline language. The new `conversion.comparisons` list names
+comparison checkpoints, each associated with a reference benchmark stage.
+The singular `compare` contract retains its end-of-chain semantics; the two
+forms cannot be combined. Resolution validates comparison names, subjects,
+programs, argument vectors, policies and any output domain before processing.
+Reference benchmarks are checked before acquisition. Checkpoints run in stage
+order (declaration order at the same stage). Reference derivation executes no
+comparators.
+
+A comparator may produce one named artifact through `{output}`. Successful
+match or mismatch must provide this declared output. Its identity is the
+comparison name and its domain is explicit. Subsequent ordinary derivations
+continue from the previous derivation, or a trailing `observed_only` sequence
+can consume a comparison output as its first input. Such a tail is excluded
+from expected derivation, and cannot produce reference benchmarks. This permits
+post-comparison diagnostic generation without implementing unrestricted graph
+dependencies yet. D4 will extend this contract to general branching and
+multi-input/output stages.
+
+`on_mismatch: stop` is the conservative default; `continue` explicitly permits
+later derivations, comparisons and diagnostics. Errors stop the sequential
+pipeline. A later successful comparison never erases a failure. A later
+execution error determines the aggregate assertion's `error` outcome, but the
+prior failed comparison is retained. The native assertion is still recorded
+exactly once under the D1 lifecycle. The original acquisition and reference
+freshness limitations remain; independent branch continuation is D4 work.
+
+The per-case `comparison-results.json` records individual checkpoint outcomes
+and diagnostics, including not-run checkpoints, and a final aggregate status.
+It is updated after each checkpoint so that a later converter failure does not
+erase an earlier verdict. The artifact index contains completed outputs and
+records controlled checkpoint stops. A converter failure may leave partial
+artifacts without a finalized artifact index. These are additional structured
+records, not an independently validated provenance or integrity claim; D6 will
+complete that boundary. The historical publisher remains single-renderable
+until D7, so an observed-only figure has no expected counterpart.
+
+`--show-domains` uses the ordinary non-executing assertion traversal and
+resolves inline, reusable and built-in chains. It lists unique input and output
+representation domains, including comparison-produced domains, in sorted
+order, using the native selection rules. This promotes deliberate domain
+vocabularies across the Git-shareable specification library without conflating
+representation domains with classification tags. It generates an inspection
+report, not a verification journal. Selection and rendering do not run the
+application or processing programs.
+
+The D3 fixture exercises two comparisons with a shared linear chain and an
+observed-only SVG diagnostic, matches, mismatch continuation and stop, a later
+match after failure, a later converter/comparator error, missing comparison
+output, invalid declarations and domain inspection. It also retains the legacy
+CPU and single-comparison fixtures. See the [ordered checkpoint
+reference](../CONVERSIONS.md#ordered-comparison-checkpoints-d3) for the actual
+syntax and [domain inspection](../CONVERSIONS.md#inspect-processing-domains).
 
 ## 6. Implementation roadmap D0–D8
 
@@ -512,8 +571,10 @@ static audit are recorded here. D0's baseline fixture and ftrace correction
 and D1's lifecycle changes passed local native acceptance, including all 19
 processing tests, the `19_processing_pipelines.module.yml` regression and both
 local CI profiles on `b2a8cf0`. Hosted full-profile validation remains outstanding.
-D2 is implemented with isolated regression coverage; native acceptance of the
-new changes remains required.
+D2 passed local native acceptance at `f436e21` (29 processing tests, help,
+console and report analysis tests, installation and both local CI profiles).
+D3 is implemented with isolated regression coverage; native acceptance of the
+new checkpoint and domain-inspection changes remains required.
 Each phase should be delivered as reviewable Git commits, with unit tests and
 native Vigilia specifications appropriate to the change, followed by local
 smoke/regression validation and relevant hosted full-profile checks. Keep

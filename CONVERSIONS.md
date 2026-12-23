@@ -32,9 +32,10 @@ wherever the run produced it. Each piece is declared; the engine stays generic.
 
 With an explicitly declared comparator argument vector, the engine passes the
 comparison policy to the external program without interpreting its domain-specific
-keys. The legacy CPU comparator defaults are described below. The entire chain
-currently runs before its single runtime comparison; post-comparison steps and
-branching are development objectives.
+keys. The legacy CPU comparator defaults are described below. The legacy singular `compare:` declaration runs after the complete chain.
+The optional D3 `comparisons:` list executes named comparison checkpoints as
+the chain produces their benchmark subjects; subsequent derivations and an
+observed-only diagnostic tail may follow. General branching is D4 work.
 
 ## The `conversion:` block
 
@@ -101,9 +102,12 @@ contains `id`, `input` (null for the source, otherwise the preceding stage ID),
 Artifact and benchmark paths are relative to the output base passed to the
 chain, which is the per-case observed workspace for runtime processing. The
 source path is recorded as supplied, not a content identity. The index is
-published after the chain succeeds, before comparison; it is an inventory of
-outputs, **not** a passed comparison, authenticity claim or complete provenance
-record. Hashes, retention and stage-level evidence are D6 work. The currently
+published after chain completion (including a controlled checkpoint stop); it
+lists completed outputs only, including comparison-generated outputs. A
+checkpoint-enabled runtime index also includes `stopped_at_checkpoint` (0 or 1).
+It is an inventory of outputs, **not** a passed comparison, authenticity claim
+or complete provenance record. A failed derivation may leave partial files
+without a completed index. Hashes, retention and stage-level evidence are D6 work. The currently
 supported publisher resolves known case-specific locations, not arbitrary
 recursive filename matches; missing or ambiguous observed artifacts are not
 silently substituted with a different case's result.
@@ -117,11 +121,14 @@ silently substituted with a different case's result.
 | `args` (required) | list of template-strings; each element is exactly one argument (no shell) |
 | `extension` | output extension (default: `name`) |
 | `produces` / `consumes` | output / expected-input **domain** tags; `consumes` must equal the upstream `produces` (a typed pipeline, checked at load) |
-| `benchmark` | if true, the comparison subject (copied to `benchmarks/<mirror>/<name>/`) |
+| `benchmark` | if true, an eligible comparison subject (copied to `benchmarks/<mirror>/<name>/`) |
+| `observed_only` | optional trailing diagnostic stage, executed only in checkpoint-enabled runtime processing, never during reference derivation |
+| `input` | optional on the first observed-only stage; names a preceding comparison output rather than the previous derivation |
 | `render` | `true` or `{ media_type: <mime> }` — the embeddable artifact for documents |
 | `description` / `explanation` / `documentation` / `tags` | descriptor metadata |
 
-There is **no conditional** in a chain: chains are input-specific (an ftrace chain
+Except for the explicit checkpoint continuation and observed-only policies below,
+there is **no conditional expression language** in a chain: chains are input-specific (an ftrace chain
 and a gap-log chain are separate chains, selected by which the spec names), and
 option values are assigned by the chain. Anything needing real logic stays a
 built-in Perl package (the deprecated `%global_conversion_type_2_package`).
@@ -145,6 +152,145 @@ are required. The CPU compatibility defaults apply only to the historical
 the whole `tolerance:` subtree to a YAML file and substitutes its path — it never
 reads the keys. `subject:` selects which stage to compare (default: the benchmark
 stage). Context: `{expected}`, `{actual}`, `{tolerance_file}`.
+
+### Ordered comparison checkpoints (D3)
+
+Use `comparisons:` **instead of** the legacy singular `compare:` when the
+processing chain needs multiple comparison points or subsequent diagnostics.
+The following uses illustrative external programs (not distributed utilities):
+
+```yaml
+conversion:
+  id: signal-characterization
+  input: references/signal.raw
+  chain:
+    - name: normalized
+      program: normalize_signal
+      consumes: raw-signal
+      produces: normalized-signal
+      extension: csv
+      benchmark: true
+      args: ["{input}", "{output}"]
+    - name: spectrum
+      program: signal_fft
+      consumes: normalized-signal
+      produces: frequency-spectrum
+      extension: csv
+      benchmark: true
+      args: ["{input}", "{output}"]
+    - name: residual-figure
+      observed_only: true
+      input: spectral-check
+      program: residual_2_figure
+      consumes: spectral-residual
+      produces: svg
+      extension: svg
+      render: {media_type: image/svg+xml}
+      args: ["{input}", "{output}"]
+  actual:
+    fetch:
+      - {from: generated/signal.raw, to: observed.raw, input: true}
+  comparisons:
+    - name: sample-check
+      subject: normalized
+      program: compare_samples
+      args: ["{expected}", "{actual}", "{tolerance_file}"]
+      tolerance: {absolute: 0.001}
+      on_mismatch: continue
+    - name: spectral-check
+      subject: spectrum
+      program: compare_spectra
+      args: ["{expected}", "{actual}", "{tolerance_file}", "{output}"]
+      tolerance: {relative: 0.01}
+      output: {produces: spectral-residual, extension: csv}
+      on_mismatch: continue
+```
+
+Each named comparison runs immediately after the stage named by `subject`,
+which must declare `benchmark: true`. Multiple checkpoints at a single subject
+are evaluated in declaration order; checkpoints on distinct subjects follow
+chain order regardless of the ordering of the `comparisons:` list. Comparison
+names must be distinct from stage names and each other. Generic checkpoint
+processing requires explicit acquisition and comparator programs/arguments.
+All reference benchmark paths are checked before acquiring the actual input.
+
+A comparator's template context has `{expected}`, `{actual}` and a private
+per-comparison `{tolerance_file}` containing its declared tolerance mapping.
+If `output` is declared, `{output}` names a fresh artifact which must be produced
+as a regular, non-symlink file on both match (0) and mismatch (1). Its identity is
+the comparison's `name`. Vigilia does not interpret the residual or tolerance
+semantics. A missing required output is an execution error even when the
+comparator returned a valid verdict. Exit 2 or greater, signal or exec failure
+remains an execution error. The optional `output.render` metadata is preserved
+in the artifact index; direct publication of all such artifacts is D7 work.
+
+The following deterministic continuation policy applies:
+
+| Outcome | Subsequent processing |
+| --- | --- |
+| Match | Continue with the next comparison or derivation. |
+| Mismatch, `on_mismatch: stop` (default) | Stop; native assertion fails. |
+| Mismatch, `on_mismatch: continue` | Continue; retain the failed verdict. |
+| Acquisition, derivation or comparison error | Stop; native assertion is an error. |
+
+A later match or successful diagnostic does not mask an earlier mismatch. If
+later required processing errors, the assertion is an error while the earlier
+comparison failure remains in the per-comparison record. The D1 policy of
+not starting processing after a failed direct assertion is unchanged.
+
+An ordinary next derivation consumes the preceding derivation's output. A
+trailing `observed_only: true` sequence can additionally render observed data
+without attempting to generate the corresponding expected diagnostic. Its
+first stage may explicitly name a comparison output with `input:` (checked
+against `consumes`); without `input:` it uses the preceding derivation. Later
+stages follow the ordinary predecessor rule. Observed-only stages cannot be
+benchmarks, and reference stages cannot follow the observed-only tail. This
+is not yet a general branching or multi-input graph.
+
+`vigilia derive` runs only the reference-compatible chain stages, producing the
+reference benchmarks; it never runs the comparison checkpoints or observed-only
+steps. The runtime chain reads those existing references. Reference generation
+is not benchmark approval. `timelines-document` remains a single-renderable
+compatibility publisher; an observed-only selected figure has no expected
+counterpart. General selection of multiple rendered artifacts belongs to D7.
+
+### Comparison outcomes and processing artifacts
+
+Checkpoint-enabled execution writes `comparison-results.json` in the fresh
+per-case observed workspace under `timeline-actual/<mirror>/`. Version 1 has
+a `case`, aggregate `status`, and ordered `comparisons` with `name`, `subject`,
+`status` (`passed`, `failed`, `error` or `not-run`), and when available the
+comparator's `verdict`, raw `wait_status`, captured `diagnostic`, artifact path
+and error/reason. The record is initially `running`, updated after completed
+checkpoints and finalized after processing stops or completes. A missing record
+can mean acquisition or preflight failed before processing started. An
+interrupted `running` record is not completed evidence. This supplements rather
+than replaces the single native assertion in JUnit and `results.jsonl`.
+
+Each comparison artifact is also included in the completed artifact index with
+`kind: comparison`, its subject as `input`, and its declared domain. This is
+useful to other applications, but the index is not a seal or a comprehensive
+processing journal. D6 will address hashes, partial-stage provenance and
+retention policies.
+
+### Inspect processing domains
+
+```bash
+vigilia --show-domains
+vigilia --module audio/summary.yml --show-domains
+vigilia --tag-query 'manual AND audio' --show-domains
+```
+
+This non-executing inspection lists distinct domain names in alphabetical order
+from selected assertions' resolved chains (including reusable and legacy
+chains) and comparison outputs. It includes declared `consumes` and resolved
+`produces` (which defaults to a declarative stage's name). It does not infer a
+raw input domain from a filename or impose a fixed vocabulary. Domain names
+are representation contracts; tags classify specifications. Invalid selected
+conversion definitions are reported as errors. Use the usual trusted
+configuration/specification inputs; inspection is not a sandbox. The ordinary
+inspection report includes `processing_domains`; no runtime journal is produced.
+Combine the option with selection options, not other output/cleanup modes.
 
 ### Fetch (the actual, for 3-wire compare)
 
