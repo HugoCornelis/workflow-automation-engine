@@ -5,7 +5,7 @@ Core of the "timeline diagrams from vigilia" function.  Given an
 expected (golden benchmark) and an actual canonical timeline -- both
 produced by cpu_trace_2_timeline -- this reports whether the actual
 matches the expected within a configurable per-column tolerance, and
-exits 0 (match) or 1 (differ).
+exits 0 (match), 1 (differ), or 2 (invalid input / invocation).
 
 The canonical quantization has already been applied by the converter;
 this tool only applies the comparison tolerance: a numeric column
@@ -33,7 +33,7 @@ EPS = 1e-9
 
 
 def parse_timeline(text, who):
-    """Return (columns, rows) where rows is a list of dicts. Raises SystemExit on
+    """Return (columns, rows) where rows is a list of dicts. Raises ValueError on
     a malformed file."""
     columns = None
     rows = []
@@ -46,15 +46,15 @@ def parse_timeline(text, who):
                 columns = s[len("# columns:"):].split()
             continue
         if columns is None:
-            raise SystemExit("%s: %s: data row before '# columns:' header" % (PROG, who))
+            raise ValueError("%s: %s: data row before '# columns:' header" % (PROG, who))
         fields = s.split()
         if len(fields) != len(columns):
-            raise SystemExit(
+            raise ValueError(
                 "%s: %s: row has %d fields, header has %d: %r"
                 % (PROG, who, len(fields), len(columns), s))
         rows.append(dict(zip(columns, fields)))
     if columns is None:
-        raise SystemExit("%s: %s: no '# columns:' header found" % (PROG, who))
+        raise ValueError("%s: %s: no '# columns:' header found" % (PROG, who))
     return columns, rows
 
 
@@ -194,7 +194,7 @@ def _parse_overrides(pairs):
     out = {}
     for p in pairs or []:
         if "=" not in p:
-            raise SystemExit("%s: bad --column-ms '%s' (want NAME=VALUE)" % (PROG, p))
+            raise ValueError("%s: bad --column-ms '%s' (want NAME=VALUE)" % (PROG, p))
         name, value = p.split("=", 1)
         out[name] = float(value)
     return out
@@ -221,15 +221,19 @@ def main(argv=None):
         raise SystemExit(selftest())
 
     if not args.expected or not args.actual:
-        raise SystemExit("%s: --expected and --actual are required" % PROG)
+        parser.error("--expected and --actual are required")
 
-    ok, report = compare(
-        open(args.expected).read(),
-        open(args.actual).read(),
-        default_ms=args.default_ms,
-        column_ms=_parse_overrides(args.column_ms),
-        quantum_ms=args.quantum_ms,
-    )
+    try:
+        with open(args.expected) as expected, open(args.actual) as actual:
+            ok, report = compare(
+                expected.read(), actual.read(),
+                default_ms=args.default_ms,
+                column_ms=_parse_overrides(args.column_ms),
+                quantum_ms=args.quantum_ms,
+            )
+    except (OSError, ValueError) as error:
+        print("%s: %s" % (PROG, error), file=sys.stderr)
+        raise SystemExit(2)
     sys.stdout.write("\n".join(report) + "\n")
     raise SystemExit(0 if ok else 1)
 

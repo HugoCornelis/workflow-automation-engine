@@ -3757,12 +3757,7 @@ sub cd_run
 
 	$command_test->rebless();
 
-	my $not_started = $command_test->ct_run_complete($execution_context, $executor);
-
-	# Conversion verification is a runtime operation, not a publication
-	# operation. Excluded/disabled tests must not fetch or compare artifacts.
-	main::ct_conversion_verify($command_test, $execution_context)
-	    if !$not_started && $executor->ex_supports_runtime_assertions();
+	$command_test->ct_run_complete($execution_context, $executor);
     }
 
     # repair the command test environment
@@ -4688,6 +4683,15 @@ sub ct_run_complete
     {
 	$execution_result
 	    = $command_test->check_exit_code($executor, $execution_result);
+
+        # A required derived-artifact comparison is part of this assertion.
+        # Do not acquire artifacts after a failed direct assertion, or during
+        # inspection. Record the combined result before releasing the context.
+        if (!$execution_result->{error} && exists $command_test->{conversion})
+        {
+            my $conversion_result = main::ct_conversion_verify($command_test, $execution_context);
+            $execution_result = { %$execution_result, %$conversion_result };
+        }
     }
 
     # process errors
@@ -4745,12 +4749,12 @@ sub ct_run_complete
 		);
     }
 
-    # The complete command-test result is known only after optional exit_code
-    # checking.  Capture it before ec_end() removes the execution context;
-    # reparation errors remain separate infrastructure events.
+    # The complete command-test result is known only after exit status
+    # checking and any required derived-artifact comparison. Capture it before
+    # ec_end() removes the execution context; reparation errors remain separate infrastructure events.
     if ($global_result_recorder && $executor->ex_supports_runtime_assertions())
     {
-        my $status = $error ? ($execution_result->{read_error} ? 'error' : 'failed') : 'passed';
+        my $status = $error ? (($execution_result->{read_error} || $execution_result->{processing_error}) ? 'error' : 'failed') : 'passed';
         my $properties = {
             status => $status,
             description => $command_test->{description} // '',
@@ -17356,12 +17360,13 @@ sub run
     my $output_base = shift;        # base output directory (the vigilia tree)
 
     my $mirror = shift;             # specification-mirror subpath (may be empty)
+    my $run_options = shift || {};
 
     $mirror = '' if not defined $mirror;
 
     my $sep = $mirror ne '' ? "/$mirror" : '';
 
-    if (not -e $input)
+    if (not defined $input or not -f $input)
     {
 	return "conversion: input '$input' does not exist";
     }
@@ -17382,18 +17387,25 @@ sub run
 
 	my $output_file = "$stage_dir/$stem.$ext";
 
+        return "conversion stage '$stage_name': output already exists: $output_file"
+            if $run_options->{fresh} && (-e $output_file || -l $output_file);
+
 	my $program = $self->_program_path($stage->{program});
 
 	my @args = $stage->{make_args}->($self, $current_input, $output_file);
 
 	my @command = ( $program, @args );
 
-	my $status = system(@command);
+        local $SIG{CHLD} = 'DEFAULT';
+	my $status = system { $program } @command;
 
 	if ($status != 0)
 	{
 	    return "conversion stage '$stage_name': '" . (join ' ', @command) . "' failed (status $status)";
 	}
+
+        return "conversion stage '$stage_name': output '$output_file' is missing or not a regular file"
+            unless -f $output_file;
 
 	my $descriptor
 	    = {
@@ -17419,7 +17431,8 @@ sub run
 
 	    make_path($benchmark_dir);
 
-	    copy($output_file, "$benchmark_dir/" . basename($output_file));
+	    copy($output_file, "$benchmark_dir/" . basename($output_file))
+                or return "conversion stage '$stage_name': benchmark copy failed: $!";
 
 	    Utilities::yaml_dump_file("$benchmark_dir/descriptor.yml", $descriptor);
 	}
@@ -17528,11 +17541,11 @@ use File::Basename qw( );   # use the fully-qualified File::Basename::basename b
 # the object so the per-stage template context can expose {mirror}.
 sub run
 {
-    my ($self, $input, $output_base, $mirror) = @_;
+    my ($self, $input, $output_base, $mirror, $run_options) = @_;
 
     $self->{current_mirror} = defined $mirror ? $mirror : '';
 
-    return $self->SUPER::run($input, $output_base, $mirror);
+    return $self->SUPER::run($input, $output_base, $mirror, $run_options);
 }
 
 sub chain
@@ -17548,6 +17561,7 @@ sub chain
 
     my $previous_produces;
     my @stages;
+    my %seen_names;
 
     foreach my $s (@$declared)
     {
@@ -17558,10 +17572,12 @@ sub chain
 
 	my $name = $s->{name};
 
-	if (not defined $name or $name !~ m{^[A-Za-z0-9._-]+$})
+	if (not defined $name or $name !~ m{^[A-Za-z0-9._-]+$} or $name eq '.' or $name eq '..')
 	{
 	    die "declarative chain: a stage is missing a valid 'name'\n";
 	}
+
+        die "declarative chain: duplicate stage '$name'\n" if $seen_names{$name}++;
 
 	my $program = $s->{program};
 
@@ -17577,6 +17593,8 @@ sub chain
 
 	my $extension = exists $s->{extension} ? $s->{extension} : $name;
 	my $produces  = defined $s->{produces} ? $s->{produces} : $name;
+        die "declarative chain: stage '$name' has invalid extension\n"
+            unless defined $extension && $extension =~ m{^[A-Za-z0-9._-]+$};
 
 	# typed pipeline: a declared 'consumes' must match the upstream 'produces'
 	if (defined $previous_produces
@@ -18282,13 +18300,26 @@ sub ct_conversion_verify
 {
     my ($command_test, $execution_context) = @_;
 
+    # Configuration/IO/template exceptions are assertion execution errors.
+    # Signal handlers retain their existing termination behavior.
+    my $result = eval { _ct_conversion_verify($command_test, $execution_context) };
+    return { error => "conversion verification: $@", processing_error => 1 } if $@;
+    return $result;
+}
+
+sub _ct_conversion_verify
+{
+    my ($command_test, $execution_context) = @_;
+
     my $conversion = $command_test->{conversion};
 
-    return if not $conversion;
+    return {} unless defined $conversion;
+    die "conversion must be a mapping\n" unless ref($conversion) eq 'HASH';
 
     my $actual = $conversion->{actual};
 
-    return if not $actual;   # only live-compare when an actual source is declared
+    return {} unless exists $conversion->{actual}; # reference-only derivation
+    die "conversion.actual must be a mapping\n" unless ref($actual) eq 'HASH';
 
     use File::Basename qw( basename dirname );
     use File::Path qw( make_path );
@@ -18299,22 +18330,10 @@ sub ct_conversion_verify
 
     my $module_name = defined $module_definition->{name} ? $module_definition->{name} : '';
 
-    my $context_path = $execution_context->get_context_path();
-
-    my $test_name = defined $command_test->{name} ? $command_test->{name} : 'unnamed';
+    my $test_name = $command_test->{name} // $command_test->{context_path} // 'unnamed';
 
     my $fail = sub {
-	my $message = shift;
-
-	$reporter->report_error_add
-	    (
-	     {
-	      context_path => $context_path,
-	      description => "timeline conversion ($test_name)",
-	      error => $message,
-	      module_name => $module_name,
-	     },
-	    );
+        return { error => "conversion ($test_name): $_[0]", processing_error => 1 };
     };
 
     # mirror the specification path, exactly as 'derive' does
@@ -18322,6 +18341,8 @@ sub ct_conversion_verify
     $module_mirror =~ s{\.ya?ml$}{};
     my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
     $mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
+    return $fail->("unsafe specification mirror '$mirror'")
+        if $mirror =~ m{^/|(?:^|/)\.\.?(?:/|$)};
 
     ( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
 
@@ -18331,9 +18352,7 @@ sub ct_conversion_verify
 
     if ($resolve_error or not $object)
     {
-	$fail->($resolve_error || "unknown conversion type");
-
-	return;
+	return $fail->($resolve_error || "unknown conversion type");
     }
 
     my $compare = (ref $conversion->{compare} eq 'HASH') ? $conversion->{compare} : {};
@@ -18342,25 +18361,26 @@ sub ct_conversion_verify
 
     if ($subject_error)
     {
-	$fail->($subject_error);
-
-	return;
+	return $fail->($subject_error);
     }
 
     # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/<subject>/<stem>.<ext>
     my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
     my $expected = "$benchmarks_base/benchmarks/$mirror/$subject->{name}/$stem.$subject->{ext}";
 
-    if (not -e $expected)
+    if (not -f $expected)
     {
-	$fail->("committed benchmark not found: $expected");
-
-	return;
+	return $fail->("committed benchmark not found: $expected");
     }
 
     # work dir for the fetched actual + its derived timeline
     my $workdir = (defined $global_config->{reporting_directory} ? $global_config->{reporting_directory} : '.') . "/timeline-actual/$mirror";
-    make_path($workdir);
+    # Do not mistake results from an earlier assertion/run for fresh output.
+    # Keep the existing publisher-compatible layout; D2 will generalize IDs.
+    return $fail->("actual work directory already exists: $workdir; use a fresh reporting directory")
+        if -e $workdir || -l $workdir;
+    make_path(dirname($workdir));
+    mkdir($workdir) or return $fail->("cannot create actual work directory '$workdir': $!");
 
     # fetch the actual artifact(s): a declared 'fetch' list, else the default
     # <base>.trace (chain input) + <base>.log sibling.
@@ -18390,9 +18410,7 @@ sub ct_conversion_verify
 
     if (@inputs != 1)
     {
-	$fail->("actual.fetch: exactly one entry must set 'input: true' (found " . scalar(@inputs) . ")");
-
-	return;
+	return $fail->("actual.fetch: exactly one entry must set 'input: true' (found " . scalar(@inputs) . ")");
     }
 
     my $chain_input;
@@ -18401,51 +18419,48 @@ sub ct_conversion_verify
     {
 	if (ref $entry ne 'HASH' or not defined $entry->{from} or not defined $entry->{to})
 	{
-	    $fail->("actual.fetch: each entry needs 'from' and 'to'");
-
-	    return;
+	    return $fail->("actual.fetch: each entry needs 'from' and 'to'");
 	}
 
 	my $from = eval { Heterarch::Test::Template::interpolate($entry->{from}, \%fetch_ctx); };
 
-	if ($@) { $fail->("actual.fetch 'from': $@"); return; }
+	if ($@) { return $fail->("actual.fetch 'from': $@"); }
 
 	my $to_rel = eval { Heterarch::Test::Template::interpolate($entry->{to}, \%fetch_ctx); };
 
-	if ($@) { $fail->("actual.fetch 'to': $@"); return; }
+	if ($@) { return $fail->("actual.fetch 'to': $@"); }
 
 	if ($to_rel =~ m{^/} or $to_rel =~ m{(^|/)\.\.(/|$)})
 	{
-	    $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
-
-	    return;
+	    return $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
 	}
 
 	my $to = "$workdir/$to_rel";
 
+        return $fail->("duplicate or existing fetch destination: $to_rel") if -e $to || -l $to;
+        make_path(dirname($to));
 	my $fetch_error = _conversion_fetch($from, $to, $actual, \%fetch_ctx);
 
 	if ($fetch_error)
 	{
-	    $fail->("failed to fetch actual result: $fetch_error");
-
-	    return;
+	    return $fail->("failed to fetch actual result: $fetch_error");
 	}
 
+        return $fail->("fetched artifact '$to' is missing or not a regular file") unless -f $to;
 	$chain_input = $to if $entry->{input};
     }
 
     # run the conversion chain on the actual (object resolved above)
-    my $chain_error = $object->run($chain_input, $workdir, $mirror);
+    my $chain_error = $object->run($chain_input, $workdir, $mirror, { fresh => 1 });
 
     if ($chain_error)
     {
-	$fail->("actual conversion failed: $chain_error");
-
-	return;
+	return $fail->("actual conversion failed: $chain_error");
     }
 
-    my $actual_timeline = "$workdir/derived-and-generated/$mirror/$subject->{name}/$stem.$subject->{ext}";
+    my $actual_artifact = "$workdir/derived-and-generated/$mirror/$subject->{name}/$stem.$subject->{ext}";
+
+    return $fail->("comparison subject '$actual_artifact' is missing") unless -f $actual_artifact;
 
     # compare: a declared comparator + tolerance (opaque to vigilia), or the
     # built-in cpu_timeline_compare flag mapping when compare.args is absent.
@@ -18459,7 +18474,7 @@ sub ct_conversion_verify
     if (ref $compare->{args} eq 'ARRAY')
     {
 	# declared CLI: flat template-strings expanded with the compare context
-	my %ctx = ( 'expected' => $expected, 'actual' => $actual_timeline );
+	my %ctx = ( 'expected' => $expected, 'actual' => $actual_artifact );
 
 	if ((join "\x00", @{ $compare->{args} }) =~ /\{tolerance_file\}/)
 	{
@@ -18474,9 +18489,7 @@ sub ct_conversion_verify
 
 	if ($@)
 	{
-	    $fail->("compare args: $@");
-
-	    return;
+	    return $fail->("compare args: $@");
 	}
 
 	@cmp = ( $program, @expanded );
@@ -18484,7 +18497,7 @@ sub ct_conversion_verify
     else
     {
 	# built-in mapping for cpu_timeline_compare (the Perl escape hatch)
-	@cmp = ( $program, '--expected', $expected, '--actual', $actual_timeline );
+	@cmp = ( $program, '--expected', $expected, '--actual', $actual_artifact );
 
 	if (defined $tolerance->{default_ms})
 	{
@@ -18503,14 +18516,20 @@ sub ct_conversion_verify
     # run the comparator as an argument list (no shell), capturing stdout+stderr
     my ($report, $status) = _conversion_run_captured(@cmp);
 
-    if ($status != 0)
+    if ($status == 0)
     {
-	$fail->("comparison ($test_name) failed beyond tolerance:\n$report");
+        $reporter->report_message("message_details", "conversion ($test_name): matches benchmark within tolerance\n");
+        return {};
     }
-    else
+    # A comparator is an assertion plugin: 0=match, 1=mismatch, other
+    # statuses (including signal/exec failures) are infrastructure errors.
+    if ($status == (1 << 8))
     {
-	$reporter->report_message("message_details", "timeline ($test_name): matches benchmark within tolerance\n");
+        return { error => "comparison ($test_name) failed beyond tolerance:\n$report",
+                 expected => "comparison against $expected: match",
+                 before_match => $report };
     }
+    return $fail->("comparator execution failed (wait status $status):\n$report");
 }
 
 
