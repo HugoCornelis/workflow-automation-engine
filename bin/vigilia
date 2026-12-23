@@ -86,6 +86,7 @@ my $option_reporting_directory;
 my $option_select_context_path = '.*';
 my $option_show_command_descriptions;
 my $option_show_command_tests;
+my $option_show_domains;
 my $option_show_images;
 my $option_show_modules;
 my $option_tags = [];
@@ -173,6 +174,7 @@ options:
     --select-context-path        Select only the matching context paths (default is '$option_select_context_path').
     --show-command-descriptions  Show tests that would be run using the current configuration.
     --show-command-tests         Show all the command definitions that would be run during test execution, including the input to those commands.
+    --show-domains               Show the processing domains of selected test specifications.
     --show-images                Show the docker images and containers that are referenced by the test harnesses.
     --show-modules               Show the selected test modules and their descriptions.
     --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
@@ -231,6 +233,7 @@ options:
 					    "select-context-path=s" => \$option_select_context_path,
 					    "show-command-descriptions!" => \$option_show_command_descriptions,
 					    "show-command-tests!" => \$option_show_command_tests,
+					    "show-domains!" => \$option_show_domains,
 					    "show-images!" => \$option_show_images,
 					    "show-modules!" => \$option_show_modules,
 					    "tags=s" => $option_tags,
@@ -680,6 +683,13 @@ sub parse_options
 	die "$0: *** Error --console-type should specify one of " . (join ", ", sort keys %$Heterarch::Test::Reporting::console_types) . ".";
     }
 
+    if ($option_show_domains && (defined($option_output) || $option_output_html || $option_output_latex
+        || $option_output_pdf || $option_output_figures || $option_show_command_descriptions
+        || $option_show_command_tests || $option_show_images || $option_show_modules || $option_images_clean))
+    {
+        die "$0: --show-domains cannot be combined with other output or image cleanup options\n";
+    }
+
     if (not defined $option_output)
     {
 	if ($option_output_html)
@@ -712,6 +722,11 @@ sub parse_options
 
 	    $option_output = "Heterarch::Test::Output::Formatter::YAML::CommandTests";
 	}
+        elsif ($option_show_domains)
+        {
+            $global_test_report->{output_format} = 'yaml_exit';
+            $option_output = "Heterarch::Test::Output::Formatter::Domains";
+        }
 	elsif ($option_show_images)
 	{
 	    $global_test_report->{output_format} = 'yaml_exit';
@@ -792,6 +807,7 @@ sub parse_options
 	   select_context_path => $option_select_context_path,
 	   show_command_descriptions => $option_show_command_descriptions,
 	   show_command_tests => $option_show_command_tests,
+	   show_domains => $option_show_domains,
 	   show_images => $option_show_images,
 	   show_modules => $option_show_modules,
 	   tags => $option_tags,
@@ -2780,6 +2796,9 @@ sub application_initialize_configuration_and_environment
     my $command_line_configuration = shift;
 
     my $harness_command = shift;
+
+    die "$0: --show-domains is an inspection option of run-tests\n"
+        if $option_show_domains && $harness_command ne 'run-tests' && $harness_command ne 'help';
 
     if ($harness_command eq 'images-build')
     {
@@ -14934,6 +14953,36 @@ sub ex_terminate
 	    system $command_list;
 	}
     }
+}
+
+
+package Heterarch::Test::Output::Formatter::Domains;
+
+# Traverse the same selected assertions as the other specification inspectors.
+# Resolving a conversion only constructs its declarative stage definitions.
+our @ISA = ("Heterarch::Test::Output::Summarizer");
+
+# Unlike the runtime executor, never start a command definition.
+sub ex_cd_start {}
+
+sub ex_ct_run
+{
+    my ($self, $command_test) = @_;
+    return {} unless exists $command_test->{conversion};
+    my ($object, $error) = main::_resolve_conversion_object($command_test->{conversion});
+    return { error => "processing domain inspection: $error" } if $error;
+    my $domains = Neurospaces::Tester::Processing::domains($object->chain(), $object->{comparison_plan} || []);
+    $self->{processing_domains}->{$_} = 1 for @$domains;
+    return {};
+}
+
+sub ex_terminate
+{
+    my ($self) = @_;
+    my @domains = sort keys %{$self->{processing_domains} || {}};
+    $global_test_report->{processing_domains} = \@domains;
+    $self->{execution_context}->{reporter}->report_message_info_no_rulers(
+        'message_info', "Processing domains:\n" . (@domains ? join("\n", @domains) : '(none)'));
 }
 
 

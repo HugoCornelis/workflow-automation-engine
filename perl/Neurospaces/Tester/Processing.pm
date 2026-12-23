@@ -184,6 +184,17 @@ sub comparison_plan {
     return [sort { $position{$a->{subject}} <=> $position{$b->{subject}} } @plan];
 }
 
+sub domains {
+    my ($chain, $comparisons) = @_;
+    my %domains;
+    for my $stage (@$chain, map { $_->{output} || () } @$comparisons) {
+        for my $key ('consumes', 'produces') {
+            $domains{$stage->{$key}} = 1 if defined($stage->{$key});
+        }
+    }
+    return [sort keys %domains];
+}
+
 sub write_index {
     my ($filename, $index) = @_;
     # This is an artifact inventory, not a seal or execution provenance claim.

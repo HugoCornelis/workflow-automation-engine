@@ -564,6 +564,45 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse(self.fixture.marker.exists())
 
 
+class DomainTests(unittest.TestCase):
+    def test_domain_inspector_resolves_and_deduplicates_declared_domains(self):
+        formatter_start = SOURCE.index('package Heterarch::Test::Output::Formatter::Domains;')
+        formatter = SOURCE[formatter_start:SOURCE.index('package Heterarch::Test::Output::Formatter::YAML::Modules;', formatter_start)]
+        driver = r'''
+use strict;
+use warnings;
+use JSON::PP;
+use Neurospaces::Tester::Processing ();
+our $global_conversion_type_2_package = {'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu'};
+our $global_conversion_chains = { reusable => [ {name => 'one', program => 'never-execute',
+    consumes => 'input-domain', produces => 'text', args => []} ] };
+my $global_test_report = {};
+''' + PACKAGES + '\npackage main;\n' + function('_resolve_conversion_object') + '\n' + formatter + r'''
+package Heterarch::Test::Output::Summarizer;
+sub ex_cd_start { die 'unexpected runtime command startup' }
+package DomainReporter;
+sub report_message_info_no_rulers { print $_[2] }
+package main;
+my $obj = bless {execution_context => {reporter => bless({}, 'DomainReporter')}},
+    'Heterarch::Test::Output::Formatter::Domains';
+$obj->ex_cd_start();
+my $conversion = JSON::PP::decode_json(do { local $/; <STDIN> });
+for my $test ({conversion => $conversion}, {conversion => {type => 'reusable'}},
+              {conversion => {type => 'linux-cpu-timeline'}}, {conversion => {type => 'reusable'}}, {}) {
+    my $result = $obj->ex_ct_run($test);
+    die $result->{error} if $result->{error};
+}
+$obj->ex_terminate();
+'''
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); conversion = checkpoint_fixture(f)
+            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], data=json.dumps(conversion))
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertEqual(result.stdout.splitlines(), ['Processing domains:', 'annotated-ftrace',
+                'cpu-timeline', 'input-domain', 'raw-text', 'residual-text', 'second-text', 'svg', 'text'])
+            self.assertFalse(f.marker.exists())
+
+
 class UtilityTests(unittest.TestCase):
     def test_existing_domain_utilities(self):
         for utility in ('cpu_trace_2_timeline', 'cpu_timeline_compare', 'cpu_timeline_2_figure', 'ftrace_2_annotated'):
@@ -650,6 +689,36 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual((f.base / 'order').read_text(), 'firstsecondrender')
                 self.assertEqual(json.loads(next(f.report.rglob('comparison-results.json')).read_text())['status'], expected)
                 self.assertTrue(list(f.report.rglob('reference.svg')))
+
+    def test_native_domain_selection_does_not_execute(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); checkpoint_fixture(f); f.write_spec()
+            spec_path = f.specs / 'case.module.yml'
+            spec = json.loads(spec_path.read_text().split('\n', 1)[1])
+            import copy
+            excluded = copy.deepcopy(spec['command_definitions'][0]['command_tests'][0])
+            excluded['name'] = 'excluded'; excluded['tags'] = ['other']
+            excluded['conversion'] = {'input': str(f.reference), 'chain': [
+                {'name': 'excluded', 'program': 'fixture-copy', 'args': ['{input}', '{output}'],
+                 'produces': 'excluded-domain'}]}
+            spec['command_definitions'][0]['command_tests'].append(excluded)
+            spec_path.write_text('---\n' + json.dumps(spec) + '\n')
+            f.observed.unlink()
+            expected = ['raw-text', 'residual-text', 'second-text', 'svg', 'text']
+            for opts, domains in ((['--tag-query', 'runtime'], expected),
+                                  ([], ['excluded-domain'] + expected),
+                                  (['--tag-query', 'absent'], [])):
+                p = f.cli('--config-filename', f.config, '--module', 'case.module.yml',
+                          '--reporting-directory', f.base / 'domains-inspection', '--show-domains', *opts)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn('Processing domains:\n' + ('\n'.join(domains) if domains else '(none)'), p.stdout)
+                self.assertFalse(f.observed.exists())
+                self.assertFalse(f.marker.exists())
+                self.assertFalse((f.base / 'order').exists())
+                self.assertFalse((f.base / 'domains-inspection' / 'results.jsonl').exists())
+            p = f.cli('--config-filename', f.config, '--show-domains', '--output-html')
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse(f.observed.exists())
 
     def test_template_selftest(self):
         p = run([ROOT / 'bin/vigilia', 'template-selftest'])

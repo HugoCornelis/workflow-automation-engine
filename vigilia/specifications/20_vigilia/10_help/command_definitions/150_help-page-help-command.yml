@@ -67,6 +67,7 @@ command_tests:
           --select-context-path        Select only the matching context paths (default is '.*').
           --show-command-descriptions  Show tests that would be run using the current configuration.
           --show-command-tests         Show all the command definitions that would be run during test execution, including the input to those commands.
+          --show-domains               Show the processing domains of selected test specifications.
           --show-images                Show the docker images and containers that are referenced by the test harnesses.
           --show-modules               Show the selected test modules and their descriptions.
           --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
