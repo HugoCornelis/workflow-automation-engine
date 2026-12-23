@@ -205,6 +205,8 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(result['completed'], 1)
         self.assertEqual(result['ended'], 1)
         self.assertEqual(len(result['errors']), int(expected != 'passed'))
+        if expected != 'passed':
+            self.assertEqual(result['errors'][0]['outcome'], expected)
         self.assert_evidence(expected, diagnostic)
 
     def assert_evidence(self, expected, diagnostic=''):
@@ -474,6 +476,7 @@ class NativeTests(unittest.TestCase):
                           '--reporting-directory', f.report, '--console-type', 'linear', '--output-xml-junit')
                 self.assertEqual(p.returncode, int(outcome != 'passed'), p.stdout + p.stderr)
                 self.assertEqual(f.marker.read_text(), 'x')
+                runtime_stdout = p.stdout
                 # Reuse the same evidence checks as the offline lifecycle tests.
                 checker = ProcessingTests()
                 checker.fixture = f
@@ -485,6 +488,10 @@ class NativeTests(unittest.TestCase):
                 counters = json.loads(p.stdout)
                 self.assertEqual(counters['test_counters']['current']['command_test'], 1)
                 self.assertEqual(counters['error_count'], int(outcome != 'passed'))
+                self.assertEqual(counters['failure_count'], int(outcome == 'failed'))
+                self.assertEqual(counters['execution_error_count'], int(outcome == 'error'))
+                # The CLI output is from the earlier runtime invocation.
+                self.assertIn(f"{int(outcome == 'failed')} failure(s), {int(outcome == 'error')} error(s)", runtime_stdout)
                 publication = f.base / 'publication'
                 p = f.cli('--config-filename', f.config, 'timelines-document',
                           '--output-directory', publication, '--actual-from', f.report)

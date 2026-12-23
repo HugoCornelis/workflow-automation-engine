@@ -316,7 +316,7 @@ my $global_console_window_configuration
 				 "formatter" => "cw_note",
 				 "length" => $global_console_width,
 				 "line_number" => 11,
-				 "prompt" => " Last Error: ",
+				 "prompt" => " Last Issue: ",
 				},
 	     "end" => {
 		       "enabled" => "yes",
@@ -3127,6 +3127,8 @@ sub initialize_globals
 	   global => {
 		      config => $global_config,
 		      error_count => $global_error_count,
+                      failure_count => 0,
+                      execution_error_count => $global_error_count,
 		      status => 'initializing',
 		      test_counters => {
 					current => {
@@ -3366,7 +3368,9 @@ sub report_exit
 
     report_send_by_email($image_reporter);
 
-    # if there were errors
+    # The legacy error count remains the non-success aggregate used for gating.
+    my $outcomes = Heterarch::Test::Reporting::format_outcome_counts(
+        $global_error_count, $global_test_report->{global}->{failure_count});
 
     if ($global_error_count)
     {
@@ -3376,7 +3380,7 @@ sub report_exit
 
         my $summary = $image_reporter
             ? "$0: $global_error_count error(s)\n"
-            : "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $global_error_count error(s)\n";
+            : "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $outcomes\n";
         report_completion_output($image_reporter, $summary . "$0: exit_code $exit_code\n\n");
 
 	exit $exit_code;
@@ -3388,7 +3392,8 @@ sub report_exit
     {
 	# exit, possibly success
 
-	report_completion_output($image_reporter, "$0: $global_error_count error(s)\n\n");
+	my $summary = $image_reporter ? "$global_error_count error(s)" : $outcomes;
+        report_completion_output($image_reporter, "$0: $summary\n\n");
 
 	exit $exit_code;
     }
@@ -3470,8 +3475,10 @@ sub report_send_by_email
 
 	my $default_answer_prompt = $global_error_count ? "Y/n" : "y/N";
 
-	print $global_fd_output "\n---\n  These tests generated $global_error_count error(s)";
-	print $global_fd_output ( $global_error_count ? "  Because errors were found, you should really consider sending an email to inform the developer of this software package\n" : "" );
+	my $outcomes = Heterarch::Test::Reporting::format_outcome_counts(
+            $global_error_count, $global_test_report->{global}->{failure_count});
+        print $global_fd_output "\n---\n  These tests generated $outcomes";
+	print $global_fd_output ( $global_error_count ? "  Because failures or errors were found, you should really consider sending an email to inform the developer of this software package\n" : "" );
 	print $global_fd_output "\n  Ok to send an email to hugo.cornelis\@gmail.com for this test report,\n  this email will not reveal your identity to the recipient ?  [$default_answer_prompt]";
 
 	my $answer = readline(*STDIN);
@@ -4702,6 +4709,10 @@ sub ct_run_complete
     # process errors
 
     my $error = $execution_result->{error};
+    my $status = $error
+        ? ((!$executor->ex_supports_runtime_assertions() || $execution_result->{read_error}
+            || $execution_result->{processing_error}) ? 'error' : 'failed')
+        : 'passed';
 
     if ($error)
     {
@@ -4750,6 +4761,7 @@ sub ct_run_complete
 		  seen => $before_match,
 		  subdescription => $command_definition_description,
                   junit_assertion_failure => 1,
+                  outcome => $status,
 		 },
 		);
     }
@@ -4759,7 +4771,6 @@ sub ct_run_complete
     # ec_end() removes the execution context; reparation errors remain separate infrastructure events.
     if ($global_result_recorder && $executor->ex_supports_runtime_assertions())
     {
-        my $status = $error ? (($execution_result->{read_error} || $execution_result->{processing_error}) ? 'error' : 'failed') : 'passed';
         my $properties = {
             status => $status,
             description => $command_test->{description} // '',
@@ -6443,14 +6454,14 @@ sub is_selected_by_tag
 
     if ($global_test_report->{output_format} eq 'executor')
     {
-        my $error_count = $reporter->get_error_count();
+        my $outcomes = $reporter->outcome_counts();
 
         $reporter->report_message_info("message_info",
             "Element $element_definition->{description} is not selected by tag ("
             . (defined $option_tag_query ? $option_tag_query : join ", ", @$option_tags)
             . " is the active tag filter).\nTotal of "
             . "$global_test_report->{global}->{test_counters}->{current}->{command_test}"
-            . " test(s) (encountered $error_count error(s) so far)");
+            . " test(s) (encountered $outcomes so far)");
     }
 
     $global_test_report->{not_selected_by_tag}->{elements}->{$element_name} = 'not_selected_by_tag';
@@ -6834,10 +6845,10 @@ sub ec_end
 	}
 	else
 	{
-	    my $error_count = $reporter->get_error_count();
+	    my $outcomes = $reporter->outcome_counts();
 
 	    $reporter->report_message_end($message_level, "End of tests of $description
-Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $error_count error(s) so far)");
+Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $outcomes so far)");
 	}
     }
 
@@ -7246,10 +7257,10 @@ sub is_disabled
 	{
 	    my $reporter = $self->{reporter};
 
-	    my $error_count = $reporter->get_error_count();
+	    my $outcomes = $reporter->outcome_counts();
 
 	    $reporter->report_message_info("message_info", "Tests of $description are disabled ($disabled)
-Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $error_count error(s) so far)");
+Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $outcomes so far)");
 	}
 
 	return 1;
@@ -9320,10 +9331,10 @@ sub ex_terminate
 
     my $reporter = $execution_context->{reporter};
 
-    my $error_count = $reporter->get_error_count();
+    my $outcomes = $reporter->outcome_counts();
 
     $reporter->report_message("message_info", "
-Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $error_count error(s) in total)
+Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $outcomes in total)
  Started at: $global_test_report->{global}->{time_start},
 Finished at: $global_test_report->{global}->{time_end}.
 ");
@@ -15275,6 +15286,33 @@ sub get_error_count
 }
 
 
+# get_error_count remains the historical aggregate diagnostic count.
+sub get_failure_count
+{
+    my ($self) = @_;
+    return $self->{failure_count} || 0;
+}
+
+sub format_outcome_counts
+{
+    my ($total, $failures) = @_;
+    $failures ||= 0;
+    my $errors = $total - $failures;
+    return "$failures failure(s), $errors error(s)";
+}
+
+sub outcome_counts
+{
+    my ($self) = @_;
+    return format_outcome_counts($self->get_error_count(), $self->get_failure_count());
+}
+
+sub outcome_label
+{
+    my ($arguments) = @_;
+    return ($arguments->{outcome} // '') eq 'failed' ? 'Failure' : 'Error';
+}
+
 sub new
 {
     my $package = shift;
@@ -15289,6 +15327,7 @@ sub new
     bless $self, $package;
 
     $self->{error_count} = 0;
+    $self->{failure_count} = 0;
 
     return $self;
 }
@@ -15428,22 +15467,23 @@ sub _differences_report
 
 	{
 	    my $error_count = $self->get_error_count();
+            my $label = outcome_label($arguments);
 
 	    my $processed_expected = [ split "\n", $expected, ];
 
-	    $processed_expected = join "\n*** Error $error_count: expected: ", "", @$processed_expected, "\n";
+	    $processed_expected = join "\n*** $label $error_count: expected: ", "", @$processed_expected, "\n";
 
 	    $differences_report->{processed_expected} = $processed_expected;
 
 	    my $processed_seen = [ split "\n", $seen, ];
 
-	    $processed_seen = join "\n*** Error $error_count: seen: ", "", @$processed_seen, "\n";
+	    $processed_seen = join "\n*** $label $error_count: seen: ", "", @$processed_seen, "\n";
 
 	    $differences_report->{processed_seen} = $processed_seen;
 
 	    my $processed_diff = [ split "\n", $diff, ];
 
-	    $processed_diff = join "\n*** Error $error_count: diff: ", "", @$processed_diff, "\n";
+	    $processed_diff = join "\n*** $label $error_count: diff: ", "", @$processed_diff, "\n";
 
 	    $differences_report->{processed_diff} = $processed_diff;
 	}
@@ -15495,6 +15535,7 @@ sub _global_error_add
     my $subdescription = $error_report->{subdescription};
 
     $self->{error_count}++;
+    $self->{failure_count}++ if ($error_report->{outcome} // '') eq 'failed';
 
     my $error_count = $self->{error_count};
 
@@ -15503,11 +15544,14 @@ sub _global_error_add
     # fill in the error report
 
     $global_test_report->{global}->{error_count} = $error_count;
+    $global_test_report->{global}->{failure_count} = $self->get_failure_count();
+    $global_test_report->{global}->{execution_error_count} = $error_count - $self->get_failure_count();
 
     my $error_report_brief
 	= {
 	   context_path => $context_path,
 	   error => $error,
+           outcome => $error_report->{outcome} // 'error',
 	   (defined $subdescription) ? ($subdescription => { description => $description, }, ) : (description => $description),
 	  };
 
@@ -15540,6 +15584,7 @@ sub _report_error_add
     use Clone 'clone';
 
     my $error_report = clone($arguments);
+    $error_report->{outcome} = ($arguments->{outcome} // '') eq 'failed' ? 'failed' : 'error';
 
     if (defined $option_debugging
 	and $option_debugging eq 'errors')
@@ -15625,6 +15670,7 @@ sub _report_error_summary
 		    "060_command_prefix" => $error_report->{command_prefix},
 		   },
 	   error => $error_report->{error},
+           outcome => $error_report->{outcome},
 	   report_error_directory => $report_error_directory,
 	  };
 
@@ -16074,11 +16120,12 @@ sub report_error_add
 
     my $error_count = $self->{error_count};
 
-    print $fd_output "*** Error $error_count: $error ($description, package $package_name, $module_name, error_count $global_error_count)\n";
+    my $label = Heterarch::Test::Reporting::outcome_label($arguments);
+    print $fd_output "*** $label $error_count: $error ($description, package $package_name, $module_name, non_success_count $global_error_count)\n";
 
     my $context_path = $arguments->{context_path};
 
-    print $fd_output "*** Error $error_count: $context_path\n";
+    print $fd_output "*** $label $error_count: $context_path\n";
 
     _error_report_differences($fd_output, $error_report);
 
@@ -16300,6 +16347,7 @@ sub report_error_add
     my $arguments = shift;
 
     $self->{error_count}++;
+    $self->{failure_count}++ if ($arguments->{outcome} // '') eq 'failed';
 
     if ($self->{result_recorder} && !$arguments->{junit_assertion_failure})
     {
@@ -16532,7 +16580,8 @@ sub report_error_add
 
     my $error_count = $self->{error_count};
 
-    my $message = "Error $error_count: $error ($description, package $package_name, $module_name, error_count $global_error_count)";
+    my $label = Heterarch::Test::Reporting::outcome_label($arguments);
+    my $message = "$label $error_count: $error ($description, package $package_name, $module_name, non_success_count $global_error_count)";
 
     $self->message("message_error", { message => $message, }, );
     $self->_report_test_counts();
@@ -16557,9 +16606,9 @@ sub _report_test_counts
     my ($self) = @_;
     return unless exists $self->{configuration}->{message_activity};
     my $executed = $self->{completed_runtime_tests} // 0;
-    my $errors = $self->get_error_count();
+    my $outcomes = $self->outcome_counts();
     $self->SUPER::message('message_info', {
-        message => "$executed test(s) executed; $errors error(s) encountered",
+        message => "$executed test(s) executed; $outcomes encountered",
     });
 }
 

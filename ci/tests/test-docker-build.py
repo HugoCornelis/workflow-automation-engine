@@ -576,13 +576,13 @@ my $global_reporter_classes = {
 ''' + section("my $global_console_window_configuration\n", "my $global_configuration_initialized") + section(
         "package CommandLineDispatcher;\n", "sub command_line_application_initialize\n") + section(
         "package Heterarch::Test::Reporting;\n", "sub _differences_report\n") + section(
+        "sub _global_error_add\n", "sub _report_error_add\n") + section(
         "sub _reporting_directory_create\n", "sub _report_error_summary\n") + r'''
 # Stub only filesystem error-report creation. The real reporters count and
 # display the resulting error using the normal error-reporting dispatch.
 sub _report_error_add {
-    my ($self) = @_;
-    $self->{error_count}++;
-    $global_error_count = $self->{error_count};
+    my ($self, $arguments) = @_;
+    $self->_global_error_add($arguments);
     return {};
 }
 ''' + section("sub start\n{\n    my $self = shift;\n}", "package Heterarch::Test::Reporting::ConsoleWindow;\n") + section("package Heterarch::Test::Reporting::ConsoleWindow;\n", "package Utilities;\n") + r'''
@@ -600,6 +600,9 @@ sub run_fixture {
     $reporter->report_message_info('message_info', 'Recording Docker build provenance');
     $reporter->report_error_add({description => 'fixture', error => 'deliberate error',
                                  module_name => 'fixture', context_path => '1'});
+    $reporter->report_test_completed();
+    $reporter->report_error_add({description => 'mismatch', error => 'deliberate mismatch',
+                                 module_name => 'fixture', context_path => '2', outcome => 'failed'});
     $reporter->report_test_completed();
     $reporter->report_message_end('message_command', 'End of fixture');
     if ($pause) { sleep 30; }
@@ -624,10 +627,12 @@ class TestConsoleLayoutTests(unittest.TestCase):
                 lines = result.stdout.decode().splitlines()
                 counts = [line.strip() for line in lines if line.startswith('Information:')]
                 self.assertEqual(counts, [
-                    'Information: 0 test(s) executed; 0 error(s) encountered',
-                    'Information: 1 test(s) executed; 0 error(s) encountered',
-                    'Information: 1 test(s) executed; 1 error(s) encountered',
-                    'Information: 2 test(s) executed; 1 error(s) encountered',
+                    'Information: 0 test(s) executed; 0 failure(s), 0 error(s) encountered',
+                    'Information: 1 test(s) executed; 0 failure(s), 0 error(s) encountered',
+                    'Information: 1 test(s) executed; 0 failure(s), 1 error(s) encountered',
+                    'Information: 2 test(s) executed; 0 failure(s), 1 error(s) encountered',
+                    'Information: 2 test(s) executed; 1 failure(s), 1 error(s) encountered',
+                    'Information: 3 test(s) executed; 1 failure(s), 1 error(s) encountered',
                 ])
                 self.assertIn('Activity: Starting Docker build attempt 1', [line.strip() for line in lines])
                 self.assertIn('Activity: Recording Docker build provenance', [line.strip() for line in lines])
@@ -645,6 +650,8 @@ class TestConsoleLayoutTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'Starting Docker build attempt 1', result.stdout)
             self.assertIn(b'Recording Docker build provenance', result.stdout)
+            self.assertIn(b'*** Failure 2: deliberate mismatch', result.stdout)
+            self.assertIn(b'*** Error 1: deliberate error', result.stdout)
             self.assertNotIn(b'Information:', result.stdout)
             self.assertNotIn(b'Activity:', result.stdout)
 
@@ -700,10 +707,10 @@ class TestConsoleLayoutTests(unittest.TestCase):
         for mode in ('status', 'multiplexer'):
             with self.subTest(mode=mode):
                 output = self.terminal_output(mode, interrupt=True)
-                # Last Error is row 11, and the cursor is back on row zero.
+                # Last Issue is row 11, and the cursor is back on row zero.
                 # Move to row 12 without clearing the recorded diagnostics.
                 self.assertTrue(output.endswith(b'\r' + b'\r\n' * 12), output)
-                self.assertIn(b'Last Error:', output)
+                self.assertIn(b'Last Issue:', output)
                 self.assertNotIn(b'Finished: Done', output)
 
     def test_normal_completion_does_not_move_cursor_twice(self):
