@@ -26,7 +26,9 @@ state. Self-check with --selftest.
 """
 
 import argparse
+import math
 import sys
+import traceback
 
 PROG = "cpu_timeline_compare"
 EPS = 1e-9
@@ -43,7 +45,11 @@ def parse_timeline(text, who):
             continue
         if s.startswith("#"):
             if s.startswith("# columns:"):
+                if columns is not None:
+                    raise ValueError("%s: %s: repeated column header" % (PROG, who))
                 columns = s[len("# columns:"):].split()
+                if not columns or len(set(columns)) != len(columns):
+                    raise ValueError("%s: %s: empty or duplicate columns" % (PROG, who))
             continue
         if columns is None:
             raise ValueError("%s: %s: data row before '# columns:' header" % (PROG, who))
@@ -52,7 +58,11 @@ def parse_timeline(text, who):
             raise ValueError(
                 "%s: %s: row has %d fields, header has %d: %r"
                 % (PROG, who, len(fields), len(columns), s))
-        rows.append(dict(zip(columns, fields)))
+        row = dict(zip(columns, fields))
+        for col in columns:
+            if col.endswith("_ms") and not math.isfinite(float(row[col])):
+                raise ValueError("%s: %s: non-finite value in %s" % (PROG, who, col))
+        rows.append(row)
     if columns is None:
         raise ValueError("%s: %s: no '# columns:' header found" % (PROG, who))
     return columns, rows
@@ -78,17 +88,22 @@ def compare(expected_text, actual_text, default_ms=0.0, column_ms=None, quantum_
     """Return (ok, report_lines)."""
     column_ms = column_ms or {}
     report = []
+    for value in [default_ms, *column_ms.values()] + ([] if quantum_ms is None else [quantum_ms]):
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("tolerances and quantum must be finite and nonnegative")
 
     exp_cols, exp_rows = parse_timeline(expected_text, "expected")
     act_cols, act_rows = parse_timeline(actual_text, "actual")
+
+    key_cols, value_cols = classify(exp_cols)
+    if set(column_ms) - set(value_cols):
+        raise ValueError("tolerance override names an unknown numerical column")
 
     if exp_cols != act_cols:
         report.append("column structure differs:")
         report.append("  expected: %s" % " ".join(exp_cols))
         report.append("  actual:   %s" % " ".join(act_cols))
         return False, report
-
-    key_cols, value_cols = classify(exp_cols)
 
     if quantum_ms:
         for c in value_cols:
@@ -139,13 +154,7 @@ def compare(expected_text, actual_text, default_ms=0.0, column_ms=None, quantum_
         for idx in range(min(len(e_list), len(a_list))):
             e, a = e_list[idx], a_list[idx]
             for c in value_cols:
-                try:
-                    ev, av = float(e[c]), float(a[c])
-                except ValueError:
-                    ok = False
-                    report.append("non-numeric value in column %s for key %s" %
-                                  (c, dict(zip(key_cols, k))))
-                    continue
+                ev, av = float(e[c]), float(a[c])
                 t = tol_for(c, default_ms, column_ms)
                 if abs(av - ev) > t + EPS:
                     ok = False
@@ -239,4 +248,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        raise SystemExit(2)

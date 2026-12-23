@@ -25,6 +25,7 @@ dist_bin_SCRIPTS = \
 	bin/vigilia-validate-junit \
 	bin/vigilia-validate-run-metadata \
 	bin/vigilia-evidence \
+	bin/vigilia-process \
 	bin/workflow \
 	bin/cpu_trace_2_timeline \
 	bin/cpu_timeline_compare \
@@ -85,6 +86,7 @@ EXTRA_DIST = \
 	ci/tests/test-technical-tutorials.py \
 	ci/tests/test-vigilia-manual-rendering.py \
 	ci/tests/test-vigilia-processing.py \
+	ci/tests/test-vigilia-process-utilities.py \
 	examples/processing-graph/vigilia.config \
 	examples/processing-graph/processing.py \
 	examples/processing-graph/reference.txt \
