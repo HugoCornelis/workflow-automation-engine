@@ -6,7 +6,8 @@ branching derivation/comparison/renderer pipelines, see the
 [processing architecture and roadmap](docs/vigilia-processing-pipelines.md).
 The proposed graph features are not yet part of this interface.
 
-vigilia can turn a captured test result into a *benchmark* and a *figure*, compare
+vigilia can turn a captured test result into derived artifacts, including a
+*benchmark* and an optional renderable artifact, compare
 a fresh run against the benchmark within tolerance, and assemble expected/actual
 HTML documents — all driven by data in your specifications plus small external
 programs. You add a new domain (a new kind of result and figure) **without editing
@@ -60,11 +61,52 @@ conversion:
   actual:                              # where a fresh run's raw lives (for 3-wire compare)
     ssh: "sshpass -p … ssh -p 2222 user@host"   # omit for a local base
     base: /tmp/run-base                          # <base>.trace / <base>.log by default
-  compare:                             # optional; defaults to cpu_timeline_compare
+  compare:                             # CPU compatibility defaults only; generic chains declare program and args
     program: my_compare
     tolerance: { rel: 0.01 }           # opaque to vigilia
     args: ["--expected", "{expected}", "--actual", "{actual}", "--tolerance", "{tolerance_file}"]
 ```
+
+### Case and artifact identity
+
+A conversion case has a specification-relative mirror. By default the historical
+mapping uses the module path and assertion `name` (or its existing context path,
+then `unnamed`). For new specifications, use an explicit `conversion.id`:
+
+```yaml
+conversion:
+  id: waveform-reference
+  # input, chain, actual and compare as above
+```
+
+The ID is a single path component containing ASCII letters, digits, dots,
+underscores or hyphens, excluding `.` and `..`. It is independent of the human
+readable description. Choose distinct IDs within the module. Duplicate mirrors,
+including names that collide after historical filename sanitization, are refused
+by reference derivation and publication; runtime comparisons refuse ambiguous
+identities in the loaded library rather than reusing another assertion's reference.
+
+Each stage's `name` identifies its output within the case. The filename stem is
+determined once from the reference source (or explicit `derive --input`), so an
+observed acquisition may have a different filename and an intermediate extension
+may contain dots without changing downstream artifact identity. A name or ID
+change requires explicit review and regeneration of the associated references.
+Existing simple names and the historical `derived-and-generated`, `benchmarks`
+and `timeline-actual` directory names are retained.
+
+A successful chain writes `derived-and-generated/<mirror>/artifact-index.json`
+(version 1) with its case, source path and ordered artifact entries. Each entry
+contains `id`, `input` (null for the source, otherwise the preceding stage ID),
+`program`, `path`, and where applicable `domain`, `benchmark_path` and `render`.
+Artifact and benchmark paths are relative to the output base passed to the
+chain, which is the per-case observed workspace for runtime processing. The
+source path is recorded as supplied, not a content identity. The index is
+published after the chain succeeds, before comparison; it is an inventory of
+outputs, **not** a passed comparison, authenticity claim or complete provenance
+record. Hashes, retention and stage-level evidence are D6 work. The currently
+supported publisher resolves known case-specific locations, not arbitrary
+recursive filename matches; missing or ambiguous observed artifacts are not
+silently substituted with a different case's result.
 
 ### Stage fields
 
@@ -97,8 +139,9 @@ Plain interpolation only — no expressions, no conditionals, no iteration:
 ### Compare
 
 For the CPU timeline domain, omit `compare` to use the default `cpu_timeline_compare` (`--default-ms` /
-`--column-ms` from `tolerance`). For a new domain, declare `compare.program` and
-pass tolerance as a file: reference `{tolerance_file}` in `args` and vigilia writes
+`--column-ms` from `tolerance`). For a new domain, `compare.program` and a scalar argument list `compare.args`
+are required. The CPU compatibility defaults apply only to the historical
+`linux-cpu-timeline` type or `cpu-timeline` comparison subject. Pass tolerance as a file: reference `{tolerance_file}` in `args` and vigilia writes
 the whole `tolerance:` subtree to a YAML file and substitutes its path — it never
 reads the keys. `subject:` selects which stage to compare (default: the benchmark
 stage). Context: `{expected}`, `{actual}`, `{tolerance_file}`.
@@ -107,8 +150,11 @@ stage). Context: `{expected}`, `{actual}`, `{tolerance_file}`.
 
 `actual.fetch` is an ordered list of `{ from, to, input }`; `from`/`to` are
 template-strings (`{base}`/`{stem}`/`{mirror}`/`{type}`/`{opt.*}`), `to` is a safe
-relative path under the work dir, and exactly one entry is the chain `input`. Absent,
-it defaults to `{base}.trace` (input) + `{base}.log`. Transport: an explicit
+relative path under the work dir, and exactly one entry is the chain `input`.
+For a generic chain this list must be explicit. The legacy CPU compatibility
+contract defaults to `{base}.trace` (input) + `{base}.log`. All destinations are
+validated before acquisition; absolute paths, traversal, reserved processing
+directories, duplicate and overlapping destinations are refused. Transport: an explicit
 `actual.transport { mode: stdout|copy, args }` (shell-free, `{from}`/`{to}`), else
 the built-in ssh (`actual.ssh`: a string = one shell, a token list = shell-free),
 else a local copy.
@@ -128,7 +174,11 @@ verification is part of the original runtime assertion, after successful direct
 checks and before recording its result. An absent `actual` declares reference-only
 conversion. Use a fresh reporting directory for actual processing; an existing
 per-assertion `timeline-actual` workspace is refused, rather than reused.
-Previously generated reference artifacts are not changed by a runtime assertion. The current benchmark and rendering commands have their
+Previously generated reference artifacts are not changed by a runtime assertion.
+Explicit reference regeneration retains the historical overwrite behavior. The
+new index does not establish freshness of pre-existing reference outputs or of
+external source captures; use fresh generation directories and review reference
+adoption. The current benchmark and rendering commands have their
 own specification traversal; do not assume complete parity with native tag
 selection. Generate reference benchmarks explicitly in a separate workspace,
 review them before adopting them, and do not overwrite committed references

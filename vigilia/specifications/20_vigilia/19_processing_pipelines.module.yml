@@ -9,6 +9,8 @@ documentation:
     external converter and comparator, plus the legacy CPU utility self-tests.
     Check match, mismatch, infrastructure failure, artifact preservation,
     non-executing inspection, JUnit, native counters and requirement outcomes.
+    Check domain-neutral artifact identities, explicit acquisition/comparison
+    declarations, legacy CPU compatibility and case-specific publication lookup.
 command_definitions:
   - description: Exercise the production processing pipeline and native CLI
     command: python3 ci/tests/test-vigilia-processing.py --native

@@ -28,6 +28,9 @@ use Neurospaces::Tester::JUnit;
 use Neurospaces::Tester::DockerProvenance ();
 use Neurospaces::Tester::DockerBuild ();
 use Neurospaces::Tester::ModuleSelection ();
+use Neurospaces::Tester::Processing ();
+
+our $global_processing_case_collisions = {};
 use Time::HiRes ();
 
 use POSIX qw( strftime );
@@ -2385,6 +2388,8 @@ sub harness_command_run_tests
     # randomize test module order if requested
 
     my $module_definitions = $test_library->{test_modules};
+
+    $global_processing_case_collisions = Neurospaces::Tester::Processing::case_collisions($module_definitions);
 
     if (defined $option_random_order)
     {
@@ -16865,12 +16870,12 @@ my %option_derive_options;
 
 $global_command_line_configuration->{command_configuration}->{known_commands}->{"derive"}
     = {
-       description => "Run a specification's conversion chain to derive timelines / benchmarks from a result.",
+       description => "Run a specification's conversion chain to derive artifacts and reference benchmarks.",
        executor => "main::harness_command_derive",
        capture_stdout => 0,
        help => {
 		synopsis => "$0 derive --conversion-type <type> --input <file> --output-directory <dir> [--mirror <path>] [--option k=v]...\n       $0 derive --output-directory <dir> [selection]   # walk specifications' conversion: blocks",
-		usage => "Runs the external conversion chain named by a conversion 'type'.\n"
+		usage => "Runs the external processing chain named by a conversion 'type'.\n"
 		    . "Explicit mode converts one --input (placed under --mirror); otherwise every\n"
 		    . "selected command_test carrying a 'conversion:' block is converted, mirrored\n"
 		    . "by its specification path.  Output goes under\n"
@@ -16890,7 +16895,7 @@ my $option_template_selftest_help;
 
 $global_command_line_configuration->{command_configuration}->{known_commands}->{"template-selftest"}
     = {
-       description => "Self-test the declarative-chain string interpolation (timeline phase G0).",
+       description => "Self-test the declarative processing-chain string interpolation.",
        executor => "main::harness_command_template_selftest",
        capture_stdout => 0,
        help => {
@@ -16927,10 +16932,16 @@ sub _resolve_conversion_object
 {
     my ($conversion) = @_;
 
+    local $SIG{'__DIE__'} = undef;
+    return (undef, 'conversion must be a mapping') unless ref($conversion) eq 'HASH';
     my $type = defined $conversion->{type} ? $conversion->{type} : '';
     my $options = $conversion->{options} || {};
 
     # 1. inline declarative chain
+    return (undef, 'conversion.chain must be a list')
+        if exists($conversion->{chain}) && ref($conversion->{chain}) ne 'ARRAY';
+    return (undef, 'conversion.options must be a mapping')
+        if exists($conversion->{options}) && ref($conversion->{options}) ne 'HASH';
     if (ref $conversion->{chain} eq 'ARRAY')
     {
 	my $object = eval {
@@ -17118,17 +17129,10 @@ sub harness_command_derive
     }
 
     my $count = 0;
+    Neurospaces::Tester::Processing::validate_cases($test_library->{test_modules} || []);
 
     foreach my $module_definition (@{ $test_library->{test_modules} || [] })
     {
-	# mirror the specification path: the module name (its summary path with
-	# the trailing /summary.yml removed) plus the command_test name.
-	my $module_mirror = $module_definition->{name} // '';
-
-	$module_mirror =~ s{/summary\.ya?ml$}{};
-
-	$module_mirror =~ s{\.ya?ml$}{};
-
 	foreach my $command_definition (@{ $module_definition->{command_definitions} || [] })
 	{
 	    foreach my $command_test (@{ $command_definition->{command_tests} || [] })
@@ -17137,14 +17141,7 @@ sub harness_command_derive
 
 		next if not $conversion;
 
-		my $test_name = $command_test->{name}
-		    // $command_test->{context_path}
-		    // "unnamed";
-
-		my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
-
-		# keep the mirror hierarchy (slashes) but neutralise other odd chars
-		$mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
+                my $mirror = Neurospaces::Tester::Processing::case_mirror($module_definition, $command_test);
 
 		my $error = _derive_run_conversion
 		    (
@@ -17174,7 +17171,7 @@ sub harness_command_derive
 
 package Heterarch::Test::Template;
 
-# Flat string interpolation for declarative conversion chains (timeline phase G0).
+# Flat string interpolation for declarative processing chains.
 #
 # Placeholders:  {name}  or  {name:default}, where <name> is a context key, which
 # may be dotted (e.g. opt.quantise_ms).  {{ and }} are literal braces.  An unknown
@@ -17364,6 +17361,7 @@ sub run
 
     $mirror = '' if not defined $mirror;
 
+    Neurospaces::Tester::Processing::validate_mirror($mirror);
     my $sep = $mirror ne '' ? "/$mirror" : '';
 
     if (not defined $input or not -f $input)
@@ -17371,21 +17369,30 @@ sub run
 	return "conversion: input '$input' does not exist";
     }
 
-    my $current_input = $input;
-
-    foreach my $stage (@{ $self->chain() })
+    my $stem = $run_options->{artifact_stem} // Neurospaces::Tester::Processing::artifact_stem($input);
+    my $chain = $self->chain();
+    my @artifacts = map { Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $_) } @$chain;
+    my $index_path = "$output_base/derived-and-generated$sep/artifact-index.json";
+    return "conversion: refusing symlink index $index_path" if -l $index_path;
+    if (-e $index_path)
     {
-	my $stage_name = $stage->{name};
-
-	my $stage_dir = "$output_base/derived-and-generated$sep/$stage_name";
-
-	make_path($stage_dir);
-
-	( my $stem = basename($current_input) ) =~ s/\.[^.]+$//;
-
-	my $ext = exists $stage->{extension} ? $stage->{extension} : $stage_name;
-
-	my $output_file = "$stage_dir/$stem.$ext";
+        return "conversion: index already exists: $index_path" if $run_options->{fresh};
+        unlink($index_path) or return "conversion: cannot remove previous index: $!";
+    }
+    my $current_input = $input;
+    my $previous;
+    foreach my $index (0 .. $#$chain)
+    {
+        my $stage = $chain->[$index];
+        my $artifact = $artifacts[$index];
+        my $stage_name = $artifact->{id};
+        my $output_file = "$output_base/$artifact->{path}";
+        my $stage_dir = dirname($output_file);
+        make_path($stage_dir);
+        $artifact->{input} = $previous; # null denotes the source artifact
+        $artifact->{program} = $stage->{program};
+        $artifact->{render} = $stage->{render} if $stage->{render};
+        $previous = $stage_name;
 
         return "conversion stage '$stage_name': output already exists: $output_file"
             if $run_options->{fresh} && (-e $output_file || -l $output_file);
@@ -17427,11 +17434,12 @@ sub run
 	# a benchmark stage is also surfaced under benchmarks/<mirror>/
 	if ($stage->{benchmark})
 	{
-	    my $benchmark_dir = "$output_base/benchmarks$sep/$stage_name";
+	    my $benchmark_file = "$output_base/$artifact->{benchmark_path}";
+            my $benchmark_dir = dirname($benchmark_file);
 
 	    make_path($benchmark_dir);
 
-	    copy($output_file, "$benchmark_dir/" . basename($output_file))
+	    copy($output_file, $benchmark_file)
                 or return "conversion stage '$stage_name': benchmark copy failed: $!";
 
 	    Utilities::yaml_dump_file("$benchmark_dir/descriptor.yml", $descriptor);
@@ -17440,6 +17448,10 @@ sub run
 	$current_input = $output_file;
     }
 
+    make_path(dirname($index_path));
+    Neurospaces::Tester::Processing::write_index($index_path, {
+        schema_version => 1, case => $mirror, source => $input, artifacts => \@artifacts,
+    });
     return undef;
 }
 
@@ -17447,6 +17459,27 @@ sub run
 package Heterarch::Test::Conversion::LinuxCpu;
 
 our @ISA = ( "Heterarch::Test::Conversion" );
+
+# Compatibility defaults for historical CPU specifications. New domains
+# explicitly declare acquisition and comparator arguments.
+sub legacy_fetch_list
+{
+    return [ { from => '{base}.trace', to => '{stem}.trace', input => 1 },
+             { from => '{base}.log',   to => '{stem}.log' } ];
+}
+
+sub legacy_compare_arguments
+{
+    my ($expected, $actual, $tolerance) = @_;
+    my @args = ('--expected', $expected, '--actual', $actual);
+    push @args, '--default-ms', $tolerance->{default_ms} if defined $tolerance->{default_ms};
+    if (ref $tolerance->{columns} eq 'HASH')
+    {
+        push @args, '--column-ms', "$_=$tolerance->{columns}->{$_}"
+            for sort keys %{$tolerance->{columns}};
+    }
+    return @args;
+}
 
 sub chain
 {
@@ -17465,6 +17498,7 @@ sub chain
 	push @stages,
 	    {
 	     name => 'annotated',
+             produces => 'annotated-ftrace',
 	     program => 'ftrace_2_annotated',
 	     benchmark => 0,
 	     description => 'annotated ftrace',
@@ -17480,6 +17514,7 @@ sub chain
     push @stages,
 	{
 	 name => 'cpu-timeline',
+         produces => 'cpu-timeline',
 	 program => 'cpu_trace_2_timeline',
 	 benchmark => 1,
 	 description => 'Canonical CPU timeline',
@@ -17508,6 +17543,7 @@ sub chain
     push @stages,
 	{
 	 name => 'figure',
+         produces => 'svg',
 	 extension => 'svg',
 	 program => 'cpu_timeline_2_figure',
 	 benchmark => 0,
@@ -17527,7 +17563,7 @@ sub chain
 
 package Heterarch::Test::Conversion::Declarative;
 
-# A conversion whose chain is declared as data (timeline phase G1) rather than
+# A conversion whose chain is declared as data rather than
 # coded in Perl.  It lowers each declared stage into the same stage hash
 # Conversion::run already consumes, so the run loop, descriptor writing and
 # benchmark copy are entirely unchanged.  Stage 'args' are flat template-strings
@@ -17572,7 +17608,7 @@ sub chain
 
 	my $name = $s->{name};
 
-	if (not defined $name or $name !~ m{^[A-Za-z0-9._-]+$} or $name eq '.' or $name eq '..')
+	if (!Neurospaces::Tester::Processing::identifier($name))
 	{
 	    die "declarative chain: a stage is missing a valid 'name'\n";
 	}
@@ -17581,12 +17617,12 @@ sub chain
 
 	my $program = $s->{program};
 
-	if (not defined $program or $program !~ m{^[A-Za-z0-9._-]+$})
+	if (!Neurospaces::Tester::Processing::identifier($program))
 	{
 	    die "declarative chain: stage '$name' needs a bare 'program' (no slashes)\n";
 	}
 
-	if (ref $s->{args} ne 'ARRAY')
+	if (ref $s->{args} ne 'ARRAY' || grep { !defined($_) || ref($_) } @{$s->{args}})
 	{
 	    die "declarative chain: stage '$name' needs an 'args' list\n";
 	}
@@ -17594,7 +17630,12 @@ sub chain
 	my $extension = exists $s->{extension} ? $s->{extension} : $name;
 	my $produces  = defined $s->{produces} ? $s->{produces} : $name;
         die "declarative chain: stage '$name' has invalid extension\n"
-            unless defined $extension && $extension =~ m{^[A-Za-z0-9._-]+$};
+            unless Neurospaces::Tester::Processing::identifier($extension);
+        for my $field ('consumes', 'produces')
+        {
+            die "declarative chain: stage '$name' has invalid $field domain\n"
+                if exists($s->{$field}) && (!defined($s->{$field}) || ref($s->{$field}) || !length($s->{$field}));
+        }
 
 	# typed pipeline: a declared 'consumes' must match the upstream 'produces'
 	if (defined $previous_produces
@@ -17611,6 +17652,8 @@ sub chain
 	       name => $name,
 	       program => $program,
 	       extension => $extension,
+               produces => $produces,
+               (defined($s->{consumes}) ? (consumes => $s->{consumes}) : ()),
 	       benchmark => ($s->{benchmark} ? 1 : 0),
 	       make_args => sub {
 		   my ($conv, $stage_input, $stage_output) = @_;
@@ -17747,35 +17790,19 @@ sub _tldoc_find_actual
     my $name = $render->{name};
     my $ext = $render->{ext};
     my $leaf = "$stem.$ext";
-
-    foreach my $candidate (
-	"$root/$mirror/$name/$leaf",
-	"$root/timeline-actual/$mirror/derived-and-generated/$mirror/$name/$leaf",
-	"$root/$mirror/derived-and-generated/$mirror/$name/$leaf",
-       )
-    {
-	return $candidate if -e $candidate;
-    }
-
-    # recursive fallback: a <stem>.<ext> inside a '<name>' directory
-    my $found;
-
-    use File::Find;
-
-    find
-	(
-	 sub {
-	     return if $found;
-
-	     if ($_ eq $leaf and $File::Find::dir =~ m{/\Q$name\E$})
-	     {
-		 $found = $File::Find::name;
-	     }
-	 },
-	 $root,
-	);
-
-    return $found;
+    my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
+        { name => $name, extension => $ext });
+    my @candidates = grep { -f $_ } (
+        "$root/$mirror/$name/$leaf",
+        "$root/timeline-actual/$mirror/$paths->{path}",
+        "$root/$mirror/$paths->{path}",
+        "$root/$paths->{path}",
+    );
+    # Do not silently substitute an artifact from a different specification,
+    # or guess between several supported historical layouts.
+    die "ambiguous observed artifact for '$mirror/$name': @candidates\n"
+        if @candidates > 1;
+    return $candidates[0];
 }
 
 # Read a file's raw bytes and base64-encode them on a single line (for data URIs).
@@ -17916,12 +17943,10 @@ sub harness_command_timelines_document
     }
 
     my @cases;
+    Neurospaces::Tester::Processing::validate_cases($test_library->{test_modules} || []);
 
     foreach my $module_definition (@{ $test_library->{test_modules} || [] })
     {
-	( my $module_mirror = (defined $module_definition->{name} ? $module_definition->{name} : '') ) =~ s{/summary\.ya?ml$}{};
-	$module_mirror =~ s{\.ya?ml$}{};
-
 	foreach my $command_definition (@{ $module_definition->{command_definitions} || [] })
 	{
 	    foreach my $command_test (@{ $command_definition->{command_tests} || [] })
@@ -17930,12 +17955,8 @@ sub harness_command_timelines_document
 
 		next if not $conversion;
 
-		my $test_name = defined $command_test->{name} ? $command_test->{name} : 'unnamed';
-
-		my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
-		$mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
-
-		( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
+                my $mirror = Neurospaces::Tester::Processing::case_mirror($module_definition, $command_test);
+                my $stem = Neurospaces::Tester::Processing::artifact_stem($conversion->{input});
 
 		# expected: derive the chain on the committed raw
 		my $expected_artifact;
@@ -17953,7 +17974,9 @@ sub harness_command_timelines_document
 
 		    if (not $chain_error and $render)
 		    {
-			my $candidate = "$expected_work/derived-and-generated/$mirror/$render->{name}/$stem.$render->{ext}";
+			my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
+                            { name => $render->{name}, extension => $render->{ext} });
+                        my $candidate = "$expected_work/$paths->{path}";
 
 			$expected_artifact = { path => $candidate, media_type => $render->{media_type} } if -e $candidate;
 		    }
@@ -18009,11 +18032,10 @@ package main;
 # ======================================================================
 # Phase 3-wire: convert-then-compare in run-tests.
 #
-# After a command_test runs, if it carries a 'conversion:' block with an
-# 'actual:' source, fetch the freshly produced raw result from the guest, run
-# the same conversion chain on it, and compare the resulting canonical timeline
-# against the committed benchmark with the declared tolerance. A mismatch is
-# reported as a command_test error. No 'actual:' -> no-op (derive/adopt only).
+# Within a runtime assertion, fetch the declared observed artifact, derive
+# its comparison subject and compare it against the reference benchmark.
+# A completed mismatch is a failure; processing errors are errors.
+# No 'actual:' -> reference-only derivation (no runtime comparison).
 #
 #   conversion:
 #     type: linux-cpu-timeline
@@ -18302,6 +18324,7 @@ sub ct_conversion_verify
 
     # Configuration/IO/template exceptions are assertion execution errors.
     # Signal handlers retain their existing termination behavior.
+    local $SIG{'__DIE__'} = undef;
     my $result = eval { _ct_conversion_verify($command_test, $execution_context) };
     return { error => "conversion verification: $@", processing_error => 1 } if $@;
     return $result;
@@ -18336,15 +18359,10 @@ sub _ct_conversion_verify
         return { error => "conversion ($test_name): $_[0]", processing_error => 1 };
     };
 
-    # mirror the specification path, exactly as 'derive' does
-    ( my $module_mirror = $module_name ) =~ s{/summary\.ya?ml$}{};
-    $module_mirror =~ s{\.ya?ml$}{};
-    my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
-    $mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
-    return $fail->("unsafe specification mirror '$mirror'")
-        if $mirror =~ m{^/|(?:^|/)\.\.?(?:/|$)};
-
-    ( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
+    my $mirror = Neurospaces::Tester::Processing::case_mirror($module_definition, $command_test);
+    return $fail->("duplicate processing case '$mirror'; set conversion.id to a unique identifier")
+        if $global_processing_case_collisions->{$mirror};
+    my $stem = Neurospaces::Tester::Processing::artifact_stem($conversion->{input});
 
     # resolve the conversion up front: we need its chain to locate the
     # comparison-subject stage (which de-hardcodes cpu-timeline/.cpu-timeline).
@@ -18355,7 +18373,9 @@ sub _ct_conversion_verify
 	return $fail->($resolve_error || "unknown conversion type");
     }
 
-    my $compare = (ref $conversion->{compare} eq 'HASH') ? $conversion->{compare} : {};
+    return $fail->("conversion.compare must be a mapping")
+        if exists($conversion->{compare}) && ref($conversion->{compare}) ne 'HASH';
+    my $compare = $conversion->{compare} // {};
 
     my ($subject, $subject_error) = _conversion_subject_stage($object, $compare);
 
@@ -18364,19 +18384,37 @@ sub _ct_conversion_verify
 	return $fail->($subject_error);
     }
 
+    # Legacy CPU transport and comparison defaults belong to that domain,
+    # not to generic processing. Explicit declarative contracts need neither.
+    my $legacy_cpu = ($conversion->{type} // '') eq 'linux-cpu-timeline'
+        || $subject->{name} eq 'cpu-timeline';
+    return $fail->("generic comparison requires compare.program and compare.args")
+        if !$legacy_cpu && (!defined($compare->{program}) || ref($compare->{args}) ne 'ARRAY');
+    return $fail->("compare.program must be a non-empty scalar")
+        if exists($compare->{program}) && (!defined($compare->{program}) || ref($compare->{program}) || !length($compare->{program}));
+    return $fail->("compare.args must be a list of scalar arguments")
+        if exists($compare->{args}) && (ref($compare->{args}) ne 'ARRAY'
+            || grep { !defined($_) || ref($_) } @{$compare->{args}});
+    return $fail->("generic acquisition requires actual.fetch")
+        if !$legacy_cpu && !exists($actual->{fetch});
+    return $fail->("actual.fetch must be a non-empty list")
+        if exists($actual->{fetch}) && (ref($actual->{fetch}) ne 'ARRAY' || !@{$actual->{fetch}});
+
     # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/<subject>/<stem>.<ext>
     my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
-    my $expected = "$benchmarks_base/benchmarks/$mirror/$subject->{name}/$stem.$subject->{ext}";
+    my $subject_paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
+        { name => $subject->{name}, extension => $subject->{ext}, benchmark => 1 });
+    my $expected = "$benchmarks_base/$subject_paths->{benchmark_path}";
 
     if (not -f $expected)
     {
 	return $fail->("committed benchmark not found: $expected");
     }
 
-    # work dir for the fetched actual + its derived timeline
+    # Work directory for observed artifacts and derived results.
     my $workdir = (defined $global_config->{reporting_directory} ? $global_config->{reporting_directory} : '.') . "/timeline-actual/$mirror";
     # Do not mistake results from an earlier assertion/run for fresh output.
-    # Keep the existing publisher-compatible layout; D2 will generalize IDs.
+    # Keep the historical publisher-compatible directory name.
     return $fail->("actual work directory already exists: $workdir; use a fresh reporting directory")
         if -e $workdir || -l $workdir;
     make_path(dirname($workdir));
@@ -18403,8 +18441,7 @@ sub _ct_conversion_verify
 
     my $fetch_list = (ref $actual->{fetch} eq 'ARRAY' and @{ $actual->{fetch} })
 	? $actual->{fetch}
-	: [ { from => '{base}.trace', to => '{stem}.trace', input => 1 },
-	    { from => '{base}.log',   to => '{stem}.log' }, ];
+	: Heterarch::Test::Conversion::LinuxCpu::legacy_fetch_list();
 
     my @inputs = grep { ref $_ eq 'HASH' and $_->{input} } @$fetch_list;
 
@@ -18414,10 +18451,13 @@ sub _ct_conversion_verify
     }
 
     my $chain_input;
+    my @fetch_plan;
+    my %destinations;
 
     foreach my $entry (@$fetch_list)
     {
-	if (ref $entry ne 'HASH' or not defined $entry->{from} or not defined $entry->{to})
+	if (ref $entry ne 'HASH' or not defined $entry->{from} or not defined $entry->{to}
+            or ref($entry->{from}) or ref($entry->{to}))
 	{
 	    return $fail->("actual.fetch: each entry needs 'from' and 'to'");
 	}
@@ -18430,13 +18470,22 @@ sub _ct_conversion_verify
 
 	if ($@) { return $fail->("actual.fetch 'to': $@"); }
 
-	if ($to_rel =~ m{^/} or $to_rel =~ m{(^|/)\.\.(/|$)})
+	if (!Neurospaces::Tester::Processing::relative_path($to_rel)
+            || $to_rel =~ m{\A(?:derived-and-generated|benchmarks|tolerance\.yml)(?:/|\z)})
 	{
 	    return $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
 	}
 
-	my $to = "$workdir/$to_rel";
+        return $fail->("duplicate or overlapping fetch destination: $to_rel")
+            if grep { $_ eq $to_rel || index($_, "$to_rel/") == 0 || index($to_rel, "$_/") == 0 } keys %destinations;
+        $destinations{$to_rel} = 1;
+        push @fetch_plan, [$from, $to_rel, $entry->{input}];
+    }
 
+    foreach my $entry (@fetch_plan)
+    {
+        my ($from, $to_rel, $primary) = @$entry;
+        my $to = "$workdir/$to_rel";
         return $fail->("duplicate or existing fetch destination: $to_rel") if -e $to || -l $to;
         make_path(dirname($to));
 	my $fetch_error = _conversion_fetch($from, $to, $actual, \%fetch_ctx);
@@ -18447,18 +18496,18 @@ sub _ct_conversion_verify
 	}
 
         return $fail->("fetched artifact '$to' is missing or not a regular file") unless -f $to;
-	$chain_input = $to if $entry->{input};
+	$chain_input = $to if $primary;
     }
 
     # run the conversion chain on the actual (object resolved above)
-    my $chain_error = $object->run($chain_input, $workdir, $mirror, { fresh => 1 });
+    my $chain_error = $object->run($chain_input, $workdir, $mirror, { fresh => 1, artifact_stem => $stem });
 
     if ($chain_error)
     {
 	return $fail->("actual conversion failed: $chain_error");
     }
 
-    my $actual_artifact = "$workdir/derived-and-generated/$mirror/$subject->{name}/$stem.$subject->{ext}";
+    my $actual_artifact = "$workdir/$subject_paths->{path}";
 
     return $fail->("comparison subject '$actual_artifact' is missing") unless -f $actual_artifact;
 
@@ -18496,21 +18545,9 @@ sub _ct_conversion_verify
     }
     else
     {
-	# built-in mapping for cpu_timeline_compare (the Perl escape hatch)
-	@cmp = ( $program, '--expected', $expected, '--actual', $actual_artifact );
-
-	if (defined $tolerance->{default_ms})
-	{
-	    push @cmp, '--default-ms', $tolerance->{default_ms};
-	}
-
-	if (ref $tolerance->{columns} eq 'HASH')
-	{
-	    foreach my $column (sort keys %{ $tolerance->{columns} })
-	    {
-		push @cmp, '--column-ms', "$column=$tolerance->{columns}->{$column}";
-	    }
-	}
+        # The legacy CPU plugin owns its tolerance flag mapping.
+        @cmp = ($program, Heterarch::Test::Conversion::LinuxCpu::legacy_compare_arguments(
+            $expected, $actual_artifact, $tolerance));
     }
 
     # run the comparator as an argument list (no shell), capturing stdout+stderr

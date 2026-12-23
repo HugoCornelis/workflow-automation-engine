@@ -447,7 +447,7 @@ processing:
       # Continuation after a mismatch must be explicit in the final contract.
 ```
 
-### D1 compatibility and artifact freshness
+### 5.6. D1 compatibility and artifact freshness
 
 The existing `conversion` declaration, single subject, benchmark paths and
 publisher-compatible `timeline-actual` layout are retained. The observed
@@ -457,19 +457,63 @@ older observed workspace, including a partial interrupted one. Each fetched
 artifact and stage output must be a regular file; a converter that returns zero
 without producing its declared output is an assertion error. Runtime stages
 refuse existing outputs. Reference regeneration retains the existing overwrite
-behavior; general artifact identity, atomic publication and retention remain D2/D6
-work. The tested application is still responsible for generating its declared
+behavior; comprehensive artifact provenance, atomic stage publication and retention
+remain D6 work. The tested application is still responsible for generating its declared
 source artifact in the appropriate execution context. A fresh derived workspace
 alone cannot establish that an external source artifact belongs to the current
 application invocation.
+
+### 5.7. D2 implementation: domain-neutral artifact contract
+
+The existing sequential chain and external converter interface remain the public
+interface. `Neurospaces::Tester::Processing` now owns shared case identities,
+validated paths, stage artifact paths and index publication. `conversion.id`
+provides an optional explicit case identifier without requiring a description or
+name change; legacy case mirrors continue to work. Ambiguous case identities
+in the loaded library are rejected instead of crediting a comparison against
+another case's benchmark. New stage outputs are identified by their case and
+stage ID, and the reference-source stem is used consistently for reference and
+observed outputs, even when the acquired source filename or intermediate file
+extension differs.
+
+A versioned artifact index identifies each completed stage, its predecessor,
+producing program, representation domain and derived/benchmark paths. It is
+published after successful chain completion. It is not a stage execution journal,
+content-addressed identity, comparison verdict or integrity seal. Complete
+acquisition/processing provenance, retention and independent validation are
+D6 objectives. Reference regeneration still permits overwriting existing
+outputs, so an index alone does not establish freshness. Runtime processing
+retains D1's fresh-workspace refusal behavior.
+
+Generic comparisons and acquisition now require explicit `compare.program`,
+`compare.args` and `actual.fetch`. Legacy CPU transport and comparison defaults
+remain available for the historical CPU type/subject; the default trace/log
+fetch and numerical tolerance flag mapping are isolated in the CPU class.
+No CPU-specific input naming is required for a new domain. All fetch destinations
+are validated before transport. The publisher uses only known case-specific
+paths and refuses ambiguous matches; there is no recursive search for similarly
+named artifacts from other cases. The legacy `timelines-document` command and
+`timeline-actual` layout remain compatibility interfaces pending D7.
+
+The D2 regression fixtures cover differing observed filenames, compound
+extensions, explicit case identities, sanitized-name collisions, unsafe and
+overlapping fetch destinations, generic contract refusal, publication lookup
+and legacy CPU chain execution. D3 will introduce comparison points and their
+outcomes inside the chain; D4 will extend the current predecessor relation to
+named dependencies and multiple inputs and outputs. No graph syntax, new
+scheduling policy or new numerical algorithm is introduced in D2.
+
+See [the current conversion reference](../CONVERSIONS.md#case-and-artifact-identity).
 
 ## 6. Implementation roadmap D0–D8
 
 This is the next high-priority development cycle. The initial documentation and
 static audit are recorded here. D0's baseline fixture and ftrace correction
-and D1's lifecycle changes are implemented with isolated regression coverage and
-a native `19_processing_pipelines.module.yml` regression. Native acceptance
-and hosted validation are required before considering these phases complete.
+and D1's lifecycle changes passed local native acceptance, including all 19
+processing tests, the `19_processing_pipelines.module.yml` regression and both
+local CI profiles on `b2a8cf0`. Hosted full-profile validation remains outstanding.
+D2 is implemented with isolated regression coverage; native acceptance of the
+new changes remains required.
 Each phase should be delivered as reviewable Git commits, with unit tests and
 native Vigilia specifications appropriate to the change, followed by local
 smoke/regression validation and relevant hosted full-profile checks. Keep

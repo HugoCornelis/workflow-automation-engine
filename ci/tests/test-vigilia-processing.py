@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D0/D1: exercise production chains and the assertion lifecycle, then optionally the CLI."""
+"""D0–D2: exercise production processing, artifact identities and assertion lifecycle."""
 
 import json
 import os
@@ -42,8 +42,10 @@ use Time::HiRes ();
 use File::Copy ();
 use Neurospaces::Tester::ResultRecorder;
 use Neurospaces::Tester::JUnit;
+use Neurospaces::Tester::Processing ();
 our $global_config;
 our $global_conversion_chains = {};
+our $global_processing_case_collisions = {};
 our $global_conversion_type_2_package = {'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu'};
 my $global_result_recorder;
 my $global_test_report = {global => {test_counters => {current => {command_test => 0}}}};
@@ -103,7 +105,8 @@ my $executor = bless {runtime => $data->{runtime}, direct => $data->{direct}}, '
 if ($data->{derive}) {
     my ($object, $error) = _resolve_conversion_object($test->{conversion});
     die $error if $error;
-    $error = $object->run($test->{conversion}->{input}, $data->{base}, 'case.module/case');
+    $error = $object->run($test->{conversion}->{input}, $data->{base},
+        Neurospaces::Tester::Processing::case_mirror($module, $test));
     die $error if $error;
     print JSON::PP::encode_json({derived => 1});
     exit 0;
@@ -234,6 +237,62 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(len(list(self.fixture.report.rglob('reference.txt'))), 2)
         self.assertEqual(len(list(self.fixture.report.rglob('reference.svg'))), 1)
 
+    def test_stage_identity_does_not_depend_on_acquired_filename(self):
+        f = self.fixture
+        f.test['conversion']['actual']['fetch'][0]['to'] = 'another.capture.raw'
+        self.check_outcome('passed')
+        index_path, = f.report.rglob('artifact-index.json')
+        index = json.loads(index_path.read_text())
+        self.assertEqual(index['schema_version'], 1)
+        self.assertEqual(index['case'], 'case.module/case')
+        self.assertTrue(index['source'].endswith('/another.capture.raw'))
+        artifacts = index['artifacts']
+        self.assertEqual([x['id'] for x in artifacts], ['normalized', 'figure'])
+        self.assertEqual([x['input'] for x in artifacts], [None, 'normalized'])
+        self.assertEqual(artifacts[0]['domain'], 'text')
+        for artifact in artifacts:
+            self.assertTrue((f.report / 'timeline-actual/case.module/case' / artifact['path']).is_file())
+        self.assertTrue(artifacts[0]['benchmark_path'].endswith('/reference.txt'))
+        self.assertTrue(artifacts[1]['path'].endswith('/reference.svg'))
+
+    def test_explicit_case_id_and_multicomponent_extension(self):
+        f = self.fixture
+        f.test['conversion']['id'] = 'stable-id'
+        f.test['conversion']['chain'][0]['extension'] = 'data.txt'
+        f.offline(derive=True)
+        self.check_outcome('passed')
+        case = f.report / 'timeline-actual/case.module/stable-id'
+        self.assertTrue((case / 'derived-and-generated/case.module/stable-id/figure/reference.svg').is_file())
+        self.assertTrue((case / 'benchmarks/case.module/stable-id/normalized/reference.data.txt').is_file())
+
+    def test_generic_defaults_are_not_cpu_specific(self):
+        del self.fixture.test['conversion']['compare']
+        self.check_outcome('error', 'generic comparison requires compare.program and compare.args')
+        self.assertFalse(self.fixture.marker.exists())
+
+    def test_generic_acquisition_requires_explicit_fetch(self):
+        del self.fixture.test['conversion']['actual']['fetch']
+        self.check_outcome('error', 'generic acquisition requires actual.fetch')
+        self.assertFalse(self.fixture.marker.exists())
+
+    def test_fetch_validation_precedes_acquisition(self):
+        f = self.fixture
+        f.test['conversion']['actual']['fetch'].append({'from': str(f.observed), 'to': '../bad'})
+        self.check_outcome('error', 'safe relative path')
+        self.assertFalse(list(f.report.rglob('reference.raw')))
+        self.assertFalse(f.marker.exists())
+
+    def test_overlap_in_fetch_paths_is_rejected(self):
+        f = self.fixture
+        f.test['conversion']['actual']['fetch'].append({'from': str(f.observed), 'to': '{stem}.raw/child'})
+        self.check_outcome('error', 'overlapping fetch destination')
+        self.assertFalse(list(f.report.rglob('reference.raw')))
+
+    def test_invalid_case_id_is_error(self):
+        self.fixture.test['conversion']['id'] = '../escape'
+        self.check_outcome('error', 'conversion.id must be a safe identifier')
+        self.assertFalse(self.fixture.marker.exists())
+
     def test_mismatch_is_one_failed_assertion(self):
         self.fixture.observed.write_text('different\n')
         self.check_outcome('failed', 'failed beyond tolerance')
@@ -301,6 +360,75 @@ class ProcessingTests(unittest.TestCase):
         self.assertFalse(self.fixture.marker.exists())
 
 
+class IdentityTests(unittest.TestCase):
+    def test_case_collisions_and_invalid_paths(self):
+        driver = r'''use Neurospaces::Tester::Processing;
+my $p = 'Neurospaces::Tester::Processing';
+my $modules = [{name => 'a.module.yml', command_definitions => [{command_tests => [
+    {name => 'a b', conversion => {}}, {name => 'a_b', conversion => {}}]}]}];
+eval { Neurospaces::Tester::Processing::validate_cases($modules) };
+die 'collision not detected' unless $@ =~ /duplicate processing case/;
+die 'runtime collision not detected' unless Neurospaces::Tester::Processing::case_collisions($modules)->{'a.module/a_b'};
+$modules->[0]->{command_definitions}->[0]->{command_tests}->[1]->{conversion}->{id} = 'unique';
+Neurospaces::Tester::Processing::validate_cases($modules);
+for my $path ('/absolute', '../x', 'a//b', './x', 'a/../b', 'a/') {
+    die "unsafe path accepted: $path" if Neurospaces::Tester::Processing::relative_path($path);
+}
+die 'valid path rejected' unless Neurospaces::Tester::Processing::relative_path('capture/raw.data');
+'''
+        result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_publication_never_uses_another_cases_artifact(self):
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            other = base / 'different/case/figure/reference.svg'
+            other.parent.mkdir(parents=True)
+            other.write_text('<svg/>')
+            driver = 'use Neurospaces::Tester::Processing;\n' + function('_tldoc_find_actual') + r'''
+my $path = _tldoc_find_actual($ARGV[0], 'case.module/case', 'reference', {name => 'figure', ext => 'svg'});
+print $path // 'missing';
+'''
+            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver, base])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'missing')
+            exact = base / 'timeline-actual/case.module/case/derived-and-generated/case.module/case/figure/reference.svg'
+            exact.parent.mkdir(parents=True)
+            exact.write_text('<svg/>')
+            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver, base])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, str(exact))
+            alternative = base / 'case.module/case/figure/reference.svg'
+            alternative.parent.mkdir(parents=True)
+            alternative.write_text('<svg/>')
+            result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver, base])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('ambiguous observed artifact', result.stderr)
+
+    def test_legacy_cpu_chain_uses_compatibility_defaults(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work))
+            capture = """Test options: CPU=1 priority=80 runtime=5 ms deadline=5 ms period=20 ms duration=1000 ms wait=no
+Observed >1 ms execution gaps: 2
+  gap[00] =   15.125 ms
+  gap[01] =   15.135 ms  (sample timeline 35.136 ms)
+"""
+            f.reference.write_text(capture)
+            (f.base / 'capture.trace').write_text(capture)
+            (f.base / 'capture.log').write_text('legacy sibling log')
+            f.env['PATH'] = str(ROOT / 'bin') + os.pathsep + f.env['PATH']
+            f.test['conversion'] = {'type': 'linux-cpu-timeline', 'input': str(f.reference),
+                                    'options': {'format': 'gaplog'},
+                                    'actual': {'base': str(f.base / 'capture')},
+                                    'tolerance': {'default_ms': 0.1}}
+            f.offline(derive=True)
+            result = f.offline()
+            self.assertEqual(result['errors'], [])
+            self.assertEqual(f.journal()[0]['status'], 'passed')
+            self.assertTrue(list(f.report.rglob('reference.cpu-timeline')))
+            self.assertTrue(list(f.report.rglob('reference.svg')))
+
+
 class UtilityTests(unittest.TestCase):
     def test_existing_domain_utilities(self):
         for utility in ('cpu_trace_2_timeline', 'cpu_timeline_compare', 'cpu_timeline_2_figure', 'ftrace_2_annotated'):
@@ -331,6 +459,7 @@ class NativeTests(unittest.TestCase):
                     f.observed.write_text('different\n')
                 elif outcome == 'error':
                     f.test['conversion']['compare']['program'] = 'fixture-nonexistent-comparator'
+                f.test['conversion']['actual']['fetch'][0]['to'] = 'different.capture.raw'
                 f.write_spec()
                 f.observed.unlink()
                 # Explicit rendering and inspection must never acquire actual artifacts
