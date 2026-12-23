@@ -1,0 +1,18 @@
+---
+name: 20_vigilia/19_processing_pipelines.module.yml
+description: Declarative processing pipeline and assertion lifecycle
+tags: [ci:smoke, ci:regression]
+documentation:
+  purpose: Verify conversion acquisition, derivation and comparison as part of one native assertion.
+  explanation: |
+    Exercise the existing sequential conversion contract with a domain-neutral
+    external converter and comparator, plus the legacy CPU utility self-tests.
+    Check match, mismatch, infrastructure failure, artifact preservation,
+    non-executing inspection, JUnit, native counters and requirement outcomes.
+command_definitions:
+  - description: Exercise the production processing pipeline and native CLI
+    command: python3 ci/tests/test-vigilia-processing.py --native
+    command_tests:
+      - description: Are required derived-artifact comparisons recorded as part of the original assertion?
+        exit_code: 0
+        timeout: 360

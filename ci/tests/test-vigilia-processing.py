@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""D0/D1: exercise production chains and the assertion lifecycle, then optionally the CLI."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = (ROOT / 'bin/vigilia').read_text()
+NATIVE = '--native' in sys.argv
+if NATIVE:
+    sys.argv.remove('--native')
+
+
+def function(name):
+    start = SOURCE.index(f'\nsub {name}\n')
+    return SOURCE[start:SOURCE.index('\n}\n', start) + 3]
+
+
+def run(argv, cwd=ROOT, env=None, data=None):
+    return subprocess.run([str(x) for x in argv], cwd=cwd, env=env,
+                          input=data, capture_output=True, text=True, timeout=30)
+
+
+# Compile the production processing packages and lifecycle method without
+# loading the full Expect/harness stack. Only reporter, executor, context and
+# descriptor serialization are substituted; recorder, journal, JUnit, external
+# programs and comparison dispatch are real.
+PACKAGES = SOURCE[SOURCE.index('package Heterarch::Test::Template;'):
+                  SOURCE.index('\npackage main;', SOURCE.index('package Heterarch::Test::Conversion::Declarative;'))]
+DRIVER = r'''
+use strict;
+use warnings;
+use JSON::PP;
+use POSIX ();
+use Time::HiRes ();
+use File::Copy ();
+use Neurospaces::Tester::ResultRecorder;
+use Neurospaces::Tester::JUnit;
+our $global_config;
+our $global_conversion_chains = {};
+our $global_conversion_type_2_package = {'linux-cpu-timeline' => 'Heterarch::Test::Conversion::LinuxCpu'};
+my $global_result_recorder;
+my $global_test_report = {global => {test_counters => {current => {command_test => 0}}}};
+my $global_previous_command_side_effects = 0;
+my $option_verbose = 0;
+package Utilities;
+sub yaml_dump_file {
+    open my $fh, '>', $_[0] or die $!;
+    print $fh JSON::PP::encode_json($_[1]);
+    close $fh or die $!;
+}
+''' + PACKAGES + '\npackage main;\n' + '\n'.join(function(n) for n in (
+    '_resolve_conversion_object', '_conversion_program', '_conversion_shell_quote',
+    '_conversion_subject_stage', '_conversion_run_captured', '_conversion_spawn_to_file',
+    '_conversion_spawn', '_conversion_fetch', 'ct_conversion_verify', '_ct_conversion_verify',
+)) + r'''
+package Heterarch::Test::CommandTest;
+''' + function('ct_run_complete') + r'''
+sub check_exit_code { $_[2] }
+package Reporter;
+sub report_message { }
+sub report_progress { }
+sub report_test_completed { $_[0]->{completed}++ }
+sub report_error_add {
+    my ($self, $error) = @_;
+    push @{$self->{errors}}, $error;
+    die 'separate infrastructure event' unless $error->{junit_assertion_failure};
+}
+package Module;
+sub check_name { $_[0]->{name} }
+package Context;
+sub get_module_definition { $_[0]->{module} }
+sub get_command_definition { $_[0]->{command} }
+sub get_command_definition_path { 'command-0001' }
+sub get_context_path { '1/1/1' }
+sub ec_examine { $_[3]->{excluded} ? 'excluded' : '' }
+sub ec_end {
+    my ($self) = @_;
+    $self->{ended}++;
+    if ($self->{runtime}) {
+        die 'assertion not recorded before context release' unless -s $global_config->{reporting_directory} . '/results.jsonl';
+    }
+}
+package Executor;
+sub ex_supports_runtime_assertions { $_[0]->{runtime} }
+sub ex_ct_run { $_[0]->{direct} || {} }
+package main;
+my $data = JSON::PP::decode_json(do { local $/; <STDIN> });
+$global_config = $data->{config};
+my $test = bless $data->{test}, 'Heterarch::Test::CommandTest';
+my $command = {description => 'produce artifact', command => 'fixture', command_tests => [$test]};
+my $module = bless {name => 'case.module.yml', command_definitions => [$command]}, 'Module';
+my $reporter = bless {errors => [], completed => 0}, 'Reporter';
+my $context = bless {module => $module, command => $command, reporter => $reporter,
+    last_command_line => {}, runtime => $data->{runtime}, ended => 0}, 'Context';
+my $executor = bless {runtime => $data->{runtime}, direct => $data->{direct}}, 'Executor';
+if ($data->{derive}) {
+    my ($object, $error) = _resolve_conversion_object($test->{conversion});
+    die $error if $error;
+    $error = $object->run($test->{conversion}->{input}, $data->{base}, 'case.module/case');
+    die $error if $error;
+    print JSON::PP::encode_json({derived => 1});
+    exit 0;
+}
+$global_result_recorder = Neurospaces::Tester::ResultRecorder->new(directory => $global_config->{reporting_directory});
+$global_result_recorder->register_definitions([$module]);
+$test->ct_run_complete($context, $executor);
+$global_result_recorder->close();
+my $rc = @{$reporter->{errors}} ? 1 : 0;
+Neurospaces::Tester::JUnit->generate(journal => "$global_config->{reporting_directory}/results.jsonl",
+    output => "$global_config->{reporting_directory}/junit.xml");
+$global_result_recorder->finish(status => 'Finished', exit_code => $rc);
+print JSON::PP::encode_json({errors => $reporter->{errors}, completed => $reporter->{completed}, ended => $context->{ended}});
+'''
+
+
+class Fixture:
+    def __init__(self, base):
+        self.base = base
+        self.specs = base / 'specifications'
+        self.specs.mkdir()
+        self.report = base / 'report'
+        self.report.mkdir()
+        self.reference = base / 'reference.raw'
+        self.reference.write_text('expected\n')
+        self.observed = base / 'observed.raw'
+        self.observed.write_text('expected\n')
+        self.marker = base / 'converter-called'
+        self.env = dict(os.environ, PATH=str(base) + os.pathsep + os.environ['PATH'],
+                        NEUROSPACES_HARNESS_OPTION_EMAIL='0',
+                        VIGILIA_PROCESSING_ROOT=str(base))
+        self.executable('fixture-copy', '#!/bin/sh\nprintf x >> "$VIGILIA_PROCESSING_ROOT/converter-called"\ncp -- "$1" "$2"\n')
+        self.executable('fixture-render', '#!/bin/sh\nprintf \'<svg xmlns="http://www.w3.org/2000/svg"><text>fixture</text></svg>\' > "$2"\n')
+        self.executable('fixture-signal', '#!/bin/sh\nkill -TERM $$\n')
+        self.test = {'name': 'case', 'description': 'derived artifact assertion', 'exit_code': 0,
+                     'timeout': 5, 'requirements': ['WV-PROCESS-001'], 'tags': ['runtime'],
+                     'conversion': {'input': str(self.reference), 'chain': [
+                         {'name': 'normalized', 'program': 'fixture-copy', 'args': ['{input}', '{output}'],
+                          'produces': 'text', 'extension': 'txt', 'benchmark': True},
+                         {'name': 'figure', 'program': 'fixture-render', 'args': ['{input}', '{output}'],
+                          'consumes': 'text', 'extension': 'svg', 'render': {'media_type': 'image/svg+xml'}}],
+                         'actual': {'fetch': [{'from': str(self.observed), 'to': '{stem}.raw', 'input': True}]},
+                         'compare': {'program': 'cmp', 'args': ['{expected}', '{actual}']}}}
+        self.config = base / 'vigilia.config'
+        self.config.write_text('''return {core_directory => './',
+            tests_directory => "$ENV{VIGILIA_PROCESSING_ROOT}/specifications",
+            html_output_directory => "$ENV{VIGILIA_PROCESSING_ROOT}/manual",
+            package => {name => 'processing-fixture', version => 'test'}};
+''')
+        self.catalog = base / 'catalog.json'
+        self.catalog.write_text(json.dumps({'schema_version': 1, 'requirements': [
+            {'id': 'WV-PROCESS-001', 'statement': 'Derived output matches reference.'}]}))
+
+    def executable(self, name, text):
+        p = self.base / name
+        p.write_text(text)
+        p.chmod(0o755)
+
+    def write_spec(self):
+        # JSON is a YAML subset. The document start marker selects native YAML
+        # module loading. /bin/cp generates the artifact in the actual CLI case.
+        spec = {'name': 'case.module.yml', 'description': 'Processing regression',
+                'command_definitions': [{'command': '/bin/cp',
+                    'arguments': [str(self.base / 'application-source'), str(self.observed)],
+                    'command_tests': [self.test]}]}
+        (self.specs / 'case.module.yml').write_text('---\n' + json.dumps(spec) + '\n')
+        (self.base / 'application-source').write_bytes(self.observed.read_bytes() if self.observed.exists() else b'expected\n')
+
+    def offline(self, derive=False, runtime=True, direct=None):
+        data = {'test': self.test, 'config': {'tests_directory': str(self.specs),
+                'reporting_directory': str(self.report)}, 'base': str(self.base),
+                'derive': derive, 'runtime': runtime, 'direct': direct}
+        p = run(['perl', '-I' + str(ROOT / 'perl'), '-e', DRIVER], env=self.env, data=json.dumps(data))
+        if p.returncode:
+            raise AssertionError(p.stderr + p.stdout)
+        return json.loads(p.stdout)
+
+    def cli(self, *args):
+        return run([ROOT / 'bin/vigilia', *args], cwd=self.base, env=self.env)
+
+    def journal(self):
+        return [json.loads(line) for line in (self.report / 'results.jsonl').read_text().splitlines()]
+
+
+class ProcessingTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='vigilia-processing-')
+        self.addCleanup(temporary.cleanup)
+        self.fixture = Fixture(Path(temporary.name))
+        self.fixture.offline(derive=True)
+        self.fixture.marker.unlink()
+
+    def check_outcome(self, expected, diagnostic='', **kwargs):
+        f = self.fixture
+        result = f.offline(**kwargs)
+        self.assertEqual(result['completed'], 1)
+        self.assertEqual(result['ended'], 1)
+        self.assertEqual(len(result['errors']), int(expected != 'passed'))
+        self.assert_evidence(expected, diagnostic)
+
+    def assert_evidence(self, expected, diagnostic=''):
+        f = self.fixture
+        records = f.journal()
+        self.assertEqual(len(records), 1, records)
+        self.assertEqual(records[0]['kind'], 'test')
+        self.assertEqual(records[0]['status'], expected)
+        self.assertEqual(records[0]['requirements'], ['WV-PROCESS-001'])
+        counts = json.loads((f.report / 'run.json').read_text())['result_counts']
+        self.assertEqual(counts['infrastructure_errors'], 0)
+        self.assertEqual(counts['journal_records'], 1)
+        if diagnostic:
+            self.assertIn(diagnostic, records[0]['error'])
+        xml = ET.parse(f.report / 'junit.xml').getroot()
+        self.assertEqual(xml.get('tests'), '1')
+        self.assertEqual(xml.get('failures'), str(int(expected == 'failed')))
+        self.assertEqual(xml.get('errors'), str(int(expected == 'error')))
+        for command in ([ROOT / 'bin/vigilia-validate-junit', f.report / 'junit.xml'],
+                        [ROOT / 'bin/vigilia-validate-run-metadata', f.report / 'run.json'],
+                        [sys.executable, ROOT / 'ci/requirements-trace.py', 'generate', f.report, '--catalog', f.catalog]):
+            p = run(command)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        trace = json.loads((f.report / 'requirements-trace.json').read_text())
+        self.assertEqual(trace['requirements'][0]['status'], 'verified' if expected == 'passed' else expected)
+
+    def test_match_and_preserve_intermediate_and_rendered_artifacts(self):
+        self.check_outcome('passed')
+        self.assertEqual(self.fixture.marker.read_text(), 'x')
+        self.assertEqual(len(list(self.fixture.report.rglob('reference.txt'))), 2)
+        self.assertEqual(len(list(self.fixture.report.rglob('reference.svg'))), 1)
+
+    def test_mismatch_is_one_failed_assertion(self):
+        self.fixture.observed.write_text('different\n')
+        self.check_outcome('failed', 'failed beyond tolerance')
+
+    def test_missing_reference_is_one_error(self):
+        next((self.fixture.base / 'benchmarks').rglob('reference.txt')).unlink()
+        self.check_outcome('error', 'committed benchmark not found')
+        self.assertFalse(self.fixture.marker.exists())
+
+    def test_missing_acquisition_is_one_error(self):
+        self.fixture.observed.unlink()
+        self.check_outcome('error', 'failed to fetch')
+
+    def test_converter_failure_is_one_error(self):
+        self.fixture.test['conversion']['chain'][0]['program'] = 'false'
+        self.check_outcome('error', 'actual conversion failed')
+
+    def test_converter_success_without_output_is_error(self):
+        self.fixture.test['conversion']['chain'][0]['program'] = 'true'
+        self.check_outcome('error', 'missing or not a regular file')
+
+    def test_comparator_launch_failure_is_error(self):
+        self.fixture.test['conversion']['compare']['program'] = 'fixture-nonexistent-comparator'
+        self.check_outcome('error', 'comparator execution failed')
+
+    def test_comparator_signal_is_error(self):
+        self.fixture.test['conversion']['compare']['program'] = 'fixture-signal'
+        self.check_outcome('error', 'comparator execution failed')
+
+    def test_comparator_exit_two_is_error(self):
+        self.fixture.executable('fixture-error', '#!/bin/sh\nexit 2\n')
+        self.fixture.test['conversion']['compare']['program'] = 'fixture-error'
+        self.check_outcome('error', 'comparator execution failed')
+
+    def test_bad_chain_is_error(self):
+        self.fixture.test['conversion']['chain'][1]['consumes'] = 'wrong-domain'
+        self.check_outcome('error', 'previous stage produces')
+
+    def test_template_exception_is_error(self):
+        self.fixture.test['conversion']['chain'][0]['args'] = ['{unknown}', '{output}']
+        self.check_outcome('error', 'conversion verification')
+
+    def test_stale_work_directory_is_refused(self):
+        (self.fixture.report / 'timeline-actual/case.module/case').mkdir(parents=True)
+        self.check_outcome('error', 'actual work directory already exists')
+        self.assertFalse(self.fixture.marker.exists())
+
+    def test_direct_failure_does_not_run_conversion(self):
+        self.check_outcome('failed', 'direct mismatch', direct={'error': 'direct mismatch'})
+        self.assertFalse(self.fixture.marker.exists())
+
+    def test_inspection_and_exclusion_do_not_run_conversion(self):
+        f = self.fixture
+        f.offline(runtime=False)
+        self.assertEqual(f.journal(), [])
+        self.assertFalse(f.marker.exists())
+        f.test['excluded'] = True
+        f.offline()
+        self.assertEqual(f.journal(), [])
+        self.assertFalse(f.marker.exists())
+
+    def test_reference_only_is_not_runtime_verification(self):
+        del self.fixture.test['conversion']['actual']
+        self.check_outcome('passed')
+        self.assertFalse(self.fixture.marker.exists())
+
+
+class UtilityTests(unittest.TestCase):
+    def test_existing_domain_utilities(self):
+        for utility in ('cpu_trace_2_timeline', 'cpu_timeline_compare', 'cpu_timeline_2_figure', 'ftrace_2_annotated'):
+            with self.subTest(utility=utility):
+                p = run([ROOT / 'bin' / utility, '--selftest'])
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_cpu_comparator_bad_input_returns_error_not_mismatch(self):
+        with tempfile.TemporaryDirectory() as work:
+            bad = Path(work) / 'bad'
+            bad.write_text('not a timeline\n')
+            p = run([ROOT / 'bin/cpu_timeline_compare', '--expected', bad, '--actual', bad])
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+
+@unittest.skipUnless(NATIVE, 'use --native with the full Vigilia dependencies')
+class NativeTests(unittest.TestCase):
+    def test_real_chain_reference_runtime_and_publication(self):
+        for outcome in ('passed', 'failed', 'error'):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory(prefix='vigilia-native-processing-') as work:
+                f = Fixture(Path(work))
+                f.write_spec()
+                p = f.cli('--config-filename', f.config, 'derive', '--output-directory', f.base)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(len(list((f.base / 'benchmarks').rglob('reference.txt'))), 1)
+                f.marker.unlink()
+                if outcome == 'failed':
+                    f.observed.write_text('different\n')
+                elif outcome == 'error':
+                    f.test['conversion']['compare']['program'] = 'fixture-nonexistent-comparator'
+                f.write_spec()
+                f.observed.unlink()
+                # Explicit rendering and inspection must never acquire actual artifacts
+                # or execute the tested application.
+                for options in (['--output-html'], ['--show-command-tests']):
+                    p = f.cli('--config-filename', f.config, '--module', 'case.module.yml',
+                              '--reporting-directory', f.base / ('inspect-' + options[0][2:]), *options)
+                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                    self.assertFalse(f.marker.exists())
+                    self.assertFalse(f.observed.exists())
+                p = f.cli('--config-filename', f.config, '--module', 'case.module.yml',
+                          '--reporting-directory', f.report, '--console-type', 'linear', '--output-xml-junit')
+                self.assertEqual(p.returncode, int(outcome != 'passed'), p.stdout + p.stderr)
+                self.assertEqual(f.marker.read_text(), 'x')
+                # Reuse the same evidence checks as the offline lifecycle tests.
+                checker = ProcessingTests()
+                checker.fixture = f
+                checker.assert_evidence(outcome)
+                p = run(['perl', '-MYAML::PP', '-MJSON::PP', '-e',
+                         'my $r=YAML::PP::LoadFile($ARGV[0]); print JSON::PP::encode_json($r->{global});',
+                         f.report / 'report.yml'])
+                self.assertEqual(p.returncode, 0, p.stderr)
+                counters = json.loads(p.stdout)
+                self.assertEqual(counters['test_counters']['current']['command_test'], 1)
+                self.assertEqual(counters['error_count'], int(outcome != 'passed'))
+                publication = f.base / 'publication'
+                p = f.cli('--config-filename', f.config, 'timelines-document',
+                          '--output-directory', publication, '--actual-from', f.report)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                for side in ('expected', 'actual'):
+                    self.assertIn('<svg', (publication / f'processing-fixture-{side}.html').read_text())
+
+    def test_template_selftest(self):
+        p = run([ROOT / 'bin/vigilia', 'template-selftest'])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('all checks passed', p.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

@@ -26,7 +26,8 @@ wherever the run produced it. Each piece is declared; the engine stays generic.
   golden under `benchmarks/<mirror>/<stage>/`).
 - A **`render: true`** stage's output is the embeddable artifact for documents.
 - A **comparator** takes `--expected`/`--actual` (and whatever tolerance you wire)
-  and exits **0 within tolerance, non-zero beyond**; its stdout/stderr is the report.
+  and exits **0 for a match, 1 for a completed mismatch, other statuses for an
+  execution error**; its stdout/stderr is the report.
 
 With an explicitly declared comparator argument vector, the engine passes the
 comparison policy to the external program without interpreting its domain-specific
@@ -121,9 +122,13 @@ else a local copy.
 - `vigilia timelines-document --output-directory <dir>` — write expected/actual HTML
   documents, embedding each case's render artifact by its media type.
 
-The current comparator contract treats nonzero process status as a failed
-comparison, without reliably distinguishing an execution failure from a
-behavioral mismatch. The current benchmark and rendering commands have their
+The comparator contract distinguishes a completed mismatch (exit 1) from
+execution errors (other nonzero exits, launch errors and signals). Conversion
+verification is part of the original runtime assertion, after successful direct
+checks and before recording its result. An absent `actual` declares reference-only
+conversion. Use a fresh reporting directory for actual processing; an existing
+per-assertion `timeline-actual` workspace is refused, rather than reused.
+Previously generated reference artifacts are not changed by a runtime assertion. The current benchmark and rendering commands have their
 own specification traversal; do not assume complete parity with native tag
 selection. Generate reference benchmarks explicitly in a separate workspace,
 review them before adopting them, and do not overwrite committed references
@@ -135,7 +140,7 @@ for these and other current limitations.
 1. Write the converter program(s): input + `-o output`, any language, on `PATH`.
 2. (Optional) a figure program emitting an embeddable artifact; mark its stage
    `render`.
-3. (Optional) a comparator: `--expected`/`--actual`, exit 0/non-zero.
+3. (Optional) a comparator: `--expected`/`--actual`, exit 0/1/other as above.
 4. Declare the `conversion:` chain (and `compare:` / `actual:`) in your spec.
 5. `vigilia derive` to produce the committed benchmark; commit raw + benchmark.
 

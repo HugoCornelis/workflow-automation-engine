@@ -84,6 +84,7 @@ EXTRA_DIST = \
 	docs/tutorials/integrated-engineering-example.md \
 	ci/tests/test-technical-tutorials.py \
 	ci/tests/test-vigilia-manual-rendering.py \
+	ci/tests/test-vigilia-processing.py \
 	docs/workflow-local-stage-execution.md \
 	configured-workflows/automation-bash-completion.sh \
 	configured-workflows/automation-commands \

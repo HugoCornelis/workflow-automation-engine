@@ -250,22 +250,25 @@ using `{expected}`, `{actual}` and `{tolerance_file}`. Vigilia can pass a YAML
 policy without interpreting its domain-specific keys. The legacy default is
 `cpu_timeline_compare` with millisecond tolerance flags. This should remain a
 CPU-specific compatibility default, not the implicit comparator for arbitrary
-representations. Currently all nonzero wait statuses from the external comparator
-are reported as differences beyond tolerance; process startup, signals and
-execution errors are not distinguished from a valid negative comparison.
+representations. D1 establishes a comparator exit-status contract: 0 means
+match, 1 means a completed behavioral mismatch, and any other exit status,
+launch failure or signal means a processing error. External comparator plugins
+must distinguish these outcomes; programs that historically used other nonzero
+codes for mismatches need to adapt. The CPU comparator reports malformed input
+and invocation errors with exit 2.
 
 ### 4.4. Lifecycle, graph and rendering gaps
 
-The most important defect is the placement of conversion verification in
-`Heterarch::Test::CommandDefinition::cd_run()` (the `cd_run` traversal in
-`bin/vigilia`). It calls `ct_run_complete()` first and `ct_conversion_verify()`
-only afterwards for started runtime assertions. `ct_run_complete()` already
-performs exit-status checking, error reporting, structured assertion recording,
-context finalization and completion counting. A subsequent comparison mismatch
-can therefore leave a recorded passed assertion plus a separate error. This
-must be corrected before making stronger assurance claims about derived behavior.
-Conversion work must also be included in the applicable assertion duration and
-must not run for excluded, disabled or inspection-only assertions.
+D1 moves `ct_conversion_verify()` from the command-definition traversal into
+`ct_run_complete()`, after the direct output and optional exit-status checks
+and before error reporting, recording, context release and completion counting.
+A required derived comparison now contributes to the same assertion's outcome
+and duration. A mismatch is a failed assertion, not a passed assertion followed
+by a separate infrastructure event. Acquisition, conversion and comparator
+execution failures are errors associated with the assertion. A direct assertion
+failure prevents the conversion from running; continuing independent diagnostic
+steps after failure is an explicit D3 development objective. Inspection,
+rendering, excluded and disabled assertions do not initiate actual processing.
 
 The base runner uses a single `current_input` variable. It executes the entire
 chain (including figure generation) before `ct_conversion_verify()` compares one
@@ -298,16 +301,17 @@ the reconstructed tree; not a native end-to-end conversion test):
 | Utility | Result |
 | --- | --- |
 | `ftrace_2_annotated --selftest` | Pass: header, ordering, annotation. |
-| `cpu_trace_2_timeline --selftest` | Gap-log pass; ftrace fails with headers but no rows. |
+| `cpu_trace_2_timeline --selftest` | D0 correction: gap-log, legacy release-event and scheduler period-event fixtures pass. |
 | `cpu_timeline_compare --selftest` | Pass: identical, within and outside tolerance. |
 | `cpu_timeline_2_figure --selftest` | Pass: Gantt and gap bar figures. |
 
-The ftrace fixture uses `setup_new_rt_entity` events while the parser recognizes
-`arinc653_*` statistic events for period boundaries. Determine whether the
-fixture should be updated, support for old events restored, or a more generic
-input adapter introduced. A one-time release event is not automatically
-semantically equivalent to recurring period data. Do not fix this by broadening
-a regex without checking timestamp and period semantics against real fixtures.
+The original failing ftrace fixture used `setup_new_rt_entity` events while the
+parser recognized `arinc653_*` statistic events for period boundaries. D0 accepts
+both explicit input dialects with the existing numeric field layout and tests
+both using the same synthetic release and scheduling intervals. A release-only
+trace still cannot establish recurring period boundaries: this change does not
+invent them. Validation against real multi-period recordings remains necessary
+when maturing the CPU adapter in D5.
 
 Use domain-neutral terminology in generic interfaces, descriptors, internal
 variables, diagnostics, output locations and format identifiers. The current
@@ -443,12 +447,29 @@ processing:
       # Continuation after a mismatch must be explicit in the final contract.
 ```
 
+### D1 compatibility and artifact freshness
+
+The existing `conversion` declaration, single subject, benchmark paths and
+publisher-compatible `timeline-actual` layout are retained. The observed
+processing workspace must not exist before a required comparison: use a fresh
+reporting directory for each run. This deliberately refuses to overwrite an
+older observed workspace, including a partial interrupted one. Each fetched
+artifact and stage output must be a regular file; a converter that returns zero
+without producing its declared output is an assertion error. Runtime stages
+refuse existing outputs. Reference regeneration retains the existing overwrite
+behavior; general artifact identity, atomic publication and retention remain D2/D6
+work. The tested application is still responsible for generating its declared
+source artifact in the appropriate execution context. A fresh derived workspace
+alone cannot establish that an external source artifact belongs to the current
+application invocation.
+
 ## 6. Implementation roadmap D0–D8
 
 This is the next high-priority development cycle. The initial documentation and
-static audit are recorded here. D0's baseline regression and ftrace correction
-are still outstanding; they must be completed before or as the first separate
-commits of D1. Documentation of the audit alone is not baseline validation.
+static audit are recorded here. D0's baseline fixture and ftrace correction
+and D1's lifecycle changes are implemented with isolated regression coverage and
+a native `19_processing_pipelines.module.yml` regression. Native acceptance
+and hosted validation are required before considering these phases complete.
 Each phase should be delivered as reviewable Git commits, with unit tests and
 native Vigilia specifications appropriate to the change, followed by local
 smoke/regression validation and relevant hosted full-profile checks. Keep
