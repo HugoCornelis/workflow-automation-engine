@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D0–D4: exercise production processing, artifact identities and assertion lifecycle."""
+"""D0–D5: exercise production processing, artifact identities and assertion lifecycle."""
 
 import json
 import os
@@ -900,6 +900,62 @@ class NativeTests(unittest.TestCase):
             self.assertEqual((xml.get('tests'), xml.get('failures'), xml.get('errors')), ('1', '0', '0'))
             self.assertEqual(next((example / 'report').rglob('total/reference.txt')).read_text(), '20\n')
             self.assertEqual(next((example / 'report').rglob('residual-total/reference.txt')).read_text(), '0\n')
+
+    def test_native_signal_processing_example(self):
+        import csv
+        with tempfile.TemporaryDirectory() as work:
+            example = Path(work) / 'example'
+            shutil.copytree(ROOT / 'examples/signal-processing', example)
+            env = dict(os.environ, NEUROSPACES_HARNESS_OPTION_EMAIL='0',
+                       PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
+            env.pop('WV_SIGNAL_FAULT', None)
+            def invoke(*args):
+                return run([ROOT / 'bin/vigilia', *args], cwd=example, env=env)
+            p = invoke('--show-domains', '--reporting-directory', 'inspect')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            for domain in ('amplitude-spectrum', 'histogram', 'spectral-residual', 'comparison-json'):
+                self.assertIn(domain, p.stdout.splitlines())
+            self.assertFalse((example / 'observed.csv').exists())
+            p = invoke('derive', '--output-directory', 'vigilia')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            benchmark, = (example / 'vigilia/benchmarks').rglob('spectrum/reference.csv')
+            original = benchmark.read_bytes()
+            with benchmark.open(newline='') as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([float(r['frequency_hz']) for r in rows], [0, 1, 2, 3, 4])
+            for row, expected in zip(rows, [0, 0, 1, 0, 0]):
+                self.assertAlmostEqual(float(row['amplitude']), expected, places=12)
+            for label, fault, expected in [('pass', False, 'passed'), ('fail', True, 'failed'),
+                                           ('recovery', False, 'passed')]:
+                if fault:
+                    env['WV_SIGNAL_FAULT'] = '1'
+                else:
+                    env.pop('WV_SIGNAL_FAULT', None)
+                report = example / ('report-' + label)
+                p = invoke('--console-type', 'linear', '--reporting-directory', report, '--output-xml-junit')
+                self.assertEqual(p.returncode, int(fault), p.stdout + p.stderr)
+                records = [json.loads(line) for line in (report / 'results.jsonl').read_text().splitlines()]
+                self.assertEqual([r['status'] for r in records], [expected])
+                xml = ET.parse(report / 'junit.xml').getroot()
+                self.assertEqual((xml.get('tests'), xml.get('failures'), xml.get('errors')), ('1', str(int(fault)), '0'))
+                index, = report.rglob('artifact-index.json')
+                self.assertEqual(json.loads(index.read_text())['status'], 'completed')
+                comparison, = report.rglob('comparison-results.json')
+                self.assertEqual([r['status'] for r in json.loads(comparison.read_text())['comparisons']], [expected] * 4)
+                for name in ('waveform-figure', 'spectrum-figure', 'residual-figure'):
+                    figure, = report.rglob(f'{name}/reference.svg')
+                    self.assertEqual(ET.parse(figure).getroot().tag, '{http://www.w3.org/2000/svg}svg')
+                residual, = report.rglob('spectrum-check/reference.json')
+                self.assertEqual(json.loads(residual.read_text())['verdict'], expected)
+                histogram, = (p for p in report.rglob('histogram/reference.csv') if 'derived-and-generated' in p.parts)
+                with histogram.open(newline='') as stream:
+                    counts = [float(row['count']) for row in csv.DictReader(stream)]
+                self.assertEqual(counts, [2, 0, 4, 2] if not fault else [2, 0, 5, 1])
+                self.assertEqual(benchmark.read_bytes(), original)
+                for command in ([ROOT / 'bin/vigilia-validate-junit', report / 'junit.xml'],
+                                [ROOT / 'bin/vigilia-validate-run-metadata', report / 'run.json']):
+                    validation = run(command)
+                    self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
 
     def test_template_selftest(self):
         p = run([ROOT / 'bin/vigilia', 'template-selftest'])

@@ -15,7 +15,15 @@ documentation:
     post-comparison diagnostics, explicit continuation and domain inspection.
     Verify named artifact graphs, multiple sources and outputs, dependency
     validation, independent failure propagation and the checked-in example.
+    Exercise reusable data transformations, strict numeric comparisons and
+    a checked-in time/frequency/statistical graph with pass, mismatch and recovery.
 command_definitions:
+  - description: Verify reusable processing utilities and legacy comparison boundaries
+    command: python3 ci/tests/test-vigilia-process-utilities.py
+    command_tests:
+      - description: Are numerical, statistical, signal and graphical operations correct?
+        exit_code: 0
+        timeout: 240
   - description: Exercise the production processing pipeline and native CLI
     command: python3 ci/tests/test-vigilia-processing.py --native
     command_tests:

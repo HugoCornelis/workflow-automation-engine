@@ -87,6 +87,10 @@ EXTRA_DIST = \
 	ci/tests/test-vigilia-manual-rendering.py \
 	ci/tests/test-vigilia-processing.py \
 	ci/tests/test-vigilia-process-utilities.py \
+	examples/signal-processing/vigilia.config \
+	examples/signal-processing/produce.py \
+	examples/signal-processing/reference.csv \
+	examples/signal-processing/vigilia/specifications/signal.module.yml \
 	examples/processing-graph/vigilia.config \
 	examples/processing-graph/processing.py \
 	examples/processing-graph/reference.txt \
