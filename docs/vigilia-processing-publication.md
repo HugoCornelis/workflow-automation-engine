@@ -96,7 +96,10 @@ An observed-only diagnostic has no fabricated reference representation.
 The existing non-executing `vigilia --show-domains` inspector now additionally
 writes `processing-selection.json` in its reporting directory. This is a
 versioned inventory of the selected conversion cases, their descriptions and
-whether an `actual` declaration exists, together with the selected domains. It
+whether an `actual` declaration exists, together with the selected domains.
+The JSON manifest expresses `has_actual` as a JSON boolean; the corresponding
+`processing_cases` entries in the native YAML report use ordinary integer flags
+(`1` or `0`) to remain compatible with the standard YAML serializer. It
 uses the same assertion traversal and filters as ordinary specification
 inspection, including module, regex, tag and context selectors, and refuses
 ambiguous case identities. Use a separate reporting directory for inspection;

@@ -1034,6 +1034,17 @@ for my $test ({name => 'inline', conversion => $conversion}, {name => 'one', con
     die $result->{error} if $result->{error};
 }
 $obj->ex_terminate();
+# Exercise the YAML report boundary even without YAML::PP installed. In
+# particular no JSON boolean objects may leak into the native report.
+for my $case (@{$global_test_report->{processing_cases}}) {
+    die 'non-scalar has_actual in native report' if ref($case->{has_actual});
+    die 'incorrect native report flag' unless defined($case->{has_actual})
+        && $case->{has_actual} =~ /\A[01]\z/;
+}
+# Run the real serializer when present; the native CLI test always does so.
+if (eval { require YAML::PP; 1 }) {
+    YAML::PP::DumpFile("$global_config->{reporting_directory}/report.yml", $global_test_report);
+}
 '''
         with tempfile.TemporaryDirectory() as work:
             f = Fixture(Path(work)); conversion = checkpoint_fixture(f)
@@ -1046,6 +1057,9 @@ $obj->ex_terminate();
             selection = json.loads((Path(work) / 'processing-selection.json').read_text())
             self.assertEqual([item['case'] for item in selection['cases']],
                              ['example.module/cpu', 'example.module/inline', 'example.module/one', 'example.module/two'])
+            self.assertEqual([item['has_actual'] for item in selection['cases']],
+                             [False, True, False, False])
+            self.assertTrue(all(type(item['has_actual']) is bool for item in selection['cases']))
         with tempfile.TemporaryDirectory() as work:
             f = Fixture(Path(work)); conversion = graph_fixture(f)
             result = run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], data=json.dumps(conversion),
@@ -1173,6 +1187,18 @@ class NativeTests(unittest.TestCase):
                 selection = json.loads((f.base / 'domains-inspection' / 'processing-selection.json').read_text())
                 self.assertEqual(selection['domains'], domains)
                 self.assertEqual(len(selection['cases']), 1 if opts and domains else 2 if domains else 0)
+                report_path = f.base / 'domains-inspection' / 'report.yml'
+                report = run(['perl', '-MYAML::PP', '-MJSON::PP', '-e',
+                              'my $r=YAML::PP::LoadFile($ARGV[0]); print JSON::PP::encode_json($r->{processing_cases});',
+                              report_path])
+                self.assertEqual(report.returncode, 0, report.stderr)
+                report_cases = json.loads(report.stdout)
+                self.assertTrue(all(type(item['has_actual']) is bool for item in selection['cases']))
+                self.assertTrue(all(type(item['has_actual']) is int for item in report_cases))
+                self.assertEqual(report_cases, [{**item, 'has_actual': int(item['has_actual'])}
+                                                for item in selection['cases']])
+                self.assertEqual(sorted(item['has_actual'] for item in selection['cases']),
+                                 [True] if opts and domains else [False, True] if domains else [])
             p = f.cli('--config-filename', f.config, '--show-domains', '--output-html')
             self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertFalse(f.observed.exists())

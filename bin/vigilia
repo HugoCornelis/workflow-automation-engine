@@ -14996,7 +14996,7 @@ sub ex_ct_run
     }
     $self->{processing_cases}->{$case} = {
         case => $case, description => $command_test->{description} // '',
-        has_actual => exists($command_test->{conversion}->{actual}) ? JSON::PP::true : JSON::PP::false,
+        has_actual => exists($command_test->{conversion}->{actual}) ? 1 : 0,
     };
     my $domains = Neurospaces::Tester::Processing::domains($object->chain(), $object->{comparison_plan} || []);
     $self->{processing_domains}->{$_} = 1 for @$domains;
@@ -15020,8 +15020,14 @@ sub ex_terminate
         my $path = "$global_config->{reporting_directory}/processing-selection.json";
         if (!$self->{processing_selection_error})
         {
+            # Keep the native YAML report composed of ordinary Perl scalars.
+            # JSON::PP booleans are blessed scalar references, which YAML::PP's
+            # Core schema cannot represent. Preserve the JSON schema on a copy.
+            my @json_cases = map {
+                +{ %$_, has_actual => $_->{has_actual} ? JSON::PP::true : JSON::PP::false }
+            } @cases;
             Neurospaces::Tester::Processing::write_index($path, {
-                schema_version => 1, cases => \@cases, domains => \@domains,
+                schema_version => 1, cases => \@json_cases, domains => \@domains,
             });
         }
         elsif (-e $path || -l $path)
