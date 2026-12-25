@@ -1781,6 +1781,15 @@ class NativeTests(unittest.TestCase):
             for domain in ('amplitude-spectrum', 'histogram', 'spectral-residual', 'comparison-json'):
                 self.assertIn(domain, p.stdout.splitlines())
             self.assertFalse((example / 'observed.csv').exists())
+            p = invoke('--show-parameters', '--reporting-directory', 'parameter-inspection')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            case, = json.loads((example / 'parameter-inspection/processing-parameters.json').read_text())['cases']
+            self.assertEqual(case['case'], 'signal.module/signal-characterization')
+            params = case['parameters']['processing']
+            self.assertEqual(params['sample-rate']['value'], 8)
+            self.assertEqual(params['sample-rate']['unit'], 'Hz')
+            self.assertEqual(params['histogram-bins']['value'], 4)
+            self.assertFalse((example / 'observed.csv').exists())
             selection = example / 'inspect/processing-selection.json'
             selected = json.loads(selection.read_text())
             self.assertEqual([item['case'] for item in selected['cases']], ['signal.module/signal-characterization'])
@@ -1813,6 +1822,8 @@ class NativeTests(unittest.TestCase):
                 for name in ('waveform-figure', 'spectrum-figure', 'residual-figure'):
                     figure, = report.rglob(f'{name}/reference.svg')
                     self.assertEqual(ET.parse(figure).getroot().tag, '{http://www.w3.org/2000/svg}svg')
+                provenance, = report.rglob('processing-provenance.json')
+                self.assertEqual(json.loads(provenance.read_text())['parameters'], case['parameters'])
                 residual, = report.rglob('spectrum-check/reference.json')
                 self.assertEqual(json.loads(residual.read_text())['verdict'], expected)
                 histogram, = (p for p in report.rglob('histogram/reference.csv') if 'derived-and-generated' in p.parts)

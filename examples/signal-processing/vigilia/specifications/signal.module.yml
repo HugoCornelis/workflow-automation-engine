@@ -13,6 +13,31 @@ command_definitions:
           input: reference.csv
           provenance:
             inputs: {application-script: produce.py}
+          parameters:
+            processing:
+              quantization:
+                type: number
+                default: 0.001
+                minimum: 0.000001
+                maximum: 1
+                description: Quantization quantum applied to the waveform
+              sample-rate:
+                type: number
+                default: 8
+                minimum: 1
+                unit: Hz
+                description: Sample rate assumed by the spectrum calculation
+              histogram-bins:
+                type: integer
+                default: 4
+                minimum: 1
+                maximum: 64
+                description: Number of equally spaced histogram bins
+              tolerance:
+                type: number
+                default: 0.000001
+                minimum: 0
+                description: Declared numerical comparison tolerance
           source_domain: signal-with-build-metadata
           graph:
             - name: select-samples
@@ -28,14 +53,14 @@ command_definitions:
                 samples: {artifact: samples, consumes: numeric-samples}
               outputs:
                 waveform: {produces: normalized-waveform, extension: csv, benchmark: true}
-              args: [normalize, --input, '{input.samples}', --output, '{output.waveform}', --quantum, '0.001']
+              args: [normalize, --input, '{input.samples}', --output, '{output.waveform}', --quantum, {parameter: processing.quantization}]
             - name: fft
               program: vigilia-process
               inputs:
                 data: {artifact: waveform, consumes: normalized-waveform}
               outputs:
                 spectrum: {produces: amplitude-spectrum, extension: csv, benchmark: true}
-              args: [spectrum, --input, '{input.data}', --output, '{output.spectrum}', --column, sample, --sample-rate, '8']
+              args: [spectrum, --input, '{input.data}', --output, '{output.spectrum}', --column, sample, --sample-rate, {parameter: processing.sample-rate}]
             - name: describe
               program: vigilia-process
               inputs:
@@ -49,7 +74,7 @@ command_definitions:
                 data: {artifact: waveform, consumes: normalized-waveform}
               outputs:
                 histogram: {produces: histogram, extension: csv, benchmark: true}
-              args: [histogram, --input, '{input.data}', --output, '{output.histogram}', --column, sample, --lower, '-1', --upper, '1', --bins, '4']
+              args: [histogram, --input, '{input.data}', --output, '{output.histogram}', --column, sample, --lower, '-1', --upper, '1', --bins, {parameter: processing.histogram-bins}]
             - name: waveform-plot
               program: vigilia-process
               inputs:
@@ -87,19 +112,19 @@ command_definitions:
             - name: waveform-check
               subject: waveform
               program: vigilia-process
-              args: [compare, --expected, '{expected}', --actual, '{actual}', --output, '{output}', --absolute, '0.000001']
+              args: [compare, --expected, '{expected}', --actual, '{actual}', --output, '{output}', --absolute, {parameter: processing.tolerance}]
               output: {produces: comparison-json, extension: json}
               on_mismatch: continue
             - name: spectrum-check
               subject: spectrum
               program: vigilia-process
-              args: [compare, --expected, '{expected}', --actual, '{actual}', --output, '{output}', --absolute, '0.000001', --relative, '0.000001']
+              args: [compare, --expected, '{expected}', --actual, '{actual}', --output, '{output}', --absolute, {parameter: processing.tolerance}, --relative, {parameter: processing.tolerance}]
               output: {produces: comparison-json, extension: json}
               on_mismatch: continue
             - name: statistics-check
               subject: statistics
               program: vigilia-process
-              args: [compare, --expected, '{expected}', --actual, '{actual}', --output, '{output}', --absolute, '0.000001']
+              args: [compare, --expected, '{expected}', --actual, '{actual}', --output, '{output}', --absolute, {parameter: processing.tolerance}]
               output: {produces: comparison-json, extension: json}
               on_mismatch: continue
             - name: histogram-check

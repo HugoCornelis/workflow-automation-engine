@@ -497,6 +497,20 @@ virtual environment. Set `WV_PUBLICATION_CHROMIUM` only to deliberately select
 a different installed Chromium executable. See the [Playwright Python browser
 installation reference](https://playwright.dev/python/docs/browsers).
 
+## Typed processing parameters (D9a)
+
+When reference or observed processing provenance contains typed parameters,
+each side's processing details include a read-only table of values, types,
+units, constraints and their declared argument bindings. It identifies
+bindings whose corresponding operation was recorded and those not run. The
+publisher neither executes a tool nor reinterprets the parameter declaration.
+Different or missing parameter records across the two sides are flagged; the
+exact consumed benchmarks and the native assertion outcome remain unchanged.
+
+These are not executable controls. Application parameters and selection of
+alternative parameter configurations require the subsequent D9–D12 contracts.
+See the [typed processing contract](vigilia-processing-pipelines.md#513-d9a-typed-processing-parameters).
+
 ## Signal processing demonstration
 
 For the full pass/fault/recovery lifecycle, including the specification manual,

@@ -581,6 +581,28 @@ configuration/specification inputs; inspection is not a sandbox. The ordinary
 inspection report includes `processing_domains`; no runtime journal is produced.
 Combine the option with selection options, not other output/cleanup modes.
 
+### Typed processing parameters (D9a)
+
+An inline chain or graph can declare `conversion.parameters.processing` and
+bind fixed, typed defaults to individual argument entries:
+
+```yaml
+parameters:
+  processing:
+    sample-rate: {type: number, default: 8, minimum: 1, unit: Hz}
+# Within a graph node or an explicit comparison's args:
+# args: [..., --sample-rate, {parameter: processing.sample-rate}]
+```
+
+Run `vigilia --show-parameters --reporting-directory parameter-inspection`
+to inspect the selected declarations and their bindings without execution.
+The independently validated processing provenance records the effective typed
+values, and the publisher displays them without exposing execution controls.
+See the [typed parameter contract](docs/vigilia-processing-pipelines.md#513-d9a-typed-processing-parameters)
+for all types, bounds, supported binding positions and the reference-applicability
+boundary. Application and presentation parameters and runtime overrides are
+follow-up work.
+
 ### Fetch (the actual, for 3-wire compare)
 
 `actual.fetch` is an ordered list of `{ from, to, input }`; `from`/`to` are

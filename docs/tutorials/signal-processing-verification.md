@@ -10,7 +10,11 @@ Run all marked blocks in order with the [tutorial runner](README.md#run-the-exam
 
 ## 1. Inspect the product knowledge
 
-Read `produce.py`, `reference.csv` and the specification under `vigilia/specifications/` in the [example directory](../../examples/signal-processing/). These are independently maintained product and reference inputs. The specification describes the acquisition, graph nodes, domains and comparison policies. Inspection selects the tagged case without executing it.
+Read `produce.py`, `reference.csv` and the specification under `vigilia/specifications/` in the [example directory](../../examples/signal-processing/). These are independently maintained product and reference inputs. The specification describes the acquisition, graph nodes, domains and comparison policies. Inspection selects the tagged case without executing it. The typed processing
+parameters declare the sample rate assumed by the spectrum calculation,
+quantization, histogram bin count and comparison tolerance. They are fixed
+defaults bound to individual processing arguments, not controls of the
+tested application's sampling rate.
 
 <!-- workflow: id=inspect tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
@@ -23,6 +27,15 @@ cp -a "$repository/examples/signal-processing" .
 cd signal-processing
 vigilia --tag-query example --show-domains --reporting-directory inspection
 test -s inspection/processing-selection.json
+vigilia --tag-query example --show-parameters --reporting-directory parameter-inspection
+python3 - <<'PYTHON'
+import json
+from pathlib import Path
+case, = json.loads(Path('parameter-inspection/processing-parameters.json').read_text())['cases']
+params = case['parameters']['processing']
+assert params['sample-rate']['value'] == 8 and params['sample-rate']['unit'] == 'Hz'
+assert params['histogram-bins']['value'] == 4
+PYTHON
 test ! -e observed.csv
 ```
 <!-- workflow: end -->
@@ -82,6 +95,9 @@ assert (xml.get('tests'), xml.get('failures'), xml.get('errors')) == (
 checkpoint, = report.rglob('comparison-results.json')
 comparisons = json.loads(checkpoint.read_text())['comparisons']
 assert [r['status'] for r in comparisons] == [expected] * 4, comparisons
+provenance, = report.rglob('processing-provenance.json')
+inspection = json.loads(Path('parameter-inspection/processing-parameters.json').read_text())['cases'][0]
+assert json.loads(provenance.read_text())['parameters'] == inspection['parameters']
 PYTHON
     vigilia-validate-junit "report-$label/junit.xml"
     vigilia-validate-run-metadata "report-$label/run.json"
@@ -168,3 +184,10 @@ python3 configured-workflows/document-workflows.py execute \
 ```
 
 Execute the final printed command to open the result. Browser interaction is optional and is never part of the marked automated blocks. See the [publication workflow reference](../vigilia-processing-publication.md#publication-through-automation-workflow-d7a) for the equivalent native `automation-workflow` operations and multimedia options. Remove the disposable workspace when finished, or preserve its reports under your evidence retention policy.
+
+In the publication, expand the reference and observed processing details to
+inspect their recorded typed parameters and argument binding positions.
+Reference comparison bindings are correctly shown as not run. The original
+test outcomes remain authoritative; these tables do not rerun or alter the
+application. For now, changes to parameter defaults belong in a reviewed
+specification and reference derivation, not an interactive override.

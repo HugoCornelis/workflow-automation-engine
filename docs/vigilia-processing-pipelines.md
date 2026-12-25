@@ -695,6 +695,118 @@ reference-regenerating, single-renderable behavior rather than becoming an
 incompatible alias. See [the publication reference](vigilia-processing-publication.md)
 for commands, preview bounds, integrity and confidentiality boundaries.
 
+### 5.13. D9a: typed processing parameters
+
+The first increment of D9 introduces a case-scoped, typed parameter contract
+for inline chains and artifact graphs. It deliberately starts with processing
+arguments, not execution of a new application configuration. The default is
+the effective value; no command-line or browser override is accepted yet.
+
+```yaml
+conversion:
+  # existing id/input/graph or chain/actual/comparisons fields
+  parameters:
+    processing:
+      sample-rate:
+        type: number
+        default: 8
+        minimum: 1
+        unit: Hz
+        description: Sample rate assumed by the spectrum calculation
+      histogram-bins:
+        type: integer
+        default: 4
+        minimum: 1
+        maximum: 64
+  graph:
+    - name: spectrum
+      program: vigilia-process
+      inputs:
+        data: {artifact: source, consumes: numeric-samples}
+      outputs:
+        spectrum: {produces: amplitude-spectrum, extension: csv, benchmark: true}
+      args: [spectrum, --input, '{input.data}', --output, '{output.spectrum}',
+             --column, sample, --sample-rate, {parameter: processing.sample-rate}]
+    # Another node binds processing.histogram-bins to its --bins argument.
+```
+
+This is an excerpt, not a complete graph. See the [signal example](../examples/signal-processing/vigilia/specifications/signal.module.yml)
+for the complete executable declaration.
+
+| Type | Default / constraints | Argument representation |
+| --- | --- | --- |
+| `integer` | Integral numeric scalar, safe integer range ±(2^53−1); optional inclusive `minimum` and `maximum` | Decimal integer |
+| `number` | Finite numeric scalar, native numeric precision; optional inclusive bounds | Finite JSON number syntax |
+| `boolean` | `true` or `false` (0/1 also accepted for Perl YAML compatibility) | Literal `true` or `false` |
+| `string` | Scalar text; no control characters | Literal text, including an empty string |
+| `enum` | Scalar text from a nonempty, deduplicated `choices` list | Literal selected choice |
+
+Each parameter requires a `type` and `default`. Optional `unit` and
+`description` are descriptive, not unit conversions. Names start with an
+ASCII letter and then contain letters, digits, underscores or hyphens.
+Numeric bounds apply only to numeric types; choices only to enums. Unknown
+fields, namespaces, parameter names, unused declarations, unsupported types
+and invalid defaults are rejected. Numeric overflow and underflow to zero
+are rejected. Values are interpreted according to their declared type after
+YAML scalar loading; quote text that must preserve its lexical spelling.
+Do not declare credentials or other secrets as parameter values.
+
+A mapping `{parameter: processing.NAME}` is permitted in an inline graph or
+chain stage's `args` list, or in an explicit `comparisons[].args` list. It
+binds exactly one argv entry. A parameter may be bound more than once. Existing
+scalar argument templates continue to work; a bound value containing curly
+braces is literal, never a new template. No shell is introduced and the
+original specification is not mutated. A parameter cannot select an executable,
+artifact identity, engine-managed acquisition path or template expression.
+The chosen trusted program still interprets its own argument values. Legacy `compare.args`
+does not support parameter bindings: use explicit comparison checkpoints.
+Named reusable chains and builtin conversion packages retain their untyped
+contracts in this increment. Validation happens before processing acquisition,
+not before startup of the tested application; the ordinary runtime command and
+direct assertion lifecycle are unchanged.
+
+Inspect selected declarations without starting the tested application or
+processing utilities:
+
+```bash
+vigilia --tag-query example --show-parameters --reporting-directory parameter-inspection
+python3 -m json.tool parameter-inspection/processing-parameters.json
+```
+
+The version-1 JSON inventory contains case identities, typed effective values,
+optional metadata/constraints and argument binding positions, using full argv
+indices (index 0 is the program). It is inspection output, not runtime
+evidence. Cases without parameters are omitted; an empty selection emits an
+empty list; invalid selected declarations invalidate a previous inventory.
+Use a separate reporting directory. This option follows ordinary module/tag
+selection, and is mutually exclusive with `--show-domains` and other output
+formats. Configuration and specification sources must be trusted.
+
+Parameterized reference and observed processing provenance retain the same
+declaration-derived values and planned binding positions. The independent
+validator checks types, constraints, binding uniqueness and consistency with
+the executed steps' exact argv. A planned binding does not establish that its
+operation ran: reference processing omits comparison and observed-only
+steps, and an error or mismatch may leave downstream steps unexecuted.
+Older provenance records remain readable. The publisher displays values
+and recorded/not-run bindings separately for reference and observed records.
+If their parameter records differ or one is absent, it warns without changing
+the native verdict or substituting a separately derived artifact for the
+exact consumed benchmark.
+
+**Boundary:** this does not establish that a parameter set is applicable to
+a committed benchmark. If a default changes, review its effect on the
+reference and comparison policy before adopting a newly derived benchmark.
+There is not yet a runtime override, parameter-indexed reference identity,
+or sweep. In particular `processing.sample-rate` controls the spectrum
+calculation; it does not change the application's sampling rate. D9b will
+address application parameters at command-definition scope with safe argument
+binding before application startup and their execution provenance. D9c will
+address presentation parameters, which must not change verification credit.
+D10 introduces parameter-indexed reference and run identities before exposing
+arbitrary new parameter sets to execution. D11–D12 will implement retained
+configuration selection and authorized interactive runs respectively.
+
 ## 6. Implementation roadmap D0–D12
 
 This is the next high-priority development cycle. The initial documentation and
@@ -750,7 +862,10 @@ specification and processing dossier. D8 passed local acceptance at `b6e1b33`
 installation and smoke). A subsequent usability increment exposes the three
 processing exercises as named `automation-workflow` tutorial operations, with
 retained workspaces, ordered stage-prefix selection, help and optional browser
-opening. Their marked Markdown remains the executable source of truth. See the
+opening. D8a passed local acceptance at `d6e20d3` (four launcher tests,
+installed-configuration integration, all 26 marked blocks across eight
+tutorials, a complete signal tutorial through its configured workflow, and
+smoke). Their marked Markdown remains the executable source of truth. See the
 [tutorial launcher guide](tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow) and
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
@@ -775,7 +890,9 @@ Keep compatibility fixtures throughout the migration.
 | D7b | Combined publications and multimedia | Portable publication directories, shared specification/artifact navigation, validated media assets and video/audio/animation playback; publication manifests, link validation and explicit packaging/deployment boundaries. |
 | D7c | Interactive retained-evidence exploration | Browser-local filtering/sorting, curve selection, zoom/pan and shared elapsed-time playback controls, without invoking the application; preserve static fallback, integrity and the original verdict. Semantic time alignment requires explicit coordinate metadata. |
 | D8 | Tutorials and end-to-end demonstrations | Executable, tagged CPU scheduling, signal/audio and statistical examples; positive, negative and recovery cases; demonstrate shared inputs, multiple comparisons, post-comparison artifacts and publication. |
-| D9 | Typed parameters | Declarative application, processing and presentation parameter namespaces; units, types, defaults, constraints, literal argument binding, inspection and recorded resolved values. |
+| D9a | Typed processing parameters | Case-scoped processing declarations, fixed defaults, constrained scalar values, literal argv binding, non-executing inspection, retained reference/observed provenance and read-only publication. |
+| D9b | Typed application parameters | Command-definition scope, declared type/constraints and safe binding before application startup, recorded effective application arguments. |
+| D9c | Typed presentation parameters | Declarative controls for retained views, separate from verification and application execution. |
 | D10 | Parameter-space verification | Explicit parameter sets and sweeps, parameter-indexed reference identity, independent verification records, resource limits and reproducible evidence. |
 | D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |
 | D12 | Authorized interactive execution | Explicit execution service and approved workflows, server-side parameter validation, fresh run identity, isolation, authorization and resource limits; no arbitrary commands from published HTML. |
