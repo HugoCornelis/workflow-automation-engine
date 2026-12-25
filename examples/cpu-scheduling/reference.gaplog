@@ -1,0 +1,4 @@
+Test options: CPU=1 priority=80 runtime=5 ms deadline=5 ms period=20 ms duration=1000 ms wait=no
+Observed >1 ms execution gaps: 2
+  gap[00] =   15.120 ms
+  gap[01] =   15.130 ms  (sample timeline 35.136 ms)
