@@ -623,8 +623,14 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertFalse((example / 'observed.txt').exists())
             for directory in ('keep-report', 'keep-manual'):
                 self.assertEqual(list((example / directory).iterdir()), [example / directory / 'sentinel'])
-            run([str(ROOT / 'bin/vigilia'), 'derive', '--output-directory', 'vigilia',
-                 '--reporting-directory', 'derive-inspection'], cwd=example)
+            # Global options must precede the derive subcommand. Check the
+            # generated benchmarks as well as the process exit status.
+            derived = run([str(ROOT / 'bin/vigilia'), '--reporting-directory', 'derive-inspection',
+                           'derive', '--output-directory', 'vigilia'], cwd=example)
+            self.assertIn('derive: ran 1 conversion(s)', derived)
+            benchmarks = example / 'vigilia/benchmarks/graph.module/sample-characterization'
+            self.assertEqual((benchmarks / 'even-samples/reference.txt').read_text(), '1\n3\n')
+            self.assertEqual((benchmarks / 'total/reference.txt').read_text(), '20\n')
             run([str(ROOT / 'bin/vigilia'), '--console-type', 'linear', '--reporting-directory',
                  'report', '--output-xml-junit'], cwd=example)
             run([str(ROOT / 'bin/vigilia-evidence'), 'seal', 'report'], cwd=example)
