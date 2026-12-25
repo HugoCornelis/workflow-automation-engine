@@ -722,10 +722,21 @@ installed-configuration tests, installation and the local smoke profile.
 D7b extends these workflows with a dossier that combines a specification manual
 and retained processing publication through a common index, optional copied
 multimedia assets and independent publication inventories, validation and ZIP
-packaging. D7b native acceptance is pending. The manifest covers publication
+packaging. D7b passed local acceptance at `a9d69d0` (7 workflow tests, 13
+publication/domain tests, installed-configuration integration, 33 help tests,
+installation and smoke). Manual multimedia playback remains an acceptance check.
+The manifest covers publication
 bytes and ordinary local HTML links, not authenticity or full content safety.
-Media encoding and synchronized playback remain separate from the publisher's
-read-only artifact contract. See the
+Media encoding remains separate from the publisher's read-only artifact
+contract. D7c adds opt-in browser-local presentation controls: bounded CSV
+sort/filter, per-pair numeric curve selection and ordinal range zoom/pan, and
+shared elapsed-media-time seek/play/rate/pause/reset for same-kind pairs. The
+static default is retained; the interactive page authorizes only the fixed
+publisher-owned script by its CSP hash. These controls do not establish
+semantic coordinate alignment, typed parameter binding or new verification
+credit. Frame-accurate synchronization and a common physical-time coordinate
+are follow-up work requiring explicit representation metadata. D7c native
+acceptance is pending. See the
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
 Each increment should be delivered as reviewable Git commits with targeted
@@ -747,7 +758,7 @@ Keep compatibility fixtures throughout the migration.
 | D7 | Generalized rendering and publication | Multiple expected/observed/diagnostic representations, explicit media types and artifact lookup; domain-neutral read-only publication interface alongside the unchanged legacy command; align selection with native tag queries and semantic manuals. |
 | D7a | Publication process orchestration | Native documentation workflows with help, completion, literal dry-run, selected specification/manual and retained artifact publication; preserve read-only evidence and explicit destinations. |
 | D7b | Combined publications and multimedia | Portable publication directories, shared specification/artifact navigation, validated media assets and video/audio/animation playback; publication manifests, link validation and explicit packaging/deployment boundaries. |
-| D7c | Interactive retained-evidence exploration | Controlled navigation, table/curve selection, zoom, synchronized playback and other browser-local presentation controls, without invoking the application. |
+| D7c | Interactive retained-evidence exploration | Browser-local filtering/sorting, curve selection, zoom/pan and shared elapsed-time playback controls, without invoking the application; preserve static fallback, integrity and the original verdict. Semantic time alignment requires explicit coordinate metadata. |
 | D8 | Tutorials and end-to-end demonstrations | Executable, tagged CPU scheduling, signal/audio and statistical examples; positive, negative and recovery cases; demonstrate shared inputs, multiple comparisons, post-comparison artifacts and publication. |
 | D9 | Typed parameters | Declarative application, processing and presentation parameter namespaces; units, types, defaults, constraints, literal argument binding, inspection and recorded resolved values. |
 | D10 | Parameter-space verification | Explicit parameter sets and sweeps, parameter-indexed reference identity, independent verification records, resource limits and reproducible evidence. |

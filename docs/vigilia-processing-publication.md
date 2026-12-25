@@ -29,7 +29,9 @@ vigilia-publish-processing \
 
 By default, the content is a self-contained `publication-pass/index.html`,
 accompanied by `publication-manifest.json`. The optional `--media-assets`
-mode also retains supported media in a local `assets/` directory. The final
+mode also retains supported media in a local `assets/` directory. The optional
+`--interactive` mode adds browser-local presentation controls to the processing
+page. The final
 console line is a shell-quoted `xdg-open` command for this file. The output
 folder must not already exist, its parent must exist, and it must be outside
 any supplied native report or managed reference artifact tree. This prevents
@@ -189,7 +191,8 @@ verification, combined or dossier workflow. This explicitly opts in to copying
 retained raster images (PNG, JPEG, GIF, WebP), video (MP4, WebM) and audio
 (WAV, Ogg audio, MP3) into a portable publication directory. GIF/WebP animation
 uses ordinary browser image rendering. Video and audio use native HTML media
-controls, with no autoplay or publisher-provided JavaScript. Playback depends
+controls, with no autoplay. Without `--interactive`, no publisher-provided
+JavaScript is used. Playback depends
 on browser codec support and local-file policy. Media types are inferred from
 extensions or supplied through `render.media_type`; encoding correctness is
 not certified by checking a hash. The existing inline SVG image mode is
@@ -205,8 +208,9 @@ media, not transcoded approximations. Ordinary inline previews retain their
 previous limits. No media generator, transcoder or tested application runs as
 part of publication. A separate derivation may generate media using external
 programs, with the same artifact/provenance contract as other processing stages.
-Synchronized expected/observed playback, interactive plots and typed controls
-are follow-up work (D7c and D9–D12).
+D7c supplies shared elapsed-time media controls and interactive numerical
+previews. Physical time synchronization and typed application parameters
+require additional representation contracts (see below and D9–D12).
 
 ```bash
 vigilia-publish-processing --reference-base vigilia --report report-pass \
@@ -355,8 +359,9 @@ security boundary against malicious concurrent writers.
 Declared `render.media_type` takes precedence over extension inference. SVG and
 common raster images (PNG, JPEG, GIF, WebP) up to 2 MiB per artifact are embedded
 as image data URLs, not raw SVG/HTML markup. The document has a restrictive
-Content Security Policy and no scripts or external styles. UTF-8 CSV files up to
-64 KiB receive escaped tabular previews (up to 20 data rows and 16 columns).
+Content Security Policy and no scripts by default or external styles. UTF-8 CSV
+files up to 64 KiB receive escaped tabular previews (up to 20 data rows and 16
+columns; `--interactive` raises the row limit to 1000).
 Recognized UTF-8 text, JSON and HTML source up to 64 KiB are escaped, never
 executed. By default, other media, including PDFs, and larger artifacts display type,
 size, digest and an explicit no-preview message; the complete bytes remain in the
@@ -370,6 +375,109 @@ contents, descriptions and declared policies can themselves contain sensitive
 information. Publication selection is not a confidentiality filter. Review the
 page and its original artifact contents before distribution. The resulting
 HTML is a derived view, not a signed copy of the complete evidence directory.
+
+## Interactive exploration of retained artifacts (D7c)
+
+Explicitly opt in using `--interactive` with the standalone publisher or the
+`publication_reference`, `publication_verification`, `publication_combined`
+or `publication_dossier` workflow. The specification portion of a dossier is
+unchanged. Static publication remains the default; with JavaScript disabled,
+the interactive page still contains the original escaped tables, images,
+media controls and verification outcomes.
+
+```bash
+vigilia-publish-processing --reference-base vigilia --report report-fail \
+    --interactive --media-assets --output-directory interactive-publication
+```
+
+From the source checkout, to publish a selected dossier:
+
+```bash
+automation-workflow documentation publication_dossier -- \
+    --workspace "$workspace" --tag-query example \
+    --reference-base vigilia --report report-fail \
+    --require-snapshots --interactive --media-assets \
+    --output-directory interactive-dossier
+```
+
+### Table and curve controls
+
+CSV previews with at most 64 KiB of retained bytes are eligible; interactive
+mode displays at most 1000 data rows and 16 columns. Larger files are not
+silently sampled or fetched from original paths. Filtering operates on the
+visible preview columns using a case-insensitive substring match. Sort by a
+column in either direction: a completely finite numeric column sorts numerically;
+other columns sort as text. Reset restores the original order and visibility.
+These are view operations, not data transformations.
+
+Each reference/observed or consumed-benchmark/observed pair containing at
+least one entirely finite numeric column has an expandable curve explorer.
+Choose columns using checkboxes, enter inclusive first and last preview row
+ordinals, page the row window forward or backward, or reset the view. Curves
+use the **original row ordinals**, independently of the table's sort/filter
+state. The x-axis is not inferred to represent physical time or frequency.
+Columns can have different dimensions and units; select compatible curves.
+Each pair is independent, and a separately generated reference is never
+substituted for the exact consumed benchmark. An observed-only residual can
+be explored without inventing a reference counterpart. No interpolation or
+residual computation is performed in the browser. The graph is a presentation
+of the retained preview, not a new verification or a claim of sample alignment.
+
+### Shared media controls
+
+With `--media-assets`, a pair containing one video on each side or one audio
+recording on each side offers shared seek, play, pause, playback-rate and reset
+controls. Enter an elapsed position in seconds within both decoded durations;
+metadata must be loaded. Shared play seeks both recordings to the requested
+position and asks both browser players to start at the selected rate. It stops
+both on completion of either during shared playback. Individual native controls
+remain available. This is best-effort shared playback, not frame-accurate
+synchronization: the browser may introduce drift, and elapsed media time is
+not necessarily application or simulation time. GIF/WebP images retain their
+native image-animation behavior without a shared seek API. A future explicit
+coordinate/time mapping is required for a common physical-time cursor spanning
+plots, tables and movies. Codec support and local-file policy remain relevant.
+
+### Read-only and trust boundaries
+
+The processing publisher includes only one fixed, publisher-owned script,
+whose exact SHA-256 hash is authorized by the page's Content Security Policy.
+The script creates DOM nodes and text rather than evaluating artifact markup
+or accepting commands. It does not access the network, submit forms, change
+comparison policies or invoke applications. `--interactive` changes only the
+publication; it does not change run metadata, processing evidence or verdicts.
+The script is part of the hashed `index.html` in the publication inventory.
+All existing media and confidentiality limitations continue to apply. A dossier
+can contain separately rendered, trusted project-authored manual content;
+its inventory is not a content sanitizer or signature authentication mechanism.
+
+The controls in this phase are transient presentation state inferred from the
+available previews; they do not declare or bind application parameters.
+Typed application, processing and presentation parameter schemas, parameter
+sweeps and authorized new executions belong to D9–D12.
+
+### Acceptance checks
+
+The standard regression suite needs no browser dependency. An optional actual
+Chromium DOM check is available when Python Playwright and a Chromium executable
+are already installed:
+
+```bash
+WV_PUBLICATION_BROWSER=1 WV_PUBLICATION_CHROMIUM=/usr/bin/chromium \
+    python3 ci/tests/test-vigilia-processing.py \
+    PublicationTests.test_interactive_tables_curves_and_static_fallback \
+    PublicationTests.test_portable_media_assets_relocate_and_package
+```
+
+The table test uses the exact generated HTML and CSP. The multimedia DOM test
+uses the same script and real asset bytes, substituting data URLs only in its
+isolated test page. Add `WV_PUBLICATION_BROWSER_LOCAL_MEDIA=1` to exercise the
+original package's local media URLs directly on a browser that permits local
+file navigation. Neither test sends media to a remote host. For manual acceptance,
+open an interactive signal dossier, select expected/observed curves, sort a
+numerical column, filter rows, zoom/pan, reset and check that recorded verdicts
+remain unchanged. Open a dossier containing media and check shared seek/playback
+in the browser used for deployment.
 
 ## Signal processing demonstration
 
