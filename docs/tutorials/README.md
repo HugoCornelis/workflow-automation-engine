@@ -10,6 +10,9 @@ These pages are for engineers who have completed the [first examples](../../READ
 | [Executable technical documentation](../document-workflows.md) | Named and tagged procedures in Markdown | Select, extract and execute documentation |
 | [AI-assisted engineering](ai-assisted-engineering.md) | Drafting, knowledge queries and review | Verify a proposed change without an AI account |
 | [Integrated engineering example](integrated-engineering-example.md) | Build, verify, diagnose and seal | Exercise a complete C project lifecycle |
+| [CPU scheduling verification](cpu-scheduling-verification.md) | Gap-log normalization, quantization, tolerance, timelines | Synthetic scheduling observations |
+| [Signal-processing verification](signal-processing-verification.md) | Shared graph, FFT, statistics, residuals, interactive dossier | Eight sampled signal values |
+| [Statistical verification](statistical-verification.md) | Filtering, binning, statistical policies, interactive tables | Synthetic service latency distribution |
 
 ## Run the examples
 
@@ -21,7 +24,7 @@ python3 configured-workflows/document-workflows.py validate docs/tutorials/workf
 python3 configured-workflows/document-workflows.py execute docs/tutorials/workflow-extension-programming.md --tags tutorial --trusted
 ```
 
-Replace the filename to try another page. Alternatively use the installed automation configuration's `documentation workflow_execute` operation (see the [document workflow guide](../document-workflows.md)). Every page is independent; run all marked blocks on that page in order because later blocks use state created earlier. The exercises use Bash, Python 3, Perl and the installed engines. The integrated example also needs a C compiler and the installed report tools. No privileged operations, Docker daemon, SSH server or AI token are needed for the marked exercises. Optional exploratory commands are deliberately unmarked.
+Replace the filename to try another page. Alternatively use the installed automation configuration's `documentation workflow_execute` operation (see the [document workflow guide](../document-workflows.md)). Every page is independent; run all marked blocks on that page in order because later blocks use state created earlier. The exercises use Bash, Python 3, Perl and the installed engines. The integrated example also needs a C compiler and the installed report tools. No privileged operations, Docker daemon, SSH server or AI token are needed for the marked exercises. Optional exploratory commands are deliberately unmarked. The three processing tutorials use the source checkout tools and checked-in example data. They explicitly derive and check independent references, verify pass/fault/recovery in separate reports, validate and seal those reports, and publish/package the retained failure without modifying it. They require no real-time kernel, audio device, browser, encoder or external numerical library.
 
 For manual experimentation, run a separate Bash session with a disposable HOME and working directory rather than installing the tutorial project into your regular account. To retain generated artifacts, select a fresh existing `--cwd` for the processor; HOME remains temporary and any launcher links are removed with it. Review the code first: `--trusted` authorizes normal shell execution, not sandboxed execution. Do not copy unreviewed AI-generated commands into it.
 

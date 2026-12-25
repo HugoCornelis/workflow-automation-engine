@@ -171,6 +171,9 @@ Already comfortable with the introductory examples? Start with a short technical
 - **[Executable technical documentation](docs/document-workflows.md)** — Embed named and tagged executable workflows in conventional documentation.
 - **[AI-assisted engineering](docs/tutorials/ai-assisted-engineering.md)** — Develop and query process and product knowledge, and independently verify proposed changes.
 - **[Integrated engineering example](docs/tutorials/integrated-engineering-example.md)** — Build a small C application, verify behavior, diagnose a regression and seal recovered evidence.
+- **[CPU scheduling verification](docs/tutorials/cpu-scheduling-verification.md)** — Normalize synthetic scheduler gaps, separate quantization from tolerance, and publish expected and observed timelines.
+- **[Signal-processing verification](docs/tutorials/signal-processing-verification.md)** — Verify waveform and spectrum, statistical and histogram representations; inspect residuals in an interactive dossier.
+- **[Statistical verification](docs/tutorials/statistical-verification.md)** — Filter volatile metadata, characterize latency distributions and publish statistical comparison diagnostics.
 
 Each tutorial links to reference material and existing implementations for deeper exploration. The marked local examples are continuously verified in the smoke and regression profiles; optional remote, container and live AI examples are not executed by those tutorials.
 

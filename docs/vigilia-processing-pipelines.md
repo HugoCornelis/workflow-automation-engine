@@ -735,8 +735,16 @@ static default is retained; the interactive page authorizes only the fixed
 publisher-owned script by its CSP hash. These controls do not establish
 semantic coordinate alignment, typed parameter binding or new verification
 credit. Frame-accurate synchronization and a common physical-time coordinate
-are follow-up work requiring explicit representation metadata. D7c native
-acceptance is pending. See the
+are follow-up work requiring explicit representation metadata. D7c passed local
+native acceptance at `47de3d9` (15 publication/domain tests, seven workflow tests,
+installed-configuration integration, help tests, installation and smoke). The
+optional browser tests on the user host were blocked by missing Playwright;
+browser acceptance remains separate from the mandatory smoke gate. D8 adds
+three executable tutorials for deterministic CPU gap logs, signal processing
+and statistical measurements. Each checks independent reference values, native
+pass/fault/recovery outcomes, checkpoint verdicts, reference hashes, sealed
+evidence and portable publication. The signal example generates a combined
+specification and processing dossier. D8 native acceptance is pending. See the
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
 Each increment should be delivered as reviewable Git commits with targeted
@@ -785,6 +793,12 @@ engineering orchestration engine as prerequisites.
 | CPU scheduling | Current trace dialects and gap-log inputs, canonical timeline, quantization/tolerance distinction, SVG publication, backward compatibility. |
 | Audio/signal processing | One application result, decoded samples and frequency transform, independent comparisons in both domains, diagnostic residuals after mismatch. |
 | Statistical data | Filtering volatile fields, statistics and binning, policy-controlled numerical comparison, graphical or tabular rendering and retained intermediate artifacts. |
+
+The [CPU scheduling tutorial](tutorials/cpu-scheduling-verification.md),
+[signal processing tutorial](tutorials/signal-processing-verification.md) and
+[statistical tutorial](tutorials/statistical-verification.md) execute these
+contracts directly from marked documentation. Their synthetic inputs demonstrate
+the processing model, not validation of physical devices or scheduler guarantees.
 
 Use deterministic synthetic input for baseline tests, and version representative
 real input fixtures where redistribution is appropriate. Positive and negative

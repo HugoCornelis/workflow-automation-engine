@@ -458,12 +458,27 @@ sweeps and authorized new executions belong to D9–D12.
 
 ### Acceptance checks
 
-The standard regression suite needs no browser dependency. An optional actual
-Chromium DOM check is available when Python Playwright and a Chromium executable
-are already installed:
+The standard regression suite needs no browser dependency. On Ubuntu 22.04 LTS,
+a dedicated virtual environment and Playwright's matching Chromium distribution
+avoid depending on the system Chromium/Snap package. Install these optional
+requirements from a normal terminal, not from an automated tutorial:
 
 ```bash
-WV_PUBLICATION_BROWSER=1 WV_PUBLICATION_CHROMIUM=/usr/bin/chromium \
+sudo apt update
+sudo apt install python3-venv python3-pip libatomic1
+python3 -m venv "$HOME/.venvs/vigilia-browser"
+source "$HOME/.venvs/vigilia-browser/bin/activate"
+python -m pip install --upgrade pip
+python -m pip install playwright
+python -m playwright install --with-deps chromium
+```
+
+From the repository root, use the same Python environment for the optional DOM
+checks. Unset the executable override to select Playwright's own browser:
+
+```bash
+unset WV_PUBLICATION_CHROMIUM
+WV_PUBLICATION_BROWSER=1 \
     python3 ci/tests/test-vigilia-processing.py \
     PublicationTests.test_interactive_tables_curves_and_static_fallback \
     PublicationTests.test_portable_media_assets_relocate_and_package
@@ -477,9 +492,16 @@ file navigation. Neither test sends media to a remote host. For manual acceptanc
 open an interactive signal dossier, select expected/observed curves, sort a
 numerical column, filter rows, zoom/pan, reset and check that recorded verdicts
 remain unchanged. Open a dossier containing media and check shared seek/playback
-in the browser used for deployment.
+in the browser used for deployment. Use `deactivate` when finished with the
+virtual environment. Set `WV_PUBLICATION_CHROMIUM` only to deliberately select
+a different installed Chromium executable. See the [Playwright Python browser
+installation reference](https://playwright.dev/python/docs/browsers).
 
 ## Signal processing demonstration
+
+For the full pass/fault/recovery lifecycle, including the specification manual,
+interactive dossier, validation and packaging, see the executable
+[signal-processing tutorial](tutorials/signal-processing-verification.md).
 
 The checked-in [signal example](../examples/signal-processing/) produces two
 reference figures, three observed figures (including a residual), four
