@@ -67,6 +67,93 @@ def number(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
+def validate_parameters(journal):
+    """Validate opt-in typed values against the recorded, expanded argv.
+
+    A binding is a planned slot, not proof the operation ran. A reference
+    run does not execute comparison/observed-only bindings; partial failures
+    can leave operations unexecuted.
+    """
+    if "parameters" not in journal:
+        return
+    parameters = journal["parameters"]
+    require(isinstance(parameters, dict) and set(parameters) == {"processing"},
+            "invalid processing parameter namespace")
+    entries = parameters["processing"]
+    require(isinstance(entries, dict) and bool(entries), "missing processing parameter declarations")
+    by_operation = {}
+    for step in journal["steps"]:
+        by_operation.setdefault((step["kind"], step["name"]), []).append(step)
+    seen_slots = set()
+
+    def text(value):
+        return isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f]", value)
+
+    def numeric(value, kind):
+        return (type(value) is int and abs(value) <= 9007199254740991
+                if kind == "integer" else number(value))
+
+    for name, entry in entries.items():
+        require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name) and isinstance(entry, dict),
+                "invalid processing parameter identity")
+        required = {"type", "value", "argument", "bindings"}
+        require(required <= set(entry) <= required | {"minimum", "maximum", "choices", "unit", "description"},
+                "invalid processing parameter fields")
+        kind, value, arg = (entry[key] for key in ("type", "value", "argument"))
+        require(kind in ("integer", "number", "boolean", "string", "enum") and text(arg),
+                "invalid typed processing parameter")
+        for field in ("unit", "description"):
+            require(field not in entry or text(entry[field]), "invalid parameter metadata")
+        if kind in ("integer", "number"):
+            require(numeric(value, kind), "invalid numeric parameter value")
+            require(re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", arg)
+                    and numeric(json.loads(arg), kind) and json.loads(arg) == value,
+                    "numeric parameter argument disagrees with value")
+            for field in ("minimum", "maximum"):
+                if field in entry:
+                    bound = entry[field]
+                    require(numeric(bound, kind) and (bound <= value if field == "minimum" else value <= bound),
+                            "parameter value violates bounds")
+        else:
+            require(not ({"minimum", "maximum"} & set(entry)), "nonnumeric parameter has bounds")
+            if kind == "boolean":
+                require(type(value) is bool and arg == ("true" if value else "false"),
+                        "boolean parameter argument disagrees with value")
+            else:
+                require(text(value) and arg == value, "text parameter argument disagrees with value")
+        if kind == "enum":
+            choices = entry.get("choices")
+            require(isinstance(choices, list) and bool(choices) and all(text(c) for c in choices)
+                    and len(set(choices)) == len(choices) and value in choices, "invalid parameter choices")
+        else:
+            require("choices" not in entry, "non-enum parameter has choices")
+
+        bindings = entry["bindings"]
+        require(isinstance(bindings, list) and bool(bindings), "unused processing parameter")
+        for binding in bindings:
+            require(isinstance(binding, dict) and set(binding) == {"kind", "name", "argv_index", "reference"},
+                    "invalid parameter binding")
+            operation, identity, index, reference = (binding[k] for k in ("kind", "name", "argv_index", "reference"))
+            require(operation in ("derivation", "comparison")
+                    and isinstance(identity, str) and re.fullmatch(r"[A-Za-z0-9._-]+", identity)
+                    and identity not in (".", "..") and type(index) is int and index >= 1
+                    and type(reference) is int and reference in (0, 1)
+                    and (operation != "comparison" or not reference), "invalid parameter binding target")
+            slot = (operation, identity, index)
+            require(slot not in seen_slots, "duplicate parameter binding slot")
+            seen_slots.add(slot)
+            steps = by_operation.get(slot[:2], [])
+            require(len(steps) <= 1, "ambiguous parameter binding step")
+            if journal["mode"] == "reference" and not reference:
+                require(not steps, "observed-only parameter binding executed during reference derivation")
+            if journal["status"] == "passed" or (journal["status"] == "completed" and reference):
+                require(bool(steps), "required parameter binding step is absent")
+            if steps:
+                argv = steps[0]["argv"]
+                require(index < len(argv) and argv[index] == arg,
+                        "parameter binding disagrees with recorded argv")
+
+
 def validate_record(base, path, *, require_snapshots=False):
     """Check one case. External paths and executable paths are never followed."""
     base = Path(base).resolve()
@@ -179,6 +266,7 @@ def validate_record(base, path, *, require_snapshots=False):
     elif status != "error":
         require(bool(comparisons) and ("failed" in comparisons) == (status == "failed"),
                 "case verdict disagrees with comparisons")
+    validate_parameters(journal)
     records = journal.get("records")
     require(isinstance(records, dict) and set(records) <= {"artifacts", "comparisons"}, "invalid processing record links")
     require(status not in ("passed", "completed") or "artifacts" in records, "missing completed artifact index")

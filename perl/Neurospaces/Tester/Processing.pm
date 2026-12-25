@@ -6,6 +6,8 @@ use strict;
 use warnings;
 use File::Basename qw(basename dirname);
 use JSON::PP ();
+use POSIX ();
+use Scalar::Util qw(isdual);
 use File::Temp qw(tempfile);
 use Cwd ();
 use Digest::SHA ();
@@ -19,6 +21,148 @@ sub identifier {
     my ($value) = @_;
     return defined($value) && !ref($value)
         && $value =~ /\A[A-Za-z0-9._-]+\z/ && $value ne '.' && $value ne '..';
+}
+
+# D9a: the declaration is the value source. A binding occupies one argv slot;
+# it cannot change the program, artifact identity, paths or template syntax.
+# No caller overrides are accepted until parameter-indexed references exist.
+sub _parameter_text {
+    my ($value, $where) = @_;
+    die "$where must be a scalar without control characters\n"
+        unless defined($value) && !ref($value) && $value !~ /[\x00-\x1f\x7f]/;
+    return join('', $value);
+}
+
+sub _parameter_number {
+    my ($value, $integer, $where) = @_;
+    my $text = _parameter_text($value, $where);
+    die "$where must be a finite " . ($integer ? 'integer' : 'number') . "\n"
+        unless $text =~ /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z/
+            && (!$integer || $text =~ /\A-?(?:0|[1-9][0-9]*)\z/);
+    my $number = 0 + $text;
+    (my $mantissa = $text) =~ s/[eE].*\z//;
+    die "$where is outside the supported numeric range\n"
+        unless POSIX::isfinite($number) && (!$integer || abs($number) <= 9007199254740991)
+            && ($number != 0 || $mantissa !~ /[1-9]/);
+    return $number;
+}
+
+sub _parameter_declaration {
+    my ($name, $spec) = @_;
+    my $where = "parameter processing.$name";
+    die "$where must be a mapping\n" unless ref($spec) eq 'HASH';
+    my %allowed = map { $_ => 1 } qw(type default minimum maximum choices unit description);
+    die "$where has an unknown field\n" if grep { !$allowed{$_} } keys %$spec;
+    my $type = _parameter_text($spec->{type}, "$where type");
+    die "$where has an unsupported type\n" unless $type =~ /\A(?:integer|number|boolean|string|enum)\z/;
+    die "$where requires a default\n" unless exists($spec->{default});
+    my %entry = (type => $type, bindings => []);
+    for my $field (qw(unit description)) {
+        $entry{$field} = _parameter_text($spec->{$field}, "$where $field") if exists($spec->{$field});
+    }
+    my $value = $spec->{default};
+    my $argument;
+    if ($type eq 'integer' || $type eq 'number') {
+        $value = _parameter_number($value, $type eq 'integer', "$where default");
+        for my $bound (qw(minimum maximum)) {
+            next unless exists $spec->{$bound};
+            $entry{$bound} = _parameter_number($spec->{$bound}, $type eq 'integer', "$where $bound");
+            die "$where default violates $bound\n" if $bound eq 'minimum' ? $value < $entry{$bound} : $value > $entry{$bound};
+        }
+        $argument = JSON::PP->new->allow_nonref->encode($value);
+    } elsif ($type eq 'boolean') {
+        # YAML::PP may return 1/0 or Perl's dual-valued false.
+        if (JSON::PP::is_bool($value) || (defined($value) && !ref($value)
+                && !length($value) && isdual($value))) {
+            $value = $value ? JSON::PP::true : JSON::PP::false;
+        } elsif (defined($value) && !ref($value) && $value =~ /\A(?:true|false|1|0)\z/) {
+            $value = ($value eq 'true' || $value eq '1') ? JSON::PP::true : JSON::PP::false;
+        } else {
+            die "$where default must be boolean (true or false)\n";
+        }
+        $argument = $value ? 'true' : 'false';
+    } else {
+        $value = _parameter_text($value, "$where default");
+        $argument = $value;
+        if ($type eq 'enum') {
+            die "$where requires a nonempty choices list\n"
+                unless ref($spec->{choices}) eq 'ARRAY' && @{$spec->{choices}};
+            my %seen;
+            my @choices = map { _parameter_text($_, "$where choice") } @{$spec->{choices}};
+            die "$where has duplicate choices\n" if grep { $seen{$_}++ } @choices;
+            die "$where default is not a declared choice\n" unless $seen{$value};
+            $entry{choices} = \@choices;
+        }
+    }
+    die "$where bounds require a numeric type\n"
+        if ($type ne 'integer' && $type ne 'number') && (exists($spec->{minimum}) || exists($spec->{maximum}));
+    die "$where choices require enum type\n" if $type ne 'enum' && exists($spec->{choices});
+    $entry{value} = $value;
+    $entry{argument} = join('', $argument);
+    return \%entry;
+}
+
+sub bind_parameters {
+    my ($conversion) = @_;
+    return ($conversion, undef) unless exists $conversion->{parameters};
+    my $declared = $conversion->{parameters};
+    die "conversion.parameters must contain only a nonempty processing namespace\n"
+        unless ref($declared) eq 'HASH' && keys(%$declared) == 1
+            && ref($declared->{processing}) eq 'HASH' && keys %{$declared->{processing}};
+    die "typed parameters require an inline chain or graph\n"
+        unless ref($conversion->{graph}) eq 'ARRAY' || ref($conversion->{chain}) eq 'ARRAY';
+    my %parameters;
+    for my $name (sort keys %{$declared->{processing}}) {
+        die "invalid processing parameter name '$name'\n" unless $name =~ /\A[A-Za-z][A-Za-z0-9_-]*\z/;
+        $parameters{$name} = _parameter_declaration($name, $declared->{processing}{$name});
+    }
+    my %copy = %$conversion;
+    for my $field (qw(graph chain comparisons)) {
+        next unless exists $copy{$field};
+        die "conversion.$field must be a list\n" unless ref($copy{$field}) eq 'ARRAY';
+        my @entries;
+        for my $item (@{$copy{$field}}) {
+            die "conversion.$field entry must be a mapping\n" unless ref($item) eq 'HASH';
+            my %entry = %$item;
+            if (ref($entry{args}) eq 'ARRAY') {
+                my @args;
+                for my $arg (@{$entry{args}}) {
+                    if (ref($arg) eq 'HASH') {
+                        die "parameter binding must be a mapping with only parameter: processing.NAME\n"
+                            unless keys(%$arg) == 1 && defined($arg->{parameter}) && !ref($arg->{parameter})
+                                && $arg->{parameter} =~ /\Aprocessing\.([A-Za-z][A-Za-z0-9_-]*)\z/;
+                        my $name = $1;
+                        my $param = $parameters{$name} or die "unknown processing parameter '$name'\n";
+                        die "parameter binding requires a valid operation name\n" unless identifier($entry{name});
+                        push @{$param->{bindings}}, {
+                            kind => $field eq 'comparisons' ? 'comparison' : 'derivation',
+                            name => $entry{name}, argv_index => scalar(@args) + 1,
+                            reference => ($field ne 'comparisons' && !$entry{observed_only}) ? 1 : 0,
+                        };
+                        # Existing interpolation is single-pass. Escape braces
+                        # so parameter data cannot introduce a second template.
+                        my $literal = $param->{argument};
+                        $literal =~ s/([{}])/$1$1/g;
+                        push @args, $literal;
+                    } else {
+                        push @args, $arg;
+                    }
+                }
+                $entry{args} = \@args;
+            }
+            push @entries, \%entry;
+        }
+        $copy{$field} = \@entries;
+    }
+    for my $name (sort keys %parameters) {
+        die "unused processing parameter '$name'\n" unless @{$parameters{$name}{bindings}};
+    }
+    # Legacy compare arguments are not part of this declaration contract.
+    # Require explicit checkpoints for parameterized comparisons.
+    if (ref($copy{compare}) eq 'HASH' && ref($copy{compare}{args}) eq 'ARRAY') {
+        die "parameter bindings in compare.args require explicit comparisons\n" if grep { ref($_) } @{$copy{compare}{args}};
+    }
+    return (\%copy, {processing => \%parameters});
 }
 
 sub relative_path {
@@ -395,6 +539,7 @@ sub provenance_begin {
         record => { schema_version => 1, mode => $args{mode}, case => $args{case},
             run_id => $args{run_id}, assertion_id => $args{assertion_id},
             ($reference_source ? (source_revision => $reference_source) : ()),
+            ($args{parameters} ? (parameters => $args{parameters}) : ()),
             external_inputs => $retention, status => 'running',
             started_at_epoch => Time::HiRes::time(), working_directory => Cwd::getcwd(), steps => [], records => {}, declared_inputs => {}, declared_input_paths => $declared },
         declared_paths => $declared };

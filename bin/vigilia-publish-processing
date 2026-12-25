@@ -529,6 +529,29 @@ def comparison_html(observed, reference, assets=None, interactive=False):
     return ''.join(result)
 
 
+def parameters_html(case):
+    entries = case.record.get('parameters', {}).get('processing', {})
+    if not entries:
+        return ''
+    rows = []
+    executed = {(step['kind'], step['name']) for step in case.record['steps']}
+    for name, entry in sorted(entries.items()):
+        targets = ', '.join(
+            f"{b['kind']} {b['name']} (argv[{b['argv_index']}], "
+            + ('recorded' if (b['kind'], b['name']) in executed else 'not run') + ')'
+            for b in entry['bindings'])
+        constraints = {k: entry[k] for k in ('minimum', 'maximum', 'choices') if k in entry}
+        rows.append('<tr>' + ''.join('<td>' + esc(value) + '</td>' for value in (
+            'processing.' + name, entry['type'], text_json(entry['value']),
+            entry.get('unit', ''), entry.get('description', ''), text_json(constraints), targets)) + '</tr>')
+    return ('<details open><summary>Recorded typed processing parameters</summary>'
+            '<p>Declared values and argument bindings for this record; not editable. '
+            'A not-run operation has no execution evidence.</p>'
+            '<div class="scroll"><table><tr><th>Parameter</th><th>Type</th><th>Value</th>'
+            '<th>Unit</th><th>Description</th><th>Constraints</th><th>Binding</th></tr>'
+            + ''.join(rows) + '</table></div></details>')
+
+
 def operations_html(case):
     if not case:
         return ''
@@ -606,6 +629,10 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
             out.append(comparison_html(obs, ref, assets, interactive))
         else:
             out.append('<p class="missing">No linked observed processing record. This does not establish a pass, failure or skip.</p>')
+        if ref and obs and ref.record.get('parameters') != obs.record.get('parameters'):
+            out.append('<p class="missing">Reference and observed parameter records differ or one is absent. '
+                       'The separate reference derivation does not establish applicability to the observed '
+                       'configuration. The native verdict and exact consumed benchmarks are unchanged.</p>')
         out.append('<h3>Artifact inventory</h3>')
         identities = sorted(set(ref.artifacts if ref else ()) | set(obs.artifacts if obs else ()))
         if not identities:
@@ -617,7 +644,7 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
                        (obs.artifact(identity, assets, interactive) if obs else '<p>No observed record.</p>') + '</div></div></article>')
         for label, item in (('Reference', ref), ('Observed', obs)):
             if item:
-                out.append('<h3>' + label + ' processing details</h3>' + operations_html(item))
+                out.append('<h3>' + label + ' processing details</h3>' + parameters_html(item) + operations_html(item))
         out.append('</section>')
     out.append('<footer><p>Publication is not access control. Review content before distribution; the original evidence remains authoritative.</p></footer>')
     if interactive:

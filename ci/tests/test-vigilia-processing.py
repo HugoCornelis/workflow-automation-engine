@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D0–D7: exercise production processing, artifact identities and assertion lifecycle."""
+"""D0–D9a: exercise production processing, artifact identities and assertion lifecycle."""
 
 import json
 import os
@@ -700,6 +700,213 @@ class GraphTests(unittest.TestCase):
     def test_graph_missing_named_acquisition_refused(self):
         self.c['actual']['fetch'].pop()
         self.invalid('missing graph source')
+
+
+class ParameterTests(unittest.TestCase):
+    @staticmethod
+    def configure(f, graph=True):
+        c = graph_fixture(f) if graph else f.test['conversion']
+        literal = '<script>alert(1)</script> {output} $(touch NEVER-CREATED); *'
+        c['parameters'] = {'processing': {
+            'count': {'type': 'integer', 'default': 4, 'minimum': 1, 'maximum': 8},
+            'rate': {'type': 'number', 'default': 1.25, 'minimum': 0, 'unit': 'Hz'},
+            'enabled': {'type': 'boolean', 'default': False},
+            'label': {'type': 'string', 'default': literal, 'description': 'Literal data'},
+            'mode': {'type': 'enum', 'default': 'fast', 'choices': ['fast', 'slow']},
+        }}
+        args = [{'parameter': 'processing.' + name} for name in c['parameters']['processing']]
+        if graph:
+            c['graph'][2]['args'].extend(args)
+            c['comparisons'][1]['args'].append({'parameter': 'processing.enabled'})
+            c['graph'][1]['args'].append({'parameter': 'processing.label'})
+        else:
+            c['chain'][0]['args'].extend(args)
+        return c, literal
+
+    def valid(self, *args):
+        p = run([ROOT / 'bin/vigilia-validate-processing', *args])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_graph_and_chain_record_literal_typed_arguments(self):
+        for graph in (True, False):
+            with self.subTest(graph=graph), tempfile.TemporaryDirectory() as work:
+                f = Fixture(Path(work))
+                c, literal = self.configure(f, graph)
+                # Record actual child argv as well as native provenance; no
+                # shell invocation or template rescanning may change data.
+                target = 'fixture-split' if graph else 'fixture-copy'
+                f.executable(target, '#!/usr/bin/env python3\n'
+                    'import json, os, shutil, sys\n'
+                    'from pathlib import Path\n'
+                    'shutil.copyfile(sys.argv[1], sys.argv[2])\n'
+                    + ('shutil.copyfile(sys.argv[1], sys.argv[3])\n' if graph else '') +
+                    f'Path(os.environ["VIGILIA_PROCESSING_ROOT"], "child-argv").write_text(json.dumps(sys.argv[{4 if graph else 3}:]))\n')
+                original = json.dumps(c, sort_keys=True)
+                f.offline(derive=True)
+                ref, = (f.base / 'derived-and-generated').rglob('processing-provenance.json')
+                self.valid(f.base, '--reference', ref.relative_to(f.base))
+                reference = json.loads(ref.read_text())
+                expected = ['4', '1.25', 'false', literal, 'fast']
+                self.assertEqual(json.loads((f.base / 'child-argv').read_text()), expected)
+                ProcessingTests.check_outcome(self._checker(f), 'passed')
+                self.assertEqual(json.dumps(c, sort_keys=True), original)
+                self.valid(f.report)
+                observed, = f.report.rglob('processing-provenance.json')
+                record = json.loads(observed.read_text())
+                parameters = record['parameters']['processing']
+                self.assertEqual(record['parameters'], reference['parameters'])
+                self.assertIs(type(parameters['count']['value']), int)
+                self.assertIs(type(parameters['rate']['value']), float)
+                self.assertIs(parameters['enabled']['value'], False)
+                self.assertEqual(parameters['label']['value'], literal)
+                self.assertEqual(next(s for s in record['steps'] if s['name'] == ('split' if graph else 'normalized'))['argv'][-5:], expected)
+                # Publication reads retained data only and escapes markup.
+                output = f.base / 'publication'
+                p = run([ROOT / 'bin/vigilia-publish-processing', '--report', f.report,
+                         '--reference-base', f.base, '--output-directory', output])
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                html = (output / 'index.html').read_text()
+                self.assertIn('Recorded typed processing parameters', html)
+                self.assertIn('processing.rate', html)
+                self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', html)
+                self.assertNotIn('<script>alert(1)</script>', html)
+                if graph:
+                    self.assertIn('comparison residual (argv[4], not run)', html)
+                    self.assertIn('comparison residual (argv[4], recorded)', html)
+
+    @staticmethod
+    def _checker(f):
+        checker = ProcessingTests()
+        checker.fixture = f
+        return checker
+
+    def test_invalid_declarations_refused_before_acquisition(self):
+        variants = [
+            (lambda c: c['parameters']['processing']['count'].update(default=9), 'violates maximum'),
+            (lambda c: c['parameters']['processing']['rate'].update(default='NaN'), 'finite number'),
+            (lambda c: c['parameters']['processing']['rate'].update(default='1e9999'), 'numeric range'),
+            (lambda c: c['parameters']['processing']['rate'].update(default='1e-9999'), 'numeric range'),
+            (lambda c: c['parameters']['processing']['count'].update(default=1.5), 'finite integer'),
+            (lambda c: c['parameters']['processing']['enabled'].update(default='maybe'), 'must be boolean'),
+            (lambda c: c['parameters']['processing']['mode'].update(choices=['slow']), 'not a declared choice'),
+            (lambda c: c['parameters']['processing']['mode'].update(choices=['fast', 'fast']), 'duplicate choices'),
+            (lambda c: c['parameters']['processing']['label'].update(default='bad\x00value'), 'control characters'),
+            (lambda c: c['parameters']['processing']['label'].update(minimum=1), 'bounds require'),
+            (lambda c: c['parameters']['processing']['count'].update(unknown=1), 'unknown field'),
+            (lambda c: c['parameters'].update(application={}), 'only a nonempty processing namespace'),
+            (lambda c: c['graph'][2]['args'].append({'parameter': 'processing.missing'}), 'unknown processing parameter'),
+            (lambda c: c['graph'][2]['args'].append({'parameter': 'processing.count', 'extra': 1}), 'binding must be'),
+            (lambda c: c['parameters']['processing'].update(unused={'type': 'string', 'default': 'x'}), 'unused processing parameter'),
+        ]
+        for change, message in variants:
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as work:
+                f = Fixture(Path(work)); c, _ = self.configure(f)
+                change(c)
+                self._checker(f).check_outcome('error', message)
+                self.assertFalse(f.marker.exists())
+                self.assertFalse((f.report / 'timeline-actual').exists())
+
+    def test_validator_refuses_parameter_and_binding_tampering(self):
+        import copy
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); self.configure(f)
+            f.offline(derive=True); f.offline()
+            path, = f.report.rglob('processing-provenance.json')
+            record = json.loads(path.read_text())
+            self.valid(f.report)
+            for change in (
+                lambda p: p['count'].update(value=3),
+                lambda p: p['count'].update(maximum=3),
+                lambda p: p['enabled'].update(value=0),
+                lambda p: p['mode'].update(choices=['slow']),
+                lambda p: p['label'].update(argument='forged'),
+                lambda p: p['count']['bindings'][0].update(argv_index=1),
+                lambda p: p['count']['bindings'][0].update(name='absent'),
+                lambda p: p['count']['bindings'].append(copy.deepcopy(p['count']['bindings'][0])),
+            ):
+                damaged = copy.deepcopy(record)
+                change(damaged['parameters']['processing'])
+                path.write_text(json.dumps(damaged))
+                p = run([ROOT / 'bin/vigilia-validate-processing', f.report])
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn('parameter', p.stderr)
+
+    def test_publication_distinguishes_different_reference_parameter_records(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); c, _ = self.configure(f)
+            f.offline(derive=True)
+            c['parameters']['processing']['label']['default'] = 'another declared label'
+            # The fixture ignores this label for its measured value. Runtime
+            # comparisons still use the existing benchmark. No applicability
+            # claim is made for the separately produced reference record.
+            self._checker(f).check_outcome('passed')
+            output = f.base / 'publication'
+            p = run([ROOT / 'bin/vigilia-publish-processing', '--report', f.report,
+                     '--reference-base', f.base, '--output-directory', output])
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            html = (output / 'index.html').read_text()
+            self.assertIn('Reference and observed parameter records differ', html)
+            self.assertIn('Native assertion outcome: passed', html)
+
+    def test_reference_declared_bindings_need_not_all_execute(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); self.configure(f)
+            f.offline(derive=True)
+            record, = (f.base / 'derived-and-generated').rglob('processing-provenance.json')
+            self.valid(f.base, '--reference', record.relative_to(f.base))
+            data = json.loads(record.read_text())
+            self.assertTrue(any(b['reference'] == 0 for b in data['parameters']['processing']['label']['bindings']))
+            self.assertFalse(any(s['name'] == 'diagnose' for s in data['steps']))
+
+
+    def test_parameter_inspector_does_not_execute_and_invalidates_stale_output(self):
+        start = SOURCE.index('package Heterarch::Test::Output::Formatter::Domains;')
+        formatter = SOURCE[start:SOURCE.index('package Heterarch::Test::Output::Formatter::YAML::Modules;', start)]
+        driver = r'''
+use strict;
+use warnings;
+use JSON::PP;
+use Neurospaces::Tester::Processing ();
+our $global_config = { reporting_directory => $ENV{VIGILIA_PROCESSING_ROOT} };
+our $global_processing_case_collisions = {};
+our $global_conversion_chains = {};
+our $global_conversion_type_2_package = {};
+my $global_test_report = {};
+''' + PACKAGES + '\npackage main;\n' + function('_resolve_conversion_object') + '\n' + formatter + r'''
+package Heterarch::Test::Output::Summarizer;
+sub ex_cd_start { die 'unexpected runtime command startup' }
+package ParameterReporter;
+sub report_message_info_no_rulers { print $_[2] }
+package ParameterContext;
+sub get_module_definition { return {name => 'example.module.yml'} }
+package main;
+my $obj = bless { execution_context => bless({reporter => bless({}, 'ParameterReporter')}, 'ParameterContext') },
+    'Heterarch::Test::Output::Formatter::Parameters';
+$obj->ex_cd_start();
+my $conversion = JSON::PP::decode_json(do { local $/; <STDIN> });
+my $result = $obj->ex_ct_run({name => 'selected', conversion => $conversion});
+$obj->ex_terminate();
+if ($result->{error}) { print STDERR $result->{error}; exit 1 }
+'''
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); c, _ = self.configure(f)
+            manifest = f.base / 'processing-parameters.json'
+            def invoke():
+                return run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], env=f.env, data=json.dumps(c))
+            p = invoke()
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            data = json.loads(manifest.read_text())
+            self.assertEqual(data['schema_version'], 1)
+            case, = data['cases']
+            self.assertEqual(case['case'], 'example.module/selected')
+            self.assertIs(case['parameters']['processing']['enabled']['value'], False)
+            self.assertFalse(f.marker.exists())
+            self.assertFalse((f.base / 'derived-and-generated').exists())
+            c['parameters']['processing']['count']['default'] = 999
+            p = invoke()
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertFalse(manifest.exists())
+            self.assertFalse(f.marker.exists())
 
 
 class ProvenanceTests(unittest.TestCase):
@@ -1475,6 +1682,46 @@ class NativeTests(unittest.TestCase):
             p = f.cli('--config-filename', f.config, '--show-domains', '--output-html')
             self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertFalse(f.observed.exists())
+
+    def test_native_parameter_selection_and_validation(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work))
+            c, _ = ParameterTests.configure(f)
+            f.write_spec()
+            spec_path = f.specs / 'case.module.yml'
+            spec = json.loads(spec_path.read_text().split('\n', 1)[1])
+            import copy
+            excluded = copy.deepcopy(spec['command_definitions'][0]['command_tests'][0])
+            excluded['name'] = 'excluded'; excluded['tags'] = ['other']
+            excluded['conversion']['parameters']['processing']['count']['default'] = 999
+            spec['command_definitions'][0]['command_tests'].append(excluded)
+            spec_path.write_text('---\n' + json.dumps(spec) + '\n')
+            f.observed.unlink()
+            report = f.base / 'inspection'
+            manifest = report / 'processing-parameters.json'
+            opts = ('--config-filename', f.config, '--show-parameters', '--reporting-directory', report)
+            p = f.cli(*opts, '--tag-query', 'runtime')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn('Processing parameters:', p.stdout)
+            case, = json.loads(manifest.read_text())['cases']
+            self.assertEqual(case['case'], 'case.module/case')
+            self.assertIs(case['parameters']['processing']['enabled']['value'], False)
+            self.assertFalse(f.marker.exists())
+            self.assertFalse(f.observed.exists())
+            self.assertFalse((report / 'results.jsonl').exists())
+            self.assertTrue((report / 'report.yml').is_file())
+            p = f.cli(*opts)
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse(manifest.exists())
+            p = f.cli(*opts, '--tag-query', 'absent')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertEqual(json.loads(manifest.read_text())['cases'], [])
+            p = f.cli(*opts, '--show-domains')
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            p = f.cli(*opts, '--output-html')
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse(f.observed.exists())
+            self.assertFalse(f.marker.exists())
 
     def test_native_graph(self):
         with tempfile.TemporaryDirectory() as work:

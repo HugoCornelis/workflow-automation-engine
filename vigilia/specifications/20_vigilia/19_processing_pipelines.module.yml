@@ -21,6 +21,8 @@ documentation:
     relocation, optional external snapshots and independent evidence sealing.
     Verify read-only multi-artifact publication, selected case identities,
     exact consumed benchmarks, missing/failed outputs and safe bounded previews.
+    Validate typed processing parameters, literal argument bindings, selection,
+    retained reference/observed values and read-only publication.
 command_definitions:
   - description: Verify reusable processing utilities and legacy comparison boundaries
     command: python3 ci/tests/test-vigilia-process-utilities.py

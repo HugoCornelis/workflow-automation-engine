@@ -90,6 +90,7 @@ my $option_show_command_tests;
 my $option_show_domains;
 my $option_show_images;
 my $option_show_modules;
+my $option_show_parameters;
 my $option_tags = [];
 my $option_tag_query;
 my $global_tag_query_ast;
@@ -179,6 +180,7 @@ options:
     --show-domains               Show the processing domains of selected test specifications.
     --show-images                Show the docker images and containers that are referenced by the test harnesses.
     --show-modules               Show the selected test modules and their descriptions.
+    --show-parameters            Show typed processing parameters of selected test specifications.
     --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
     --tag-query                  Boolean tag expression: NOT, AND, OR and parentheses (cannot be combined with --tags).
     --timeout-multiplier         Multiply all timeout values with this constant.
@@ -239,6 +241,7 @@ options:
 					    "show-domains!" => \$option_show_domains,
 					    "show-images!" => \$option_show_images,
 					    "show-modules!" => \$option_show_modules,
+					    "show-parameters!" => \$option_show_parameters,
 					    "tags=s" => $option_tags,
 					    "tag-query=s" => \$option_tag_query,
 					    "timeout-multiplier=s" => \$option_timeout_multiplier,
@@ -699,11 +702,13 @@ sub parse_options
 	die "$0: *** Error --console-type should specify one of " . (join ", ", sort keys %$Heterarch::Test::Reporting::console_types) . ".";
     }
 
-    if ($option_show_domains && (defined($option_output) || $option_output_html || $option_output_latex
+    die "$0: --show-domains and --show-parameters are mutually exclusive\n"
+        if $option_show_domains && $option_show_parameters;
+    if (($option_show_domains || $option_show_parameters) && (defined($option_output) || $option_output_html || $option_output_latex
         || $option_output_pdf || $option_output_figures || $option_show_command_descriptions
         || $option_show_command_tests || $option_show_images || $option_show_modules || $option_images_clean))
     {
-        die "$0: --show-domains cannot be combined with other output or image cleanup options\n";
+        die "$0: " . ($option_show_domains ? "--show-domains" : "--show-parameters") . " cannot be combined with other output or image cleanup options\n";
     }
 
     if (not defined $option_output)
@@ -738,6 +743,11 @@ sub parse_options
 
 	    $option_output = "Heterarch::Test::Output::Formatter::YAML::CommandTests";
 	}
+        elsif ($option_show_parameters)
+        {
+            $global_test_report->{output_format} = 'yaml_exit';
+            $option_output = "Heterarch::Test::Output::Formatter::Parameters";
+        }
         elsif ($option_show_domains)
         {
             $global_test_report->{output_format} = 'yaml_exit';
@@ -827,6 +837,7 @@ sub parse_options
 	   show_domains => $option_show_domains,
 	   show_images => $option_show_images,
 	   show_modules => $option_show_modules,
+	   show_parameters => $option_show_parameters,
 	   tags => $option_tags,
            tag_query => $option_tag_query,
 	   timeout_multiplier => $option_timeout_multiplier,
@@ -2814,6 +2825,8 @@ sub application_initialize_configuration_and_environment
 
     my $harness_command = shift;
 
+    die "$0: --show-parameters is an inspection option of run-tests\n"
+        if $option_show_parameters && $harness_command ne 'run-tests' && $harness_command ne 'help';
     die "$0: --show-domains is an inspection option of run-tests\n"
         if $option_show_domains && $harness_command ne 'run-tests' && $harness_command ne 'help';
 
@@ -14999,7 +15012,7 @@ sub ex_ct_run
     if ($error)
     {
         $self->{processing_selection_error} = 1;
-        return { error => "processing domain inspection: $error" };
+        return { error => "processing " . ($self->isa("Heterarch::Test::Output::Formatter::Parameters") ? "parameter" : "domain") . " inspection: $error" };
     }
     local $SIG{'__DIE__'} = undef;
     my $case = eval { Neurospaces::Tester::Processing::case_mirror(
@@ -15013,6 +15026,7 @@ sub ex_ct_run
         case => $case, description => $command_test->{description} // '',
         has_actual => exists($command_test->{conversion}->{actual}) ? 1 : 0,
     };
+    $self->{parameter_cases}->{$case} = $object->{parameters} if $object->{parameters};
     my $domains = Neurospaces::Tester::Processing::domains($object->chain(), $object->{comparison_plan} || []);
     $self->{processing_domains}->{$_} = 1 for @$domains;
     if (my $graph = $object->{graph_plan})
@@ -15052,6 +15066,32 @@ sub ex_terminate
     }
     $self->{execution_context}->{reporter}->report_message_info_no_rulers(
         'message_info', "Processing domains:\n" . (@domains ? join("\n", @domains) : '(none)'));
+}
+
+
+package Heterarch::Test::Output::Formatter::Parameters;
+
+# Same selection and refusal boundary as domain discovery. Do not copy
+# typed JSON booleans to the native YAML report.
+our @ISA = ("Heterarch::Test::Output::Formatter::Domains");
+
+sub ex_terminate
+{
+    my ($self) = @_;
+    my @cases = map { +{case => $_, parameters => $self->{parameter_cases}->{$_}} }
+        sort keys %{$self->{parameter_cases} || {}};
+    my $path = "$global_config->{reporting_directory}/processing-parameters.json";
+    if (!$self->{processing_selection_error})
+    {
+        Neurospaces::Tester::Processing::write_index($path, {schema_version => 1, cases => \@cases});
+        my $json = JSON::PP->new->canonical->ascii->pretty;
+        $self->{execution_context}->{reporter}->report_message_info_no_rulers(
+            'message_info', "Processing parameters:\n" . (@cases ? $json->encode(\@cases) : '(none)'));
+    }
+    elsif (-e $path || -l $path)
+    {
+        unlink($path) or die "cannot invalidate previous parameter inspection: $!\n";
+    }
 }
 
 
@@ -17137,6 +17177,9 @@ sub _resolve_conversion_object
 
     local $SIG{'__DIE__'} = undef;
     return (undef, 'conversion must be a mapping') unless ref($conversion) eq 'HASH';
+    my $parameters;
+    my $bound = eval { ($conversion, $parameters) = Neurospaces::Tester::Processing::bind_parameters($conversion); 1; };
+    return (undef, "conversion: $@") unless $bound;
     my $type = defined $conversion->{type} ? $conversion->{type} : '';
     my $options = $conversion->{options} || {};
     return (undef, 'conversion.options must be a mapping')
@@ -17147,6 +17190,7 @@ sub _resolve_conversion_object
         my $object = eval {
             my $plan = Neurospaces::Tester::Processing::graph_plan($conversion);
             my $obj = Heterarch::Test::Conversion::Graph->new({ type => 'graph', options => $options });
+            $obj->{parameters} = $parameters if $parameters;
             $obj->{graph_plan} = $plan;
             $obj->{comparison_plan} = $plan->{comparisons};
             # Validate template keys without executing anything. Actual paths
@@ -17183,6 +17227,7 @@ sub _resolve_conversion_object
 
 	return (undef, "conversion: $@") if $@;
 
+        $object->{parameters} = $parameters if $parameters;
 	# build the chain now so a malformed chain fails here, not mid-run
 	eval { $object->{comparison_plan} = Neurospaces::Tester::Processing::comparison_plan($conversion, $object->chain()); 1; }
             or return (undef, "conversion: $@");
@@ -17597,7 +17642,7 @@ sub run_reference
         my $prefix = 'derived-and-generated' . (length($mirror) ? "/$mirror" : '');
         Neurospaces::Tester::Processing::provenance_begin(base => $base,
             path => "$prefix/processing-provenance.json", mode => 'reference',
-            case => $mirror, policy => $policy,
+            case => $mirror, policy => $policy, parameters => $self->{parameters},
             source_directory => $global_config->{tests_directory},
             protected_paths => [$input, ($self->{graph_plan} ? map { $_->{input} } values %{$self->{graph_plan}->{sources}} : ())]);
         $result = $self->run($input, $base, $mirror);
@@ -19078,7 +19123,7 @@ sub _ct_conversion_verify
     mkdir($workdir) or return $fail->("cannot create actual work directory '$workdir': $!");
     Neurospaces::Tester::Processing::provenance_begin(base => $workdir,
         path => 'processing-provenance.json', mode => 'observed', case => $mirror,
-        policy => $conversion->{provenance},
+        policy => $conversion->{provenance}, parameters => $object->{parameters},
         run_id => ($global_result_recorder ? $global_result_recorder->run_id() : undef),
         assertion_id => ($global_result_recorder ? $global_result_recorder->identity_for($command_test)->{id} : undef));
 
