@@ -1,6 +1,6 @@
 # Vigilia declarative derivation, comparison and rendering pipelines
 
-Status: architectural design and implementation audit; development roadmap D0–D8.
+Status: architectural design and implementation audit; development roadmap D0–D12 (including D7a–D7c).
 The current implementation is described separately from proposed behavior. This
 is not a new specification schema or a claim that the proposed capabilities are
 already implemented. The audit is based on the source tree corresponding to
@@ -695,7 +695,7 @@ reference-regenerating, single-renderable behavior rather than becoming an
 incompatible alias. See [the publication reference](vigilia-processing-publication.md)
 for commands, preview bounds, integrity and confidentiality boundaries.
 
-## 6. Implementation roadmap D0–D8
+## 6. Implementation roadmap D0–D12
 
 This is the next high-priority development cycle. The initial documentation and
 static audit are recorded here. D0's baseline fixture and ftrace correction
@@ -714,11 +714,18 @@ installation and both CI profiles). D6 passed local native acceptance at `733404
 isolated domain-inspection fixture correction. Selective intermediate pruning and
 transactional reference adoption remain follow-up work.
 D7 supplies a domain-neutral, read-only HTML publication command and native
-selection export; native acceptance remains required.
-Each phase should be delivered as reviewable Git commits, with unit tests and
-native Vigilia specifications appropriate to the change, followed by local
-smoke/regression validation and relevant hosted full-profile checks. Keep
-compatibility fixtures throughout the migration.
+selection export. The corrective serialization change at `0897cbe` passed
+all 82 native processing tests and both local CI profiles. D7a adds native
+publication workflows under the existing documentation target; native
+acceptance of the new adapters remains required. See the
+[publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
+
+Each increment should be delivered as reviewable Git commits with targeted
+unit/native tests and local smoke acceptance. The regression and full profiles
+remain unchanged and should be used at substantial merge/release milestones,
+when modifying coverage outside smoke, and for relevant hosted checks. The
+similarity of previous failure results does not make the coverage identical.
+Keep compatibility fixtures throughout the migration.
 
 | Phase | Objective | Acceptance criteria |
 | --- | --- | --- |
@@ -730,10 +737,23 @@ compatibility fixtures throughout the migration.
 | D5 | Reusable transformations and comparators | Representative filtering, quantization, statistics/binning, mathematical transforms and textual/numerical comparison with explicit policy; independent utility tests; legacy numerical comparator audit and migration plan. |
 | D6 | Preservation, provenance and reproducibility | Named artifacts and stage outcomes tied to current run/revision, hashes, retention and failure metadata; integrate independent validators and sealing without conflating integrity with correctness. |
 | D7 | Generalized rendering and publication | Multiple expected/observed/diagnostic representations, explicit media types and artifact lookup; domain-neutral read-only publication interface alongside the unchanged legacy command; align selection with native tag queries and semantic manuals. |
+| D7a | Publication process orchestration | Native documentation workflows with help, completion, literal dry-run, selected specification/manual and retained artifact publication; preserve read-only evidence and explicit destinations. |
+| D7b | Combined publications and multimedia | Portable publication directories, shared specification/artifact navigation, validated media assets and video/audio/animation playback; publication manifests, link validation and explicit packaging/deployment boundaries. |
+| D7c | Interactive retained-evidence exploration | Controlled navigation, table/curve selection, zoom, synchronized playback and other browser-local presentation controls, without invoking the application. |
 | D8 | Tutorials and end-to-end demonstrations | Executable, tagged CPU scheduling, signal/audio and statistical examples; positive, negative and recovery cases; demonstrate shared inputs, multiple comparisons, post-comparison artifacts and publication. |
+| D9 | Typed parameters | Declarative application, processing and presentation parameter namespaces; units, types, defaults, constraints, literal argument binding, inspection and recorded resolved values. |
+| D10 | Parameter-space verification | Explicit parameter sets and sweeps, parameter-indexed reference identity, independent verification records, resource limits and reproducible evidence. |
+| D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |
+| D12 | Authorized interactive execution | Explicit execution service and approved workflows, server-side parameter validation, fresh run identity, isolation, authorization and resource limits; no arbitrary commands from published HTML. |
 
 D0–D2 establish correctness and compatibility boundaries; D3–D4 extend the
-processing model; D5–D8 mature its usable applications. Provenance hooks and
+processing model; D5–D8 mature its usable applications. D9–D12 extend the
+product knowledge contract beyond publication. A presentation setting does not
+alter a recorded verdict; changing a comparison policy requires a new identifiable
+verification record, and changing application parameters may require a new
+execution and an applicable parameter-indexed, analytical or invariant-based
+reference. Exploratory execution without an applicable reference does not earn
+verification credit. Provenance hooks and
 artifact identity must be considered from D1/D2 onward, even though comprehensive
 preservation and evidence integration are D6. Avoid implementing parallelism,
 a new plugin language, an unrestricted expression evaluator or a second generic

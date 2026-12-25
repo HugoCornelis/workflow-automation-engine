@@ -91,6 +91,90 @@ benchmark is missing or differs, the page explicitly says equivalence was not
 established; it does not substitute the new reference for the consumed input.
 An observed-only diagnostic has no fabricated reference representation.
 
+## Publication through automation-workflow (D7a)
+
+The `documentation` target composes the installed/source engines and the
+independent publisher. From the workflow-vigilia source checkout, use
+`--workspace DIR` for a separate, trusted project directory; otherwise the
+current working directory is used. All other paths are absolute or relative
+to that workspace. The adapter runs the source `bin/vigilia` and
+`bin/vigilia-publish-processing`, not an unrelated executable from `PATH`.
+The project configuration and specifications must be trusted, even during
+inspection: configuration loading is not a security sandbox.
+
+| Operation | Purpose |
+| --- | --- |
+| `publication_selection` | Inspect selected domains and retain `processing-selection.json` and the native inspection report. |
+| `publication_specifications` | Generate a selected HTML specification manual. |
+| `publication_reference` | Publish existing reference derivations. |
+| `publication_verification` | Publish existing native verification evidence, including valid failed runs. |
+| `publication_combined` | Publish existing reference and observed artifacts in one D7 page. |
+| `publication_show` | Open an existing `index.html` with `xdg-open`. |
+
+Every operation requires `--output-directory`; generation requires a new
+path with an existing parent, whereas `publication_show` requires an existing
+index. No publication is implicitly opened during generation. The native HTML
+manual uses `--html-output-directory` and a temporary, separate inspection
+report; it does not overwrite the project's default HTML or report directories.
+Explicit `--reporting-directory` now takes precedence over a configured default.
+The workflow helper also refuses output below an identifiable native report or
+sealed evidence directory, including for manual and selection operations.
+
+For example, after deriving reference artifacts and verifying the signal example
+in a workspace, run the following from the engine checkout:
+
+```bash
+automation-workflow documentation publication_selection -- \
+    --workspace "$workspace" --tag-query example --output-directory selection
+
+automation-workflow documentation publication_specifications -- \
+    --workspace "$workspace" --tag-query example --output-directory manual
+
+automation-workflow documentation publication_combined -- \
+    --workspace "$workspace" --reference-base vigilia --report report-pass \
+    --selection selection/processing-selection.json \
+    --require-snapshots --output-directory publication
+
+automation-workflow documentation publication_show -- \
+    --workspace "$workspace" --output-directory publication
+```
+
+The manual and the combined artifact publication remain separate documents in
+D7a; the combined operation refers to the reference and observed processing
+representations, not a merged specification manual. For a single invocation
+with native selection instead of a retained manifest, pass `--tag-query`,
+`--tags`, `--module`, `--regex-selector` or `--select-context-path` to the
+reference, verification or combined operation. The helper performs inspection
+in a temporary directory, forwards the resulting manifest, and removes only
+that temporary directory afterward. These native selectors cannot be combined
+with `--selection` or `--case`. A supplied `--config-filename` is for native
+inspection, not for rendering retained evidence without a selection. An empty
+selection is not widened to the entire library. Without any selector, the
+publisher's existing union-of-recorded-cases behavior applies.
+
+```bash
+automation-workflow documentation publication_verification --dry-run -- \
+    --workspace "$workspace" --report report-pass --output-directory preview
+```
+
+Dry-run prints the literal scheduled helper command, with shell-quoted
+arguments, and does not create directories or invoke the engines. The helper
+passes literal argument vectors to the tools and propagates their exit status.
+It does not invoke `derive`, run an application, reseal a report, or implement
+another renderer. Successful publication of valid failed evidence remains a
+successful publication. Invalid evidence is refused by the existing independent
+publisher. The HTML specification workflow uses `extended` conciseness and
+unlimited content by default; `--concise manual` and `--content-line-limit N`
+are available. `--help` and Bash option completion are provided for each
+operation; the underlying helper also supports per-operation `--help`.
+
+The historical `documentation build*` workflows and `workflow builtin manual`
+remain unchanged. Integrated process-manual publishing, a portable combined
+specification/artifact bundle, publication-manifest/link validation, packaging,
+provider-specific deployment and controlled interactive media are later
+increments. Do not treat a successful local publication as a signed or
+confidentiality-reviewed distributable bundle.
+
 ## Selection and specification manuals
 
 The existing non-executing `vigilia --show-domains` inspector now additionally

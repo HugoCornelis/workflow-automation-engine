@@ -48,12 +48,17 @@ The same assertion may appear in several publications and in regression tests;
 its definition is maintained once. These example tags are project conventions,
 not reserved keywords. For HTML, use separate trusted configurations with
 distinct `html_output_directory` values for the same specification library,
-or retain each generated tree before generating the next view. Publication
+or explicitly override the directory with `--html-output-directory`. The
+`automation-workflow documentation publication_specifications` operation
+uses a fresh destination and a separate temporary inspection report; see the
+[publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a). Publication
 selection is not access control.
 
 Without a tag filter, generation covers the eligible unfiltered library. The
 HTML formatter writes an index and module pages under `html_output_directory`
-(default `./vigilia/html`); LaTeX and PDF use `--reporting-directory`. After HTML
+(default `./vigilia/html`, overridable by `--html-output-directory`); LaTeX
+and PDF use `--reporting-directory`. Explicit reporting-directory options
+also take precedence over a configured default. After HTML
 generation, Vigilia prints the index path and a shell-quoted `xdg-open` command.
 The index counts selected assertions, not runtime test results. Use separate
 fresh output directories when publishing different selections to avoid stale
