@@ -44,6 +44,7 @@ def parser_for():
         if mode in ('reference', 'verification', 'combined', 'dossier'):
             p.add_argument('--require-snapshots', action='store_true')
             p.add_argument('--media-assets', action='store_true')
+            p.add_argument('--interactive', action='store_true')
     return parser
 
 
@@ -165,6 +166,8 @@ def execute(args):
         command += ['--require-snapshots']
     if args.media_assets:
         command += ['--media-assets']
+    if args.interactive:
+        command += ['--interactive']
     if args.selection:
         command += ['--selection', path(args.selection)]
     for case in args.case or []:
@@ -211,6 +214,8 @@ def dossier(args, workspace, output, native, reference, report):
                 command += ['--require-snapshots']
             if args.media_assets:
                 command += ['--media-assets']
+            if args.interactive:
+                command += ['--interactive']
             code = invoke(command, workspace)
             if code:
                 return code

@@ -46,7 +46,8 @@ def _publication_options(operation):
                         '--case': 'Exact case identity (repeatable)'})
     if operation in ('reference', 'verification', 'combined', 'dossier'):
         options.update({'--require-snapshots': 'Refuse digest-only external input records',
-                        '--media-assets': 'Copy supported media assets for local playback'})
+                        '--media-assets': 'Copy supported media assets for local playback',
+                        '--interactive': 'Enable read-only browser presentation controls'})
     return options
 
 

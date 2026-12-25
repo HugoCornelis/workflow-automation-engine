@@ -235,7 +235,7 @@ class PublicationWorkflowTests(unittest.TestCase):
 
     def test_combined_native_selection_is_temporary_and_read_only(self):
         self.call('combined', '--reference-base', 'reference', '--report', 'report',
-                  '--tag-query', 'manual AND example', '--module', 'a.module.yml', '--require-snapshots')
+                  '--tag-query', 'manual AND example', '--module', 'a.module.yml', '--require-snapshots', '--interactive')
         self.assertEqual(len(self.calls), 2)
         inspection, publisher = (entry[0] for entry in self.calls)
         self.assertIn('--tag-query=manual AND example', inspection)
@@ -246,6 +246,7 @@ class PublicationWorkflowTests(unittest.TestCase):
         self.assertIn(str(self.root / 'report'), publisher)
         self.assertIn(str(self.root / 'reference'), publisher)
         self.assertIn('--require-snapshots', publisher)
+        self.assertIn('--interactive', publisher)
         self.assertFalse(Path(publisher[publisher.index('--selection') + 1]).exists())
         self.assertTrue(all(cwd == self.root for _, cwd in self.calls))
 
@@ -287,12 +288,13 @@ class PublicationWorkflowTests(unittest.TestCase):
 
 
     def test_dossier_shared_selection_manifest_and_packaging(self):
-        self.call('dossier', '--report', 'report', '--tag-query', 'example', '--media-assets')
+        self.call('dossier', '--report', 'report', '--tag-query', 'example', '--media-assets', '--interactive')
         self.assertEqual(len(self.calls), 4)
         selection, manual, processing, validation = [argv for argv, _ in self.calls]
         self.assertIn('--tag-query=example', selection)
         self.assertIn('--tag-query=example', manual)
         self.assertIn('--media-assets', processing)
+        self.assertIn('--interactive', processing)
         self.assertFalse(Path(processing[processing.index('--selection') + 1]).exists())
         self.assertIn('--create-manifest', validation)
         publication = self.root / 'publication'
@@ -673,9 +675,12 @@ class InstalledAdapterTests(unittest.TestCase):
             for directory in ('published-reference', 'published-verification', 'published-combined'):
                 self.assertIn('sample-characterization', (example / directory / 'index.html').read_text())
             publication('dossier', 'dossier', '--reference-base', 'vigilia', '--report', 'report',
-                        '--tag-query', 'example', '--media-assets', '--require-snapshots')
+                        '--tag-query', 'example', '--media-assets', '--require-snapshots', '--interactive')
             self.assertIn('Specification manual', (example / 'dossier/index.html').read_text())
-            self.assertIn('sample-characterization', (example / 'dossier/processing/index.html').read_text())
+            interactive_page = (example / 'dossier/processing/index.html').read_text()
+            self.assertIn('sample-characterization', interactive_page)
+            self.assertIn('Interactive presentation only', interactive_page)
+            self.assertIn("script-src 'sha256-", interactive_page)
             publication('validate', 'dossier')
             publication('package', 'dossier', '--archive', 'portable.zip')
             self.assertTrue((example / 'portable.zip').is_file())
