@@ -1015,6 +1015,99 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("default-src 'none'; img-src data:", page)
 
 
+    def test_portable_media_assets_relocate_and_package(self):
+        import base64
+        import wave
+        import zipfile
+        f = self.f
+        # Genuine tiny two-frame VP8 WebM and animated GIF fixtures; no encoder
+        # or third-party media library is needed by the regression suite.
+        media = {
+            'clip.webm': base64.b64decode(
+                'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAIXEU2bdLpNu4tTq4QVSalmU6yB'
+                'oU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggIB7AEAAAAAAABZAAAAAAAAAAAAAAAA'
+                'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+                'AAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAj0AAAAAAABZU'
+                'rmvIrgEAAAAAAAA/14EBc8WIP30Bjosj7SycgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QdzWUA4JCwgRC6gRCa'
+                'gQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIP30Bjosj7Sxn'
+                'yKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAw'
+                'MDAwMAAfQ7Z12eeBAKO9gQAAgPACAJ0BKhAAEAAARwiFhYiFhIgCAgJ1qgP4A/oCDU0YAP79bvP/45k3MMT/jm3/'
+                '8WE8DijI//FRAKOVgQH0ALEBAAUQrAAYABhYL/QACAAAHFO7a5G7j7OBALeK94EB8YIBo/CBAw=='),
+            'animation.gif': base64.b64decode('R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBMgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7'),
+        }
+        with wave.open(str(f.base / 'tone.wav'), 'wb') as sound:
+            sound.setnchannels(1)
+            sound.setsampwidth(1)
+            sound.setframerate(8000)
+            sound.writeframes(bytes([128, 160, 128, 96]) * 100)
+        media['tone.wav'] = (f.base / 'tone.wav').read_bytes()
+        for name, contents in media.items():
+            (f.base / name).write_bytes(contents)
+        conversion = f.test['conversion']
+        conversion['provenance'] = {'inputs': {name: str(f.base / name) for name in media}}
+        for name, mime in [('clip.webm', 'video/webm'), ('animation.gif', 'image/gif'), ('tone.wav', 'audio/wav')]:
+            stem, ext = name.split('.')
+            conversion['chain'].append({'name': stem, 'program': 'fixture-copy',
+                'args': [str(f.base / name), '{output}'], 'produces': stem, 'extension': ext,
+                'render': {'media_type': mime}})
+        self.generate()
+        before = f.marker.read_bytes()
+        p = run([ROOT / 'bin/vigilia-evidence', 'seal', f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        page = self.publish('--reference-base', f.base, '--report', f.report, '--media-assets')
+        output = f.base / 'publication'
+        self.assertEqual(page.count('<video controls'), 2)
+        self.assertEqual(page.count('<audio controls'), 2)
+        self.assertIn("media-src 'self'", page)
+        assets = list((output / 'assets').iterdir())
+        self.assertEqual(len(assets), 3)  # Identical reference and observed media share files.
+        self.assertEqual({p.read_bytes() for p in assets}, set(media.values()))
+        self.assertEqual(before, f.marker.read_bytes())
+        p = run([ROOT / 'bin/vigilia-evidence', 'verify', f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        archive = f.base / 'publication.zip'
+        validator = ROOT / 'bin/vigilia-validate-publication'
+        for args in [(output,), (output, '--package', archive)]:
+            p = run([validator, *args])
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        relocated = f.base / 'relocated-publication'
+        with zipfile.ZipFile(archive) as zipped:
+            zipped.extractall(relocated)
+        p = run([validator, relocated])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        changed = next((relocated / 'assets').iterdir())
+        changed.write_bytes(b'changed')
+        self.assertEqual(run([validator, relocated]).returncode, 1)
+        self.assertEqual(run([validator, output, '--package', archive]).returncode, 1)
+        self.assertEqual(run([validator, output, '--package', output / 'inside.zip']).returncode, 1)
+        self.assertFalse((output / 'inside.zip').exists())
+
+    def test_publication_manifest_refuses_broken_links_and_inventory_changes(self):
+        f = self.f
+        validator = ROOT / 'bin/vigilia-validate-publication'
+        output = f.base / 'manual'
+        (output / 'nested').mkdir(parents=True)
+        page = output / 'index.html'
+        page.write_text('<a href="nested/page.html">Manual</a>')
+        self.assertEqual(run([validator, output, '--create-manifest']).returncode, 1)
+        self.assertFalse((output / 'publication-manifest.json').exists())
+        nested = output / 'nested/page.html'
+        nested.write_text('<a href="../../reference.raw">Outside</a>')
+        self.assertEqual(run([validator, output, '--create-manifest']).returncode, 1)
+        nested.write_text('<a href="../index.html">Back</a><a href="https://example.org/">External reference</a>')
+        p = run([validator, output, '--create-manifest'])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(run([validator, output, '--create-manifest']).returncode, 1)
+        self.assertEqual(run([validator, output]).returncode, 0)
+        extra = output / 'extra.txt'
+        extra.write_text('unlisted')
+        self.assertEqual(run([validator, output]).returncode, 1)
+        extra.unlink()
+        nested.unlink()
+        nested.symlink_to(page)
+        self.assertEqual(run([validator, output]).returncode, 1)
+
+
 class DomainTests(unittest.TestCase):
     def test_domain_inspector_resolves_and_deduplicates_declared_domains(self):
         formatter_start = SOURCE.index('package Heterarch::Test::Output::Formatter::Domains;')

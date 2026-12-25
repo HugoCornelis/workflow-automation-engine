@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import runpy
 import sys
+import shutil
 
 
 # Use the same independent validation contract as evidence sealing. Neither
@@ -21,6 +22,7 @@ TOOLS = Path(__file__).resolve().parent
 VALIDATOR = runpy.run_path(str(TOOLS / 'vigilia-validate-processing'))
 METADATA = runpy.run_path(str(TOOLS / 'vigilia-validate-run-metadata'))
 EVIDENCE = runpy.run_path(str(TOOLS / 'vigilia-evidence'))
+PUBLICATION = runpy.run_path(str(TOOLS / 'vigilia-validate-publication'))
 require = VALIDATOR['require']
 parse = VALIDATOR['parse']
 safe_path = VALIDATOR['safe_path']
@@ -35,7 +37,12 @@ MEDIA = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
          '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
          '.csv': 'text/csv', '.txt': 'text/plain', '.log': 'text/plain',
          '.json': 'application/json', '.yaml': 'text/plain', '.yml': 'text/plain',
-         '.html': 'text/html', '.htm': 'text/html', '.pdf': 'application/pdf'}
+         '.html': 'text/html', '.htm': 'text/html', '.pdf': 'application/pdf',
+         '.mp4': 'video/mp4', '.webm': 'video/webm', '.wav': 'audio/wav',
+         '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg'}
+SIDECARS = {media: suffix for suffix, media in MEDIA.items()
+            if media.startswith(('video/', 'audio/')) or media in IMAGES - {'image/svg+xml'}}
+ASSET_LIMIT = 256 * 1024 * 1024
 
 
 def esc(value):
@@ -97,12 +104,49 @@ def csv_preview(data):
             ('<p class="muted">Preview limited to 20 data rows and 16 columns.</p>' if truncated else ''))
 
 
-def preview(base, entry, media=None):
+class Assets:
+    """Copy only explicitly previewable media, checking the bytes as copied."""
+    def __init__(self, directory):
+        self.directory = directory
+        self.paths = set()
+
+    def copy(self, base, entry, media):
+        sha, size = fingerprint(entry)
+        relative = f'assets/{sha}{SIDECARS[media]}'
+        if relative in self.paths:
+            # Still check the second source, rather than silently substituting bytes.
+            retained(base, entry, 0)
+            return relative
+        destination = self.directory / relative
+        destination.parent.mkdir(exist_ok=True)
+        check = hashlib.sha256()
+        count = 0
+        with safe_path(base, entry['path']).open('rb') as source, destination.open('xb') as target:
+            for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                count += len(chunk)
+                require(count <= size, 'media artifact grew while publishing')
+                check.update(chunk)
+                target.write(chunk)
+        require((check.hexdigest(), count) == (sha, size), 'media artifact changed while publishing')
+        self.paths.add(relative)
+        return relative
+
+
+def preview(base, entry, media=None, assets=None):
     sha, size = fingerprint(entry)
     media = media or MEDIA.get(Path(entry['original_path']).suffix.lower(), 'application/octet-stream')
     heading = (f'<p class="fingerprint">{esc(media)} · {size} bytes · SHA-256 <code>{sha}</code></p>')
     if entry['retention'] == 'digest-only':
         return heading + '<p class="missing">Bytes not retained (digest only).</p>'
+    if assets is not None and media in SIDECARS:
+        if size > ASSET_LIMIT:
+            return heading + '<p>Media exceeds the portable asset limit; retained in source evidence.</p>'
+        source = esc(assets.copy(base, entry, media))
+        if media in IMAGES:
+            return heading + f'<img alt="{esc(media)} artifact" src="{source}">'
+        tag = 'video' if media.startswith('video/') else 'audio'
+        return heading + (f'<{tag} controls preload="metadata"><source src="{source}" type="{esc(media)}">'
+                          f'Playback unavailable in this browser.</{tag}>')
     limit = IMAGE_LIMIT if media in IMAGES else PREVIEW_LIMIT
     data = retained(base, entry, limit)
     if size > limit:
@@ -142,7 +186,7 @@ class Case:
         self.outputs = {entry['path']: entry for step in record['steps']
                         for entry in step['outputs'].values()}
 
-    def artifact(self, identity):
+    def artifact(self, identity, assets=None):
         item = self.artifacts.get(identity)
         if item is None:
             return '<p class="missing">No recorded artifact on this side.</p>'
@@ -151,7 +195,7 @@ class Case:
         media = render.get('media_type') if isinstance(render, dict) else None
         details = {key: item[key] for key in ('node', 'input', 'inputs', 'domain', 'program', 'kind') if key in item}
         return ('<p class="muted">' + esc(item['path']) + '</p><pre>' + esc(text_json(details)) + '</pre>' +
-                preview(self.base, entry, media))
+                preview(self.base, entry, media, assets))
 
     def benchmark(self, identity):
         artifact = self.artifacts.get(identity, {})
@@ -224,7 +268,7 @@ def selection_cases(path):
     return cases
 
 
-def comparison_html(observed, reference):
+def comparison_html(observed, reference, assets=None):
     steps = {step['name']: step for step in observed.record['steps'] if step['kind'] == 'comparison'}
     # Include checkpoints that were never reached; legacy singular comparisons
     # have no checkpoint file and are represented by their provenance step.
@@ -255,9 +299,9 @@ def comparison_html(observed, reference):
         actual = step.get('inputs', {}).get('actual')
         if expected or actual:
             result.append('<div class="pair"><div><h5>Expected benchmark consumed by this comparison</h5>' +
-                          (preview(observed.base, expected) if expected else '<p>Unavailable.</p>') +
+                          (preview(observed.base, expected, assets=assets) if expected else '<p>Unavailable.</p>') +
                           '</div><div><h5>Observed comparison input</h5>' +
-                          (preview(observed.base, actual) if actual else '<p>Unavailable.</p>') + '</div></div>')
+                          (preview(observed.base, actual, assets=assets) if actual else '<p>Unavailable.</p>') + '</div></div>')
         if reference and expected:
             other = reference.benchmark(subject)
             match = other is not None and fingerprint(other) == fingerprint(expected)
@@ -295,7 +339,7 @@ def operations_html(case):
             '</details>')
 
 
-def render(run, references, observed, selected, descriptions):
+def render(run, references, observed, selected, descriptions, assets=None):
     out = ['''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -309,6 +353,9 @@ section.comparison,article{border:1px solid #bdc9d5;padding:1rem;margin:1rem 0;b
 img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:#4a5b6b;font-size:.88rem;overflow-wrap:anywhere}details{margin:.8rem 0}code{overflow-wrap:anywhere}</style></head><body>
 <h1>Vigilia processing publication</h1>
 <p>Read-only publication of independently checked retained processing records. Integrity checking is not signature authentication or proof of product correctness. Reference derivations are separate from exact benchmarks consumed during runtime comparisons.</p>''']
+    if assets is not None:
+        out[0] = out[0].replace("img-src data:;", "img-src data: 'self'; media-src 'self';")
+        out[0] = out[0].replace('img{max-width:', 'video{max-width:100%;height:auto}audio{max-width:100%}img{max-width:')
     if run:
         out.append('<h2>Native run</h2><p>Run ID: <code>' + esc(run['run_id']) + '</code> · Status: ' + esc(run['status']) +
                    ' · Exit code: ' + esc(run['exit_code']) + '</p><p>Source revision: ' +
@@ -338,7 +385,7 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
                        esc(obs.assertion['id']) + '</p><p>' + esc(obs.assertion.get('description', '')) + '</p>')
             if obs.assertion.get('requirements'):
                 out.append('<p>Requirements: ' + esc(', '.join(obs.assertion['requirements'])) + '</p>')
-            out.append(comparison_html(obs, ref))
+            out.append(comparison_html(obs, ref, assets))
         else:
             out.append('<p class="missing">No linked observed processing record. This does not establish a pass, failure or skip.</p>')
         out.append('<h3>Artifact inventory</h3>')
@@ -347,9 +394,9 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
             out.append('<p>No credited derived artifacts available.</p>')
         for identity in identities:
             out.append('<article><h4>' + esc(identity) + '</h4><div class="pair"><div><h5>Reference derivation</h5>' +
-                       (ref.artifact(identity) if ref else '<p>No reference record.</p>') +
+                       (ref.artifact(identity, assets) if ref else '<p>No reference record.</p>') +
                        '</div><div><h5>Observed or diagnostic artifact</h5>' +
-                       (obs.artifact(identity) if obs else '<p>No observed record.</p>') + '</div></div></article>')
+                       (obs.artifact(identity, assets) if obs else '<p>No observed record.</p>') + '</div></div></article>')
         for label, item in (('Reference', ref), ('Observed', obs)):
             if item:
                 out.append('<h3>' + label + ' processing details</h3>' + operations_html(item))
@@ -360,7 +407,7 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
 
 def main():
     parser = argparse.ArgumentParser(prog='vigilia-publish-processing',
-        usage='vigilia-publish-processing --output-directory DIR [--reference-base DIR]\n       [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]',
+        usage='vigilia-publish-processing --output-directory DIR [--reference-base DIR]\n       [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]\n       [--media-assets]',
         description='Publish validated processing records as static HTML without executing specifications.',
         formatter_class=lambda prog: argparse.HelpFormatter(prog, width=80, max_help_position=28))
     parser._optionals.title = 'options'
@@ -370,6 +417,7 @@ def main():
     parser.add_argument('--case', action='append', metavar='ID', help='select an exact processing case (repeatable)')
     parser.add_argument('--selection', type=Path, metavar='FILE', help='processing-selection.json from specification inspection')
     parser.add_argument('--require-snapshots', action='store_true', help='refuse digest-only external input records')
+    parser.add_argument('--media-assets', action='store_true', help='copy raster, video and audio media for local playback')
     args = parser.parse_args()
     try:
         require(args.reference_base or args.report, 'supply a reference base, a native report, or both')
@@ -380,6 +428,7 @@ def main():
         selected = set(descriptions) if args.selection else set(args.case) if args.case is not None else None
         output = args.output_directory.resolve()
         require(not args.output_directory.is_symlink() and not output.exists(), 'publication directory must not exist')
+        PUBLICATION['outside_evidence'](output)
         report = args.report.resolve() if args.report else None
         reference = args.reference_base.resolve() if args.reference_base else None
         if report:
@@ -393,16 +442,16 @@ def main():
         if args.case is not None:
             require(selected <= available, 'unknown selected processing case: ' + ', '.join(sorted(selected - available)))
         names = sorted(available if selected is None else selected)
-        document = render(run, references, observed, names, descriptions)
         # No partial publication after failed validation/rendering. The fresh
         # directory is never inside a sealed report and no existing file is replaced.
         output.mkdir()
         try:
+            document = render(run, references, observed, names, descriptions, Assets(output) if args.media_assets else None)
             with (output / 'index.html').open('x', encoding='utf-8') as handle:
                 handle.write(document)
+            PUBLICATION['create_manifest'](output)
         except BaseException:
-            (output / 'index.html').unlink(missing_ok=True)
-            output.rmdir()
+            shutil.rmtree(output)
             raise
         print(f'Published {len(names)} processing case(s): {output / "index.html"}')
         import shlex

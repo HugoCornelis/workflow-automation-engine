@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Inventory and verify a portable Vigilia HTML publication, independently of evidence."""
+
+import argparse
+import hashlib
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import posixpath
+import runpy
+import sys
+from urllib.parse import unquote, urlsplit
+import zipfile
+
+EVIDENCE = runpy.run_path(str(Path(__file__).resolve().with_name('vigilia-evidence')))
+PROCESSING = runpy.run_path(str(Path(__file__).resolve().with_name('vigilia-validate-processing')))
+require = PROCESSING['require']
+parse = PROCESSING['parse']
+MANIFEST = 'publication-manifest.json'
+
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:
+            if name in ('href', 'src', 'poster') and value is not None:
+                self.links.append((tag, name, value))
+
+
+def check_links(base, paths):
+    """Check ordinary HTML file references; not a sanitizer or browser emulator."""
+    names = set(paths)
+    for name in paths:
+        if Path(name).suffix.lower() not in ('.html', '.htm'):
+            continue
+        parser = Links()
+        parser.feed((base / name).read_text(encoding='utf-8'))
+        parser.close()
+        for tag, attr, value in parser.links:
+            require(tag != 'base', f'base URL not supported in portable HTML: {name}')
+            url = urlsplit(value)
+            if url.scheme in ('http', 'https', 'mailto') and tag == 'a' and attr == 'href':
+                continue  # External navigation is not part of this package.
+            if url.scheme == 'data' and tag == 'img' and attr == 'src':
+                continue
+            require(not url.scheme and not url.netloc, f'unsupported external resource in {name}: {value}')
+            path = unquote(url.path)
+            if not path:
+                continue  # Same-page anchors are not file references.
+            require(not path.startswith('/') and '\\' not in path and not any(ord(c) < 32 for c in path),
+                    f'unsafe local link in {name}: {value}')
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), path))
+            require(target in names or posixpath.normpath(posixpath.join(target, 'index.html')) in names,
+                    f'missing or escaping local link in {name}: {value}')
+
+
+def inventory(base):
+    paths = EVIDENCE['inventory'](base, excluded={MANIFEST})
+    require('index.html' in paths, 'publication index.html missing')
+    check_links(base, paths)
+    return {'schema_version': 1, 'kind': 'vigilia-publication', 'files': [
+        dict(path=name, sha256=sha, size=size)
+        for name in paths for sha, size in [PROCESSING['digest'](base / name)]]}
+
+
+def outside_evidence(path):
+    resolved = Path(path).resolve()
+    for parent in (resolved, *resolved.parents):
+        require(not ((parent / 'evidence-manifest.json').is_file() or
+                     ((parent / 'run.json').is_file() and (parent / 'results.jsonl').is_file())),
+                f'publication output must be outside native evidence: {parent}')
+
+
+def create_manifest(base):
+    base = Path(base)
+    outside_evidence(base)
+    data = inventory(base)
+    path = base / MANIFEST
+    # Never replace an existing manifest or follow a symlink.
+    with path.open('x', encoding='utf-8') as stream:
+        try:
+            json.dump(data, stream, sort_keys=True, indent=2)
+            stream.write('\n')
+            stream.flush()
+        except BaseException:
+            path.unlink()
+            raise
+    return data
+
+
+def validate(base):
+    base = Path(base)
+    manifest = PROCESSING['safe_path'](base, MANIFEST)
+    data = parse(manifest.read_text(encoding='utf-8'))
+    require(isinstance(data, dict) and type(data.get('schema_version')) is int
+            and data['schema_version'] == 1 and data.get('kind') == 'vigilia-publication'
+            and isinstance(data.get('files'), list), 'invalid publication manifest')
+    for entry in data['files']:
+        PROCESSING['fingerprint'](entry)
+        EVIDENCE['safe_relative'](entry.get('path'), excluded={MANIFEST})
+    require(data == inventory(base), 'publication inventory or fingerprint mismatch')
+    return data
+
+
+def package(base, destination):
+    base, destination = Path(base), Path(destination)
+    require(not destination.resolve().is_relative_to(base.resolve()), 'archive must be outside publication')
+    outside_evidence(destination)
+    data = validate(base)
+    manifest_bytes = (base / MANIFEST).read_bytes()
+    require(parse(manifest_bytes.decode('utf-8')) == data, 'publication manifest changed while packaging')
+    # Exclusive creation; clean up only a file created by this invocation.
+    with destination.open('xb') as handle:
+        try:
+            with zipfile.ZipFile(handle, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                for entry in data['files']:
+                    sha = hashlib.sha256()
+                    size = 0
+                    with (base / entry['path']).open('rb') as source, archive.open(entry['path'], 'w', force_zip64=True) as target:
+                        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                            sha.update(chunk)
+                            size += len(chunk)
+                            target.write(chunk)
+                    require((sha.hexdigest(), size) == PROCESSING['fingerprint'](entry), 'publication changed while packaging')
+                archive.writestr(MANIFEST, manifest_bytes)
+        except BaseException:
+            handle.close()
+            destination.unlink()
+            raise
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='vigilia-validate-publication',
+        usage='vigilia-validate-publication DIR [--create-manifest | --package FILE]',
+        description='Check a publication inventory and ordinary local HTML file links.',
+        formatter_class=lambda prog: argparse.HelpFormatter(prog, width=80, max_help_position=26))
+    parser._optionals.title = 'options'
+    parser.add_argument('directory', type=Path, metavar='DIR', help='publication directory')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--create-manifest', action='store_true', help='explicitly inventory a new publication')
+    group.add_argument('--package', type=Path, metavar='FILE', help='validate and write a new ZIP archive')
+    args = parser.parse_args()
+    try:
+        if args.create_manifest:
+            create_manifest(args.directory)
+        elif args.package:
+            package(args.directory, args.package)
+        else:
+            validate(args.directory)
+        print(f'Publication integrity checked: {args.directory}')
+        return 0
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(f'Publication validation failed: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

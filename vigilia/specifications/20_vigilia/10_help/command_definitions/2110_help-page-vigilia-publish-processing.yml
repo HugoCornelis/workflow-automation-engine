@@ -6,6 +6,7 @@ command_tests:
     read: |
       usage: vigilia-publish-processing --output-directory DIR [--reference-base DIR]
              [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]
+             [--media-assets]
 
       Publish validated processing records as static HTML without executing
       specifications.
@@ -19,4 +20,5 @@ command_tests:
         --selection FILE        processing-selection.json from specification
                                 inspection
         --require-snapshots     refuse digest-only external input records
+        --media-assets          copy raster, video and audio media for local playback
 description: Help page of vigilia-publish-processing
