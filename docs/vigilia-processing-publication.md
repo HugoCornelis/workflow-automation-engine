@@ -27,7 +27,9 @@ vigilia-publish-processing \
     --output-directory publication-pass
 ```
 
-The output is a single, self-contained `publication-pass/index.html`. The final
+By default, the content is a self-contained `publication-pass/index.html`,
+accompanied by `publication-manifest.json`. The optional `--media-assets`
+mode also retains supported media in a local `assets/` directory. The final
 console line is a shell-quoted `xdg-open` command for this file. The output
 folder must not already exist, its parent must exist, and it must be outside
 any supplied native report or managed reference artifact tree. This prevents
@@ -109,11 +111,14 @@ inspection: configuration loading is not a security sandbox.
 | `publication_reference` | Publish existing reference derivations. |
 | `publication_verification` | Publish existing native verification evidence, including valid failed runs. |
 | `publication_combined` | Publish existing reference and observed artifacts in one D7 page. |
+| `publication_dossier` | Generate a selected specification manual and a processing publication under one index. |
+| `publication_validate` | Independently validate a portable publication inventory and ordinary local HTML links. |
+| `publication_package` | Validate and write a new ZIP archive of the publication. |
 | `publication_show` | Open an existing `index.html` with `xdg-open`. |
 
 Every operation requires `--output-directory`; generation requires a new
-path with an existing parent, whereas `publication_show` requires an existing
-index. No publication is implicitly opened during generation. The native HTML
+path with an existing parent, whereas `publication_show`,
+`publication_validate` and `publication_package` operate on an existing directory. No publication is implicitly opened during generation. The native HTML
 manual uses `--html-output-directory` and a temporary, separate inspection
 report; it does not overwrite the project's default HTML or report directories.
 Explicit `--reporting-directory` now takes precedence over a configured default.
@@ -139,9 +144,10 @@ automation-workflow documentation publication_show -- \
     --workspace "$workspace" --output-directory publication
 ```
 
-The manual and the combined artifact publication remain separate documents in
-D7a; the combined operation refers to the reference and observed processing
-representations, not a merged specification manual. For a single invocation
+The `publication_combined` operation retains its D7a meaning: reference and
+observed processing representations in one page, not a specification manual.
+Use the D7b `publication_dossier` operation for a shared entry point to both
+a manual and a processing publication. For a single invocation
 with native selection instead of a retained manifest, pass `--tag-query`,
 `--tags`, `--module`, `--regex-selector` or `--select-context-path` to the
 reference, verification or combined operation. The helper performs inspection
@@ -169,11 +175,124 @@ are available. `--help` and Bash option completion are provided for each
 operation; the underlying helper also supports per-operation `--help`.
 
 The historical `documentation build*` workflows and `workflow builtin manual`
-remain unchanged. Integrated process-manual publishing, a portable combined
-specification/artifact bundle, publication-manifest/link validation, packaging,
-provider-specific deployment and controlled interactive media are later
-increments. Do not treat a successful local publication as a signed or
-confidentiality-reviewed distributable bundle.
+remain unchanged. Integrated process-manual publishing, provider-specific
+deployment and controlled interactive media beyond native browser playback
+remain later increments. Do not treat a successful local publication as a
+signed or confidentiality-reviewed distributable bundle.
+
+## Portable multimedia publication and dossiers (D7b)
+
+### Publish retained multimedia
+
+Use `--media-assets` with `vigilia-publish-processing`, or with the reference,
+verification, combined or dossier workflow. This explicitly opts in to copying
+retained raster images (PNG, JPEG, GIF, WebP), video (MP4, WebM) and audio
+(WAV, Ogg audio, MP3) into a portable publication directory. GIF/WebP animation
+uses ordinary browser image rendering. Video and audio use native HTML media
+controls, with no autoplay or publisher-provided JavaScript. Playback depends
+on browser codec support and local-file policy. Media types are inferred from
+extensions or supplied through `render.media_type`; encoding correctness is
+not certified by checking a hash. The existing inline SVG image mode is
+unchanged; active SVG markup is not copied into standalone publication files.
+
+Each copied media asset is limited to 256 MiB and stored under
+`assets/<sha256>.<extension>`. Identical bytes with the same media type share a
+file. The bytes are checked against D6 fingerprints while being copied; digest-only
+inputs are not recovered from their original paths. Media larger than the limit
+remain in the evidence directory with an explicit omission notice. The limit
+is per asset, not a total publication-size limit. The copied files are intact
+media, not transcoded approximations. Ordinary inline previews retain their
+previous limits. No media generator, transcoder or tested application runs as
+part of publication. A separate derivation may generate media using external
+programs, with the same artifact/provenance contract as other processing stages.
+Synchronized expected/observed playback, interactive plots and typed controls
+are follow-up work (D7c and D9–D12).
+
+```bash
+vigilia-publish-processing --reference-base vigilia --report report-pass \
+    --media-assets --output-directory multimedia-publication
+```
+
+### Combine specification and artifact documentation
+
+From the engine checkout, with a prepared example workspace as above:
+
+```bash
+automation-workflow documentation publication_dossier -- \
+    --workspace "$workspace" --tag-query example \
+    --reference-base vigilia --report report-pass \
+    --require-snapshots --media-assets --output-directory dossier
+```
+
+The dossier requires either an existing reference base or an existing native
+report, or both. Its top-level `index.html` links to `specifications/index.html`
+and `processing/index.html`. Both are generated with the same native selectors
+and configuration. Temporary inspection reports are removed. A new dossier
+is refused inside existing evidence or managed reference artifact directories;
+failed generation removes the newly created dossier, not the input evidence.
+The specification manual uses the same conciseness and content-limit options as
+`publication_specifications`. Precomputed `--selection` manifests and explicit
+`--case` filters are not accepted here: a processing-case manifest is not a full
+specification selection. With no native selector, inspect the whole specification
+library. A shared selection is not proof of revision equivalence between a
+current manual and historical evidence, and the dossier says so explicitly.
+
+A native manual may contain trusted project-authored HTML from its introduction.
+The dossier is not an HTML sanitizer. Review the manual and all media before
+sharing, just as for ordinary manual publication. External HTTP(S) and mailto
+navigation links are permitted; ordinary embedded resources must be local or
+embedded image data URLs. For offline use, package local resources alongside
+manuals rather than referring to remote resources.
+
+### Independent publication integrity and packaging
+
+Every new processing publication and dossier has a `publication-manifest.json`
+listing relative file paths, sizes and SHA-256 digests. The dossier inventory
+includes both subdocuments and the processing subpublication's manifest. This
+is a derived publication inventory, not a replacement for the source evidence
+seal. Validate it without the original reference or report directory:
+
+```bash
+vigilia-validate-publication "$workspace/dossier"
+
+automation-workflow documentation publication_validate -- \
+    --workspace "$workspace" --output-directory dossier
+
+automation-workflow documentation publication_package -- \
+    --workspace "$workspace" --output-directory dossier --archive dossier.zip
+```
+
+The ZIP contains the publication at its root, including the manifest. The
+archive must be new and outside the publication and native evidence directories.
+The package operation checks the inventory and rechecks file digests while
+writing. Extract into a fresh directory, then run `vigilia-validate-publication`
+on the extracted directory before viewing or redistributing it. No original
+processing snapshots or complete evidence inventories are copied merely because
+a publication is packaged. The original evidence remains authoritative.
+
+An existing standalone HTML specification manual has no automatic manifest
+(its legacy rendering behavior remains unchanged). If its ordinary resources
+are portable, explicitly inventory it once:
+
+```bash
+vigilia-validate-publication "$workspace/manual" --create-manifest
+```
+
+This explicit operation refuses an existing manifest. It records current bytes;
+it does not establish that the manual was produced by Vigilia or authenticated.
+The independent validator rejects missing, additional or modified files,
+symlinks, special files, and missing/escaping local `href`, `src` and `poster`
+references in HTML documents. External navigational links are not fetched.
+Fragment targets, CSS `url()` references, script-generated links, `srcset`,
+media codec compatibility and accessibility are not checked. It is not a
+browser emulator, a content-security scanner or a signature verifier. Do not
+regenerate an inventory to conceal changes. Work with finalized, quiescent
+publication directories; concurrent hostile changes are outside the contract.
+
+The final printed browser command opens the top-level index. For environments
+where local-file media playback is restricted, use an approved static HTTP
+hosting environment. Deployment itself is not performed by these operations.
+
 
 ## Selection and specification manuals
 
@@ -208,10 +327,10 @@ The manifest is a selection aid, not a source-revision attestation or access
 control; a description copied from it is identified as inspection metadata,
 not a runtime assertion description. Use the same reviewed specification revision
 and selectors for inspection and verification when preparing related documents.
-The specification manual and artifact publication are separate HTML documents;
-their shared case identities and selection are the connection. In particular,
-the publisher does not modify or execute a semantic manual. Automatic combined
-HTML/PDF/LaTeX publication and hosted publication are subsequent work.
+The specification manual and artifact publication remain separate HTML documents;
+D7b can generate a dossier with shared navigation and native selectors. The
+publisher itself does not modify or execute a semantic manual. Combined
+PDF/LaTeX and hosted publication remain subsequent work.
 
 Alternatively, `--case ID` selects an exact case, and may be repeated. It is
 mutually exclusive with `--selection`. Unknown explicit IDs are errors; a case
@@ -239,9 +358,10 @@ as image data URLs, not raw SVG/HTML markup. The document has a restrictive
 Content Security Policy and no scripts or external styles. UTF-8 CSV files up to
 64 KiB receive escaped tabular previews (up to 20 data rows and 16 columns).
 Recognized UTF-8 text, JSON and HTML source up to 64 KiB are escaped, never
-executed. Other media, including PDFs, and larger artifacts display type, size,
-digest and an explicit no-preview message; the complete bytes remain in the
-source evidence. This avoids silently loading active HTML/PDF content. No
+executed. By default, other media, including PDFs, and larger artifacts display type,
+size, digest and an explicit no-preview message; the complete bytes remain in the
+source evidence. The D7b `--media-assets` option extends previewable raster,
+audio and video media as described above; PDFs remain metadata-only. This avoids silently loading active HTML/PDF content. No
 conversion utility is run by the publisher to create a different format.
 
 Literal expanded argv, original host paths and arbitrary supporting files are

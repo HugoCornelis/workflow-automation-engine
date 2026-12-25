@@ -716,8 +716,16 @@ transactional reference adoption remain follow-up work.
 D7 supplies a domain-neutral, read-only HTML publication command and native
 selection export. The corrective serialization change at `0897cbe` passed
 all 82 native processing tests and both local CI profiles. D7a adds native
-publication workflows under the existing documentation target; native
-acceptance of the new adapters remains required. See the
+publication workflows under the existing documentation target. The D7a
+correction at `78a1240` passed the targeted option-processing, native graph and
+installed-configuration tests, installation and the local smoke profile.
+D7b extends these workflows with a dossier that combines a specification manual
+and retained processing publication through a common index, optional copied
+multimedia assets and independent publication inventories, validation and ZIP
+packaging. D7b native acceptance is pending. The manifest covers publication
+bytes and ordinary local HTML links, not authenticity or full content safety.
+Media encoding and synchronized playback remain separate from the publisher's
+read-only artifact contract. See the
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
 Each increment should be delivered as reviewable Git commits with targeted
