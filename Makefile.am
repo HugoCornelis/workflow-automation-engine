@@ -88,6 +88,17 @@ EXTRA_DIST = \
 	docs/vigilia-specification-manuals.md \
 	docs/tutorials/ai-assisted-engineering.md \
 	docs/tutorials/integrated-engineering-example.md \
+	docs/tutorials/cpu-scheduling-verification.md \
+	docs/tutorials/signal-processing-verification.md \
+	docs/tutorials/statistical-verification.md \
+	examples/cpu-scheduling/produce.py \
+	examples/cpu-scheduling/reference.gaplog \
+	examples/cpu-scheduling/vigilia/specifications/cpu.module.yml \
+	examples/cpu-scheduling/vigilia.config \
+	examples/statistical-processing/produce.py \
+	examples/statistical-processing/reference.csv \
+	examples/statistical-processing/vigilia/specifications/statistics.module.yml \
+	examples/statistical-processing/vigilia.config \
 	ci/tests/test-technical-tutorials.py \
 	ci/tests/test-vigilia-manual-rendering.py \
 	ci/tests/test-vigilia-processing.py \

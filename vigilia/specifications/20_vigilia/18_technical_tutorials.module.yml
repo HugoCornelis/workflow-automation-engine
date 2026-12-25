@@ -39,3 +39,21 @@ command_definitions:
       - description: Can a reader build, detect a regression, recover and verify evidence?
         exit_code: 0
         timeout: 200
+  - description: CPU scheduling verification
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial cpu-scheduling-verification
+    command_tests:
+      - description: Can a reader normalize, compare and publish synthetic scheduler gaps?
+        exit_code: 0
+        timeout: 200
+  - description: Signal-processing verification
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial signal-processing-verification
+    command_tests:
+      - description: Can a reader verify time and frequency representations and publish a diagnostic dossier?
+        exit_code: 0
+        timeout: 200
+  - description: Statistical verification
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial statistical-verification
+    command_tests:
+      - description: Can a reader filter, bin, compare and publish statistical measurements?
+        exit_code: 0
+        timeout: 200

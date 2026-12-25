@@ -1,0 +1,150 @@
+# Signal-processing verification
+
+[Technical tutorials](README.md) · [Processing architecture](../vigilia-processing-pipelines.md) · [Utilities](../vigilia-processing-utilities.md) · [Publication](../vigilia-processing-publication.md)
+
+## Teaser
+
+Verify eight uniformly spaced samples at 8 Hz through a shared processing graph. One application execution supplies the waveform, Fourier spectrum, statistics, histogram and diagnostic residual. No audio device or external scientific library is required.
+
+Run all marked blocks in order with the [tutorial runner](README.md#run-the-examples). They use the actual checked-in example and source checkout tools, not a mocked publication or a live hardware experiment. Bash, Python 3 and the configured native Vigilia dependencies are required; no browser, network, encoder, Docker, root privileges or AI account is needed for automated execution.
+
+## 1. Inspect the product knowledge
+
+Read `produce.py`, `reference.csv` and the specification under `vigilia/specifications/` in the [example directory](../../examples/signal-processing/). These are independently maintained product and reference inputs. The specification describes the acquisition, graph nodes, domains and comparison policies. Inspection selects the tagged case without executing it.
+
+<!-- workflow: id=inspect tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+repository=$(cd "$(dirname "$WV_DOCUMENT")/../.." && pwd)
+export PATH="$repository/bin:$PATH"
+export NEUROSPACES_HARNESS_OPTION_EMAIL=0
+unset WV_SIGNAL_FAULT
+test ! -e signal-processing
+cp -a "$repository/examples/signal-processing" .
+cd signal-processing
+vigilia --tag-query example --show-domains --reporting-directory inspection
+test -s inspection/processing-selection.json
+test ! -e observed.csv
+```
+<!-- workflow: end -->
+
+## 2. Derive and independently check the references
+
+The checked-in [signal graph](../../examples/signal-processing/vigilia/specifications/signal.module.yml) removes build metadata and quantizes samples before branching. The reference waveform is a 2 Hz sinusoid of unit amplitude; the population variance is 0.5. The FFT uses a one-sided amplitude spectrum, not a power spectral density. The fault changes one sample from 1 to 0.25, resulting in four failed comparisons. The observed-only residual and its figure consume the spectral comparison artifact and are still produced after mismatch.
+
+<!-- workflow: id=reference tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+vigilia --reporting-directory derive-inspection derive --output-directory vigilia
+python3 - <<'PYTHON'
+from pathlib import Path
+import csv
+base = Path('vigilia/benchmarks/signal.module/signal-characterization')
+with (base / 'spectrum/reference.csv').open() as stream:
+    rows = list(csv.DictReader(stream))
+assert [float(row['frequency_hz']) for row in rows] == [0, 1, 2, 3, 4]
+assert all(abs(float(row['amplitude']) - expected) < 1e-12
+           for row, expected in zip(rows, [0, 0, 1, 0, 0]))
+with (base / 'statistics/reference.csv').open() as stream:
+    stats, = csv.DictReader(stream)
+assert float(stats['mean']) == 0 and float(stats['population_variance']) == 0.5
+PYTHON
+vigilia-validate-processing vigilia --require-snapshots \
+    --reference derived-and-generated/signal.module/signal-characterization/processing-provenance.json
+find vigilia/benchmarks -type f -print0 | sort -z | xargs -0 sha256sum > reference.sha256
+test -s reference.sha256
+```
+<!-- workflow: end -->
+
+The derived benchmark is not an automatically accepted measurement of the tested application. Here the reference input is separately specified, and the calculations above independently check its expected numerical properties. In a real project, review the reference and its applicability before adopting it.
+
+## 3. Verify, inject a defect, and recover
+
+Use three separate native runs. The helper below checks the actual assertion and each checkpoint, rather than accepting an exit code alone. A legitimate mismatch must not be mistaken for an execution error. The reference checksums must remain unchanged.
+
+<!-- workflow: id=verification tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+verify_run() {
+    local label=$1 expected=$2 rc=0 wanted=0
+    if [[ "$expected" == failed ]]; then wanted=1; fi
+    vigilia --console-type linear --reporting-directory "report-$label" \
+        --output-xml-junit || rc=$?
+    test "$rc" -eq "$wanted"
+    python3 - "report-$label" "$expected" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+report, expected = Path(sys.argv[1]), sys.argv[2]
+records = [json.loads(line) for line in (report / 'results.jsonl').read_text().splitlines()]
+assert [r['status'] for r in records] == [expected], records
+xml = ET.parse(report / 'junit.xml').getroot()
+assert (xml.get('tests'), xml.get('failures'), xml.get('errors')) == (
+    '1', str(int(expected == 'failed')), '0')
+checkpoint, = report.rglob('comparison-results.json')
+comparisons = json.loads(checkpoint.read_text())['comparisons']
+assert [r['status'] for r in comparisons] == [expected] * 4, comparisons
+PYTHON
+    vigilia-validate-junit "report-$label/junit.xml"
+    vigilia-validate-run-metadata "report-$label/run.json"
+    vigilia-validate-processing "report-$label" --require-snapshots
+    vigilia-evidence seal "report-$label"
+    vigilia-evidence verify "report-$label"
+    sha256sum -c reference.sha256
+}
+verify_run pass passed
+export WV_SIGNAL_FAULT=1
+verify_run fail failed
+python3 - <<'PYTHON'
+from pathlib import Path
+import json
+p, = Path('report-fail').rglob('spectrum-check/reference.json')
+result = json.loads(p.read_text())
+assert result['verdict'] == 'failed' and result['mismatch_count'] > 0
+for name in ('waveform-figure', 'spectrum-figure', 'residual-figure'):
+    figure, = Path('report-fail').rglob(f'{name}/reference.svg')
+    assert '<svg' in figure.read_text()
+PYTHON
+unset WV_SIGNAL_FAULT
+verify_run recovered passed
+```
+<!-- workflow: end -->
+
+The failed run records 4 failed comparisons (`waveform-check, spectrum-check, statistics-check, histogram-check`) within one native assertion. Its evidence is intact, even though its behavior failed verification. The recovered run gets a different report and does not erase the failed run.
+
+## 4. Publish and preserve the diagnostic evidence
+
+The repository publication workflow helper is the implementation behind `automation-workflow documentation publication_dossier`. Invoke it directly in this disposable tutorial so no installed project configuration or launcher in your normal HOME is needed. It generates both the specification manual and the selected processing publication.
+
+<!-- workflow: id=publication tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+python3 "$repository/configured-workflows/publication-workflows.py" dossier \
+    --workspace "$PWD" --tag-query example --reference-base vigilia \
+    --report report-fail --require-snapshots --interactive --output-directory dossier
+vigilia-validate-publication dossier
+vigilia-validate-publication dossier --package dossier.zip
+python3 - <<'PYTHON'
+from pathlib import Path
+page = Path('dossier/processing/index.html').read_text()
+assert 'Native assertion outcome: failed' in page
+assert 'data-vigilia-csv' in page
+assert page.count('src="data:image/svg+xml;base64,') == 5
+assert Path('dossier/specifications/index.html').is_file()
+PYTHON
+vigilia-evidence verify report-fail
+sha256sum -c reference.sha256
+```
+<!-- workflow: end -->
+
+Expand the numerical curve explorer for waveform, spectrum and residual CSV artifacts. The interactive horizontal axis is row ordinal, not automatically frequency or simulation time; the static spectrum SVG explicitly uses frequency in Hz. The recorded comparison verdicts do not change when you adjust a view. Publication is read-only and its ZIP package can be independently validated after extraction. The manifest is an integrity inventory, not authentication. Review the retained data and publication before sharing them.
+
+## Retain and explore the result
+
+The default document runner removes its workspace. From the repository root, use a fresh directory under your actual HOME to retain the reports and HTML (also useful with Snap-confined browsers):
+
+```bash
+workspace=$(mktemp -d "$HOME/vigilia-signal-processing.XXXXXX")
+python3 configured-workflows/document-workflows.py execute \
+    docs/tutorials/signal-processing-verification.md --tags tutorial --trusted --cwd "$workspace" && \
+    printf 'xdg-open %q\n' "$workspace/signal-processing/dossier/index.html"
+```
+
+Execute the final printed command to open the result. Browser interaction is optional and is never part of the marked automated blocks. See the [publication workflow reference](../vigilia-processing-publication.md#publication-through-automation-workflow-d7a) for the equivalent native `automation-workflow` operations and multimedia options. Remove the disposable workspace when finished, or preserve its reports under your evidence retention policy.

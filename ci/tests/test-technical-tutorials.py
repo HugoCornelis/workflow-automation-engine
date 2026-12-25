@@ -16,6 +16,9 @@ TUTORIALS = {
     'vigilia-specification-development': ['product', 'verify'],
     'ai-assisted-engineering': ['reviewed-change'],
     'integrated-engineering-example': ['build', 'specification', 'regression', 'recovery'],
+    'cpu-scheduling-verification': ['inspect', 'reference', 'verification', 'publication'],
+    'signal-processing-verification': ['inspect', 'reference', 'verification', 'publication'],
+    'statistical-verification': ['inspect', 'reference', 'verification', 'publication'],
 }
 
 
