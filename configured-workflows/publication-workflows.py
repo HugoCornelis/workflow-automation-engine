@@ -4,13 +4,14 @@ import argparse
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SELECTION_OPTIONS = ('module', 'tags', 'tag-query', 'regex-selector', 'select-context-path')
-MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'show')
+MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'dossier', 'validate', 'package', 'show')
 
 
 def parser_for():
@@ -21,24 +22,28 @@ def parser_for():
         p.add_argument('--workspace', type=Path, default=Path.cwd(),
                        help='trusted project working directory (default: current directory)')
         p.add_argument('--output-directory', required=True, type=Path,
-                       help='new output directory (show: existing publication directory)')
-        if mode == 'show':
+                       help='new output directory (show/validate/package: existing publication directory)')
+        if mode in ('show', 'validate', 'package'):
+            if mode == 'package':
+                p.add_argument('--archive', required=True, type=Path, help='new ZIP archive')
             continue
         p.add_argument('--config-filename', type=Path, help='trusted Vigilia configuration for native inspection')
         for name in SELECTION_OPTIONS:
             p.add_argument('--' + name, action='append' if name in ('module', 'tags') else 'store')
-        if mode == 'specifications':
+        if mode in ('specifications', 'dossier'):
             p.add_argument('--concise', choices=('manual', 'extended'), default='extended')
             p.add_argument('--content-line-limit', type=int, default=0)
-        if mode in ('reference', 'combined'):
-            p.add_argument('--reference-base', required=True, type=Path)
-        if mode in ('verification', 'combined'):
-            p.add_argument('--report', required=True, type=Path)
+        if mode in ('reference', 'combined', 'dossier'):
+            p.add_argument('--reference-base', required=mode != 'dossier', type=Path)
+        if mode in ('verification', 'combined', 'dossier'):
+            p.add_argument('--report', required=mode != 'dossier', type=Path)
         if mode in ('reference', 'verification', 'combined'):
             group = p.add_mutually_exclusive_group()
             group.add_argument('--selection', type=Path)
             group.add_argument('--case', action='append')
+        if mode in ('reference', 'verification', 'combined', 'dossier'):
             p.add_argument('--require-snapshots', action='store_true')
+            p.add_argument('--media-assets', action='store_true')
     return parser
 
 
@@ -83,6 +88,12 @@ def execute(args):
         if not index.is_file() or index.is_symlink():
             raise ValueError(f'no regular publication index: {index}')
         return invoke(['xdg-open', index.resolve()], workspace)
+
+    if args.operation in ('validate', 'package'):
+        command = [ROOT / 'bin/vigilia-validate-publication', output]
+        if args.operation == 'package':
+            command += ['--package', path(args.archive)]
+        return invoke(command, workspace)
 
     output = fresh_output(output)
     selectors = []
@@ -135,6 +146,12 @@ def execute(args):
     if reference and any(under(output, reference.resolve() / child)
                          for child in ('derived-and-generated', 'benchmarks')):
         raise ValueError('publication must be outside managed reference artifact trees')
+    if args.operation == 'dossier':
+        if not (reference or report):
+            raise ValueError('dossier requires --reference-base, --report, or both')
+        if args.content_line_limit < 0:
+            raise ValueError('content line limit must be nonnegative')
+        return dossier(args, workspace, output, native, reference, report)
     if (args.selection or args.case) and (selectors or args.config_filename):
         raise ValueError('native selectors/configuration cannot be combined with --selection or --case')
     if args.config_filename and not selectors:
@@ -146,6 +163,8 @@ def execute(args):
         command += ['--report', report]
     if args.require_snapshots:
         command += ['--require-snapshots']
+    if args.media_assets:
+        command += ['--media-assets']
     if args.selection:
         command += ['--selection', path(args.selection)]
     for case in args.case or []:
@@ -160,6 +179,64 @@ def execute(args):
                 raise ValueError('native inspection did not produce a selection manifest')
             return invoke([*command, '--selection', manifest], workspace)
     return invoke(command, workspace)
+
+
+def dossier(args, workspace, output, native, reference, report):
+    """Use exactly the same native selectors for the manual and artifact manifest."""
+    output.mkdir()
+    completed = False
+    try:
+        with tempfile.TemporaryDirectory(prefix='wv-dossier-inspection-') as temporary:
+            temporary = Path(temporary)
+            selection = temporary / 'selection'
+            code = invoke([*native, '--show-domains', '--reporting-directory', selection], workspace)
+            if code:
+                return code
+            manifest = selection / 'processing-selection.json'
+            if not manifest.is_file():
+                raise ValueError('native inspection did not produce a selection manifest')
+            code = invoke([*native, '--output-html', '--output-concise', args.concise,
+                           '--output-content-line-limit', str(args.content_line_limit),
+                           '--html-output-directory', output / 'specifications',
+                           '--reporting-directory', temporary / 'manual'], workspace)
+            if code:
+                return code
+            command = [ROOT / 'bin/vigilia-publish-processing', '--output-directory', output / 'processing',
+                       '--selection', manifest]
+            if reference:
+                command += ['--reference-base', reference]
+            if report:
+                command += ['--report', report]
+            if args.require_snapshots:
+                command += ['--require-snapshots']
+            if args.media_assets:
+                command += ['--media-assets']
+            code = invoke(command, workspace)
+            if code:
+                return code
+        for section in ('specifications', 'processing'):
+            if not (output / section / 'index.html').is_file():
+                raise ValueError(f'publication did not produce {section}/index.html')
+        (output / 'index.html').write_text("""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vigilia publication dossier</title></head><body>
+<h1>Vigilia publication dossier</h1>
+<p>Specification inspection and retained processing evidence are distinct views.
+A common selection does not establish that the specifications and evidence came from the same revision.</p>
+<nav><ul><li><a href="specifications/index.html">Specification manual</a></li>
+<li><a href="processing/index.html">Processing artifacts and verification outcomes</a></li></ul></nav>
+<p>Review the complete publication before sharing. Integrity checking is not signature authentication.</p>
+</body></html>
+""", encoding='utf-8')
+        code = invoke([ROOT / 'bin/vigilia-validate-publication', output, '--create-manifest'], workspace)
+        if code:
+            return code
+        completed = True
+        print('xdg-open ' + shlex.quote(str(output / 'index.html')))
+        return 0
+    finally:
+        if not completed:
+            shutil.rmtree(output)
 
 
 def main(argv=None):

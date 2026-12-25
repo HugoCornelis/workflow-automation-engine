@@ -158,7 +158,7 @@ class AdapterTests(unittest.TestCase):
 
 PUBLICATION_ADAPTER = ROOT / 'configured-workflows/automation-commands-publication.py'
 PUBLICATION_PROCESSOR = ROOT / 'configured-workflows/publication-workflows.py'
-PUBLICATION_MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'show')
+PUBLICATION_MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'dossier', 'validate', 'package', 'show')
 
 
 class PublicationWorkflowTests(unittest.TestCase):
@@ -185,6 +185,12 @@ class PublicationWorkflowTests(unittest.TestCase):
             (destination / 'index.html').write_text('manual')
         if '--selection' in argv:
             self.assertTrue(Path(argv[argv.index('--selection') + 1]).is_file())
+        if argv[0].endswith('/bin/vigilia-publish-processing'):
+            destination = Path(argv[argv.index('--output-directory') + 1])
+            destination.mkdir()
+            (destination / 'index.html').write_text('processing')
+        if argv[0].endswith('/bin/vigilia-validate-publication'):
+            return subprocess.run(argv, cwd=workspace, capture_output=True).returncode
         return 0
 
     def call(self, operation, *args, expected=0, output='publication'):
@@ -278,6 +284,32 @@ class PublicationWorkflowTests(unittest.TestCase):
         self.call('verification', '--report', 'report', '--tag-query', 'example', expected=3)
         self.assertEqual(len(self.calls), 1)
         self.assertIn('--show-domains', self.calls[0][0])
+
+
+    def test_dossier_shared_selection_manifest_and_packaging(self):
+        self.call('dossier', '--report', 'report', '--tag-query', 'example', '--media-assets')
+        self.assertEqual(len(self.calls), 4)
+        selection, manual, processing, validation = [argv for argv, _ in self.calls]
+        self.assertIn('--tag-query=example', selection)
+        self.assertIn('--tag-query=example', manual)
+        self.assertIn('--media-assets', processing)
+        self.assertFalse(Path(processing[processing.index('--selection') + 1]).exists())
+        self.assertIn('--create-manifest', validation)
+        publication = self.root / 'publication'
+        page = (publication / 'index.html').read_text()
+        self.assertIn('specifications/index.html', page)
+        self.assertIn('processing/index.html', page)
+        self.call('validate')
+        self.call('package', '--archive', 'portable.zip')
+        self.assertTrue((self.root / 'portable.zip').is_file())
+
+    def test_dossier_failure_removes_only_new_output(self):
+        self.status = 3
+        self.call('dossier', '--report', 'report', expected=3)
+        self.assertFalse((self.root / 'publication').exists())
+        self.assertEqual(len(self.calls), 1)
+        self.call('dossier', expected=1)
+        self.assertEqual(len(self.calls), 1)
 
 
 class ImplementationLinkPolicyTests(unittest.TestCase):
@@ -640,6 +672,13 @@ class InstalledAdapterTests(unittest.TestCase):
                         '--tag-query', 'example', '--require-snapshots')
             for directory in ('published-reference', 'published-verification', 'published-combined'):
                 self.assertIn('sample-characterization', (example / directory / 'index.html').read_text())
+            publication('dossier', 'dossier', '--reference-base', 'vigilia', '--report', 'report',
+                        '--tag-query', 'example', '--media-assets', '--require-snapshots')
+            self.assertIn('Specification manual', (example / 'dossier/index.html').read_text())
+            self.assertIn('sample-characterization', (example / 'dossier/processing/index.html').read_text())
+            publication('validate', 'dossier')
+            publication('package', 'dossier', '--archive', 'portable.zip')
+            self.assertTrue((example / 'portable.zip').is_file())
             publication('verification', 'report/refused', '--report', 'report', expected=1)
             self.assertFalse((example / 'report/refused').exists())
             run([str(ROOT / 'bin/vigilia-evidence'), 'verify', 'report'], cwd=example)
