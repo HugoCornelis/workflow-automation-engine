@@ -7,7 +7,7 @@ targets:
   docker:
     description: interaction with the docker build container
   documentation:
-    description: Generate documentation and discover, extract, validate and execute marked workflows.
+    description: Generate specification manuals and processing publications; discover, extract, validate and execute marked workflows.
   examples:
     description: these are examples that explain how to use the APIs
   git:

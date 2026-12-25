@@ -14,6 +14,7 @@ import sys
 import tempfile
 import tarfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 PROCESSOR = ROOT / 'configured-workflows/document-workflows.py'
@@ -153,6 +154,130 @@ class AdapterTests(unittest.TestCase):
             self.assertIn('--tags', completion['option_descriptions'])
             self.assertEqual('--trusted' in completion['option_descriptions'], op == 'execute')
         self.assertIn(ADAPTER.name, (ADAPTER.parent / 'automation-configuration-data/workflow_filenames.yml').read_text())
+
+
+PUBLICATION_ADAPTER = ROOT / 'configured-workflows/automation-commands-publication.py'
+PUBLICATION_PROCESSOR = ROOT / 'configured-workflows/publication-workflows.py'
+PUBLICATION_MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'show')
+
+
+class PublicationWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='wv-publication-workflow-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.namespace = runpy.run_path(str(PUBLICATION_PROCESSOR))
+        self.calls = []
+        self.status = 0
+
+    def invoke(self, argv, workspace):
+        argv = list(map(str, argv))
+        self.calls.append((argv, workspace))
+        if self.status:
+            return self.status
+        if '--show-domains' in argv:
+            destination = Path(argv[argv.index('--reporting-directory') + 1])
+            destination.mkdir(exist_ok=True)
+            (destination / 'processing-selection.json').write_text('{"schema_version":1,"cases":[],"domains":[]}')
+        if '--output-html' in argv:
+            destination = Path(argv[argv.index('--html-output-directory') + 1])
+            destination.mkdir()
+            (destination / 'index.html').write_text('manual')
+        if '--selection' in argv:
+            self.assertTrue(Path(argv[argv.index('--selection') + 1]).is_file())
+        return 0
+
+    def call(self, operation, *args, expected=0, output='publication'):
+        main = self.namespace['main']
+        with mock.patch.dict(main.__globals__, {'invoke': self.invoke}), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main([operation, '--workspace', str(self.root), '--output-directory', output, *args]), expected)
+
+    def test_adapter_scheduling_help_completion_and_literal_dry_run(self):
+        scheduled = []
+        ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),
+              '_completor_generic_expander': lambda data: data}
+        exec(compile(PUBLICATION_ADAPTER.read_text(), str(PUBLICATION_ADAPTER), 'exec'), ns)
+        for mode in PUBLICATION_MODES:
+            name = 'documentation_publication_' + mode
+            arguments = ['--output-directory', "a publication's $(touch bad); x"]
+            ns[name](arguments)
+            commands, options = scheduled.pop()
+            self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
+            self.assertEqual(shlex.split(commands[0].split('publication-workflows.py" ', 1)[1]), [mode, *arguments])
+            self.assertIn('--output-directory', ns[name + '_help'](mode, []))
+            self.assertEqual(ns[name + '_completor'](mode, [], {})['operation_path'], ['documentation', 'publication_' + mode])
+        self.assertIn(PUBLICATION_ADAPTER.name, (PUBLICATION_ADAPTER.parent / 'automation-configuration-data/workflow_filenames.yml').read_text())
+        source = (ROOT / 'bin/workflow').read_text()
+        body = re.search(r'^sub execute_scheduled_command_option_dry_run\n\{.*?^\}', source, re.M | re.S).group()
+        probe = r"""
+            our $global_program_name = 'workflow';
+            our $global_execution_context = {options => {}};
+            sub _process_cd_command { return undef; }
+            my $command = shift @ARGV;
+            for my $literal (0, 1) {
+                my $r = execute_scheduled_command_option_dry_run({command => $command,
+                    executable_command => $command, options => {literal_dry_run => $literal}});
+                print JSON::PP::encode_json($r), "\n";
+            }
+        """
+        command = "python3 helper.py 'a b'"
+        result = subprocess.run(['perl', '-MJSON::PP', '-e', body + probe, '--', command],
+                                text=True, capture_output=True, check=True)
+        legacy, literal = map(json.loads, result.stdout.splitlines())
+        self.assertIn('Running in dry_run', legacy['console_output'])
+        self.assertEqual(literal['console_output'], command + '\n')
+
+    def test_combined_native_selection_is_temporary_and_read_only(self):
+        self.call('combined', '--reference-base', 'reference', '--report', 'report',
+                  '--tag-query', 'manual AND example', '--module', 'a.module.yml', '--require-snapshots')
+        self.assertEqual(len(self.calls), 2)
+        inspection, publisher = (entry[0] for entry in self.calls)
+        self.assertIn('--tag-query=manual AND example', inspection)
+        self.assertIn('--module=a.module.yml', inspection)
+        self.assertIn('--show-domains', inspection)
+        self.assertTrue(inspection[0].endswith('/bin/vigilia'))
+        self.assertTrue(publisher[0].endswith('/bin/vigilia-publish-processing'))
+        self.assertIn(str(self.root / 'report'), publisher)
+        self.assertIn(str(self.root / 'reference'), publisher)
+        self.assertIn('--require-snapshots', publisher)
+        self.assertFalse(Path(publisher[publisher.index('--selection') + 1]).exists())
+        self.assertTrue(all(cwd == self.root for _, cwd in self.calls))
+
+    def test_selection_and_manual_have_distinct_destinations(self):
+        self.call('selection', '--tag-query', 'example', output='inspection')
+        self.assertTrue((self.root / 'inspection/processing-selection.json').is_file())
+        self.call('specifications', '--tag-query', 'example', output='manual')
+        manual = self.calls[-1][0]
+        self.assertIn(str(self.root / 'manual'), manual)
+        self.assertIn('--output-html', manual)
+        self.assertEqual(manual[manual.index('--output-content-line-limit') + 1], '0')
+        self.assertNotIn('--output-figures', manual)
+        self.assertFalse(Path(manual[manual.index('--reporting-directory') + 1]).exists())
+        self.assertTrue((self.root / 'manual/index.html').is_file())
+        self.call('show', output='manual')
+        self.assertEqual(self.calls[-1][0], ['xdg-open', str(self.root / 'manual/index.html')])
+
+    def test_invalid_requests_do_not_invoke_native_tools(self):
+        (self.root / 'report').mkdir()
+        (self.root / 'exists').mkdir()
+        (self.root / 'report/evidence-manifest.json').write_text('{}')
+        (self.root / 'link').symlink_to(self.root / 'missing')
+        self.call('verification', '--report', 'report', '--case', 'a', '--tag-query', 'manual', expected=1)
+        self.call('selection', '--tags', 'a', '--tag-query', 'manual', expected=1)
+        self.call('specifications', '--content-line-limit', '-1', expected=1)
+        self.call('verification', '--report', 'report', output='report/page', expected=1)
+        self.call('specifications', output='report/manual', expected=1)
+        self.call('selection', output='report/inspection', expected=1)
+        self.call('reference', '--reference-base', '.', output='exists', expected=1)
+        self.call('selection', output='link', expected=1)
+        self.call('show', output='absent', expected=1)
+        self.assertEqual(self.calls, [])
+
+    def test_inspection_failure_stops_publication_and_preserves_status(self):
+        self.status = 3
+        self.call('verification', '--report', 'report', '--tag-query', 'example', expected=3)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn('--show-domains', self.calls[0][0])
 
 
 class ImplementationLinkPolicyTests(unittest.TestCase):
@@ -470,6 +595,48 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertEqual((root / 'result').read_text(), 'OK')
             document.write_text(block('fail', 'local', 'exit 7'))
             run(command, expected=7)
+
+            # D7a: the installed configuration delegates publication to the
+            # source engine and publisher, without a new application run.
+            for mode in PUBLICATION_MODES:
+                self.assertIn('documentation publication_' + mode, workflows)
+            example = root / 'graph-example'
+            shutil.copytree(ROOT / 'examples/processing-graph', example)
+            config = example / 'vigilia.config'
+            config.write_text(config.read_text().replace('return {', "return {reporting_directory => './keep-report', html_output_directory => './keep-manual',"))
+            for directory in ('keep-report', 'keep-manual'):
+                (example / directory).mkdir()
+                (example / directory / 'sentinel').write_text('keep')
+            def publication(mode, output, *arguments, dry_run=False, expected=0):
+                return run([launcher, 'documentation', 'publication_' + mode,
+                            *(['--dry-run'] if dry_run else []), '--', '--workspace', str(example),
+                            '--output-directory', output, *arguments], expected=expected)
+            preview = publication('selection', 'inspection', '--tag-query', 'example', dry_run=True)
+            self.assertFalse((example / 'inspection').exists())
+            self.assertIn('python3 "$(git rev-parse --show-toplevel)/configured-workflows/publication-workflows.py" selection', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            publication('selection', 'inspection', '--tag-query', 'example')
+            manifest = example / 'inspection/processing-selection.json'
+            self.assertEqual(len(json.loads(manifest.read_text())['cases']), 1)
+            publication('specifications', 'manual', '--tag-query', 'example')
+            self.assertTrue((example / 'manual/index.html').is_file())
+            self.assertFalse((example / 'observed.txt').exists())
+            for directory in ('keep-report', 'keep-manual'):
+                self.assertEqual(list((example / directory).iterdir()), [example / directory / 'sentinel'])
+            run([str(ROOT / 'bin/vigilia'), 'derive', '--output-directory', 'vigilia',
+                 '--reporting-directory', 'derive-inspection'], cwd=example)
+            run([str(ROOT / 'bin/vigilia'), '--console-type', 'linear', '--reporting-directory',
+                 'report', '--output-xml-junit'], cwd=example)
+            run([str(ROOT / 'bin/vigilia-evidence'), 'seal', 'report'], cwd=example)
+            publication('reference', 'published-reference', '--reference-base', 'vigilia', '--selection', str(manifest))
+            publication('verification', 'published-verification', '--report', 'report')
+            publication('combined', 'published-combined', '--reference-base', 'vigilia', '--report', 'report',
+                        '--tag-query', 'example', '--require-snapshots')
+            for directory in ('published-reference', 'published-verification', 'published-combined'):
+                self.assertIn('sample-characterization', (example / directory / 'index.html').read_text())
+            publication('verification', 'report/refused', '--report', 'report', expected=1)
+            self.assertFalse((example / 'report/refused').exists())
+            run([str(ROOT / 'bin/vigilia-evidence'), 'verify', 'report'], cwd=example)
 
             # The local lifecycle runtime is callable from ordinary workflow
             # plugins, including executable documents. No recursive CI run.

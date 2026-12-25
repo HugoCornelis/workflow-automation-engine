@@ -5,3 +5,4 @@ workflow_filenames:
   - automation-commands-git-rewrite.py
   - automation-commands-ci.py
   - automation-commands-document-workflows.py
+  - automation-commands-publication.py

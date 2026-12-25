@@ -14,7 +14,9 @@ documentation:
     verify discovery and scheduling through the actual installed engine, including
     explicit engine selection, refusal cases, dry-run and legacy compatibility.
     Verify source-based default installation and explicit ownership-aware
-    legacy link cleanup under both user bin layouts.
+    legacy link cleanup under both user bin layouts. Verify native publication
+    operations, safe destination overrides, literal dry-run, and read-only
+    publication of retained evidence.
 command_definitions:
   - description: Exercise the tagged document workflow processor
     command: env WV_DOCUMENT_REAL_ENGINE=1 python3 ci/tests/test-document-workflows.py

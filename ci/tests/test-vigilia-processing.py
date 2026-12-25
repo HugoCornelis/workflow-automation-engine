@@ -905,6 +905,22 @@ class PublicationTests(unittest.TestCase):
         p = run([ROOT / 'bin/vigilia-evidence', 'verify', f.report])
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_configured_publication_workflow_preserves_sealed_failed_report(self):
+        self.generate(mismatch=True)
+        f = self.f
+        p = run([ROOT / 'bin/vigilia-evidence', 'seal', f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        before = f.marker.read_bytes()
+        output = f.base / "a publication's output"
+        p = run([sys.executable, ROOT / 'configured-workflows/publication-workflows.py', 'combined',
+                 '--workspace', f.base, '--reference-base', f.base, '--report', f.report,
+                 '--output-directory', output.name, '--require-snapshots'])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('Native assertion outcome: failed', (output / 'index.html').read_text())
+        self.assertEqual(f.marker.read_bytes(), before)
+        p = run([ROOT / 'bin/vigilia-evidence', 'verify', f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def test_reference_only_and_changed_reference_not_substituted(self):
         self.generate(mismatch=True)
         f = self.f
