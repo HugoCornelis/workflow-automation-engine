@@ -314,6 +314,115 @@ class PublicationWorkflowTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
 
+TUTORIAL_ADAPTER = ROOT / 'configured-workflows/automation-commands-tutorials.py'
+TUTORIAL_PROCESSOR = ROOT / 'configured-workflows/tutorial-workflows.py'
+TUTORIAL_NAMES = ('cpu_scheduling', 'signal_processing', 'statistical_verification')
+
+
+class TutorialWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="wv tutorial's ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.main = runpy.run_path(str(TUTORIAL_PROCESSOR))['main']
+        self.repo = self.root / 'repository'
+        self.docs = self.repo / 'docs/tutorials'
+        self.docs.mkdir(parents=True)
+        (self.repo / 'configured-workflows').mkdir()
+        shutil.copyfile(PROCESSOR, self.repo / 'configured-workflows/document-workflows.py')
+        self.document = self.docs / 'cpu-scheduling-verification.md'
+        self.document.write_text(
+            block('inspect', 'tutorial', 'mkdir cpu-scheduling\ncd cpu-scheduling\ntouch inspected')
+            + block('reference', 'tutorial', 'test -f inspected\ntouch reference')
+            + block('verification', 'tutorial', 'test -f reference\ntouch verified')
+            + block('publication', 'tutorial', 'test -f verified\nmkdir publication\ntouch publication/index.html publication.zip'))
+
+    def call(self, *args, expected=0, invoke=None):
+        globals_ = {'ROOT': self.repo}
+        if invoke is not None:
+            globals_['invoke'] = invoke
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(self.main.__globals__, globals_), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = self.main(['cpu_scheduling', *args])
+            except SystemExit as error:
+                code = error.code
+        self.assertEqual(code, expected, out.getvalue() + err.getvalue())
+        return out.getvalue(), err.getvalue()
+
+    def test_adapter_scheduling_help_completion_and_literal_dry_run(self):
+        scheduled = []
+        ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),
+              '_completor_generic_expander': lambda data: data}
+        exec(compile(TUTORIAL_ADAPTER.read_text(), str(TUTORIAL_ADAPTER), 'exec'), ns)
+        for name in TUTORIAL_NAMES:
+            operation = 'documentation_tutorial_' + name
+            args = ['--trusted', '--workspace', "a workspace's $(touch bad); x", '--through', 'reference']
+            ns[operation](args)
+            commands, options = scheduled.pop()
+            self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
+            self.assertEqual(shlex.split(commands[0].split('tutorial-workflows.py" ', 1)[1]), [name, *args])
+            help_text = ns[operation + '_help'](operation, [])
+            self.assertIn('--through', help_text)
+            self.assertIn('intentionally', help_text)
+            self.assertEqual(ns[operation + '_completor'](operation, [], {})['operation_path'],
+                             ['documentation', 'tutorial_' + name])
+        registry = TUTORIAL_ADAPTER.parent / 'automation-configuration-data/workflow_filenames.yml'
+        self.assertIn(TUTORIAL_ADAPTER.name, registry.read_text())
+        self.assertEqual(set(self.main.__globals__['TUTORIALS']), set(TUTORIAL_NAMES))
+
+    def test_prefix_retains_shared_workspace_and_refuses_resume(self):
+        workspace = self.root / 'workspace'
+        out, _ = self.call('--trusted', '--workspace', str(workspace), '--through', 'reference')
+        project = workspace / 'cpu-scheduling'
+        self.assertTrue((project / 'inspected').is_file())
+        self.assertTrue((project / 'reference').is_file())
+        self.assertFalse((project / 'verified').exists())
+        self.assertIn('--through verification', out)
+        self.call('--trusted', '--workspace', str(workspace), expected=2)
+        self.assertTrue((project / 'reference').is_file())
+
+    def test_full_default_workspace_and_optional_browser(self):
+        home = self.root / 'home'
+        home.mkdir()
+        calls = []
+        actual = self.main.__globals__['invoke']
+        def invoke(argv):
+            calls.append(argv)
+            if argv[0] == 'xdg-open':
+                self.assertTrue(Path(argv[1]).is_file())
+                return 0
+            return actual(argv)
+        with mock.patch.dict(os.environ, {'HOME': str(home)}):
+            out, _ = self.call('--trusted', '--show', invoke=invoke)
+        workspace, = home.iterdir()
+        project = workspace / 'cpu-scheduling'
+        index = project / 'publication/index.html'
+        self.assertTrue((project / 'publication.zip').is_file())
+        self.assertEqual(calls[-1], ['xdg-open', index])
+        self.assertIn('xdg-open ' + shlex.quote(str(index)), out)
+        self.assertIn('intentional defect', out)
+
+    def test_invalid_requests_and_native_failure_do_not_open_browser(self):
+        workspace = self.root / 'workspace'
+        self.call('--workspace', str(workspace), expected=2)
+        self.call('--trusted', '--workspace', str(workspace), '--through', 'inspect', '--show', expected=2)
+        self.assertFalse(workspace.exists())
+        report = self.root / 'sealed'
+        report.mkdir()
+        (report / 'evidence-manifest.json').write_text('{}')
+        self.call('--trusted', '--workspace', str(report / 'refused'), expected=2)
+        self.assertFalse((report / 'refused').exists())
+        self.document.write_text(block('inspect', 'tutorial', 'touch partial\nexit 7')
+                                 + block('reference', 'tutorial', 'touch after')
+                                 + block('verification', 'tutorial', 'true')
+                                 + block('publication', 'tutorial', 'true'))
+        _, err = self.call('--trusted', '--workspace', str(workspace), '--show', expected=7)
+        self.assertTrue((workspace / 'partial').is_file())
+        self.assertFalse((workspace / 'after').exists())
+        self.assertIn('workspace retained', err)
+
+
 class ImplementationLinkPolicyTests(unittest.TestCase):
     """Exercise production policy helpers without loading non-core Perl dependencies."""
 
@@ -634,6 +743,21 @@ class InstalledAdapterTests(unittest.TestCase):
             # source engine and publisher, without a new application run.
             for mode in PUBLICATION_MODES:
                 self.assertIn('documentation publication_' + mode, workflows)
+            for name in TUTORIAL_NAMES:
+                self.assertIn('documentation tutorial_' + name, workflows)
+                self.assertIn('--through', run([launcher, 'documentation', 'tutorial_' + name, '--help']))
+            tutorial_workspace = root / "retained tutorial's workspace"
+            tutorial_command = [launcher, 'documentation', 'tutorial_cpu_scheduling']
+            tutorial_args = ['--', '--trusted', '--through', 'inspect', '--workspace', str(tutorial_workspace)]
+            tutorial_preview = run(tutorial_command + ['--dry-run'] + tutorial_args)
+            self.assertIn('tutorial-workflows.py" cpu_scheduling', tutorial_preview)
+            self.assertNotIn('Running in dry_run', tutorial_preview)
+            self.assertFalse(tutorial_workspace.exists())
+            self.assertIn('Tutorial stages completed successfully: inspect', run(tutorial_command + tutorial_args))
+            project = tutorial_workspace / 'cpu-scheduling'
+            self.assertTrue((project / 'inspection/processing-selection.json').is_file())
+            self.assertFalse((project / 'observed.log').exists())
+            self.assertFalse((project / 'report-pass').exists())
             example = root / 'graph-example'
             shutil.copytree(ROOT / 'examples/processing-graph', example)
             config = example / 'vigilia.config'

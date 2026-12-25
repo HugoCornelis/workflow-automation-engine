@@ -144,6 +144,20 @@ Expand the numerical curve explorer for waveform, spectrum and residual CSV arti
 
 ## Retain and explore the result
 
+With the installed automation configuration, the named tutorial workflow retains
+its workspace and can open the finished publication:
+
+```bash
+automation-workflow documentation tutorial_signal_processing --help
+automation-workflow documentation tutorial_signal_processing -- --trusted --show
+```
+
+Use `--through inspect`, `--through reference` or `--through verification` to
+stop earlier in a fresh workspace. See the [launcher options](README.md#launch-the-processing-tutorials-with-automation-workflow).
+
+Alternatively, use the document processor directly without installing the
+`automation-workflow` configuration.
+
 The default document runner removes its workspace. From the repository root, use a fresh directory under your actual HOME to retain the reports and HTML (also useful with Snap-confined browsers):
 
 ```bash

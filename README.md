@@ -175,6 +175,8 @@ Already comfortable with the introductory examples? Start with a short technical
 - **[Signal-processing verification](docs/tutorials/signal-processing-verification.md)** — Verify waveform and spectrum, statistical and histogram representations; inspect residuals in an interactive dossier.
 - **[Statistical verification](docs/tutorials/statistical-verification.md)** — Filter volatile metadata, characterize latency distributions and publish statistical comparison diagnostics.
 
+Launch the three processing exercises using the [named tutorial workflows](docs/tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow), with retained results, stage selection and optional browser opening.
+
 Each tutorial links to reference material and existing implementations for deeper exploration. The marked local examples are continuously verified in the smoke and regression profiles; optional remote, container and live AI examples are not executed by those tutorials.
 
 ## AI-assisted engineering

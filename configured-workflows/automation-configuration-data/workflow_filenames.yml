@@ -6,3 +6,4 @@ workflow_filenames:
   - automation-commands-ci.py
   - automation-commands-document-workflows.py
   - automation-commands-publication.py
+  - automation-commands-tutorials.py

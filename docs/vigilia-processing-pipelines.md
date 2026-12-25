@@ -724,7 +724,7 @@ and retained processing publication through a common index, optional copied
 multimedia assets and independent publication inventories, validation and ZIP
 packaging. D7b passed local acceptance at `a9d69d0` (7 workflow tests, 13
 publication/domain tests, installed-configuration integration, 33 help tests,
-installation and smoke). Manual multimedia playback remains an acceptance check.
+installation and smoke). At D7b, local multimedia playback was still pending.
 The manifest covers publication
 bytes and ordinary local HTML links, not authenticity or full content safety.
 Media encoding remains separate from the publisher's read-only artifact
@@ -747,7 +747,11 @@ pass/fault/recovery outcomes, checkpoint verdicts, reference hashes, sealed
 evidence and portable publication. The signal example generates a combined
 specification and processing dossier. D8 passed local acceptance at `b6e1b33`
 (all eight tutorial inventories, the three new native tutorial executions,
-installation and smoke). See the
+installation and smoke). A subsequent usability increment exposes the three
+processing exercises as named `automation-workflow` tutorial operations, with
+retained workspaces, ordered stage-prefix selection, help and optional browser
+opening. Their marked Markdown remains the executable source of truth. See the
+[tutorial launcher guide](tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow) and
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
 Each increment should be delivered as reviewable Git commits with targeted

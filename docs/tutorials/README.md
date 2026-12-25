@@ -28,6 +28,72 @@ Replace the filename to try another page. Alternatively use the installed automa
 
 For manual experimentation, run a separate Bash session with a disposable HOME and working directory rather than installing the tutorial project into your regular account. To retain generated artifacts, select a fresh existing `--cwd` for the processor; HOME remains temporary and any launcher links are removed with it. Review the code first: `--trusted` authorizes normal shell execution, not sandboxed execution. Do not copy unreviewed AI-generated commands into it.
 
+## Launch the processing tutorials with automation-workflow
+
+From the source checkout, use the installed `automation-workflow` configuration
+(or install/update it following the [installation guide](../installation.md)).
+These three operations have topic-specific help and completion:
+
+```bash
+automation-workflow documentation tutorial_cpu_scheduling --help
+automation-workflow documentation tutorial_signal_processing --help
+automation-workflow documentation tutorial_statistical_verification --help
+```
+
+Review the linked tutorial page before authorizing its execution. For example,
+run the complete signal exercise, retaining the reports and publication under
+HOME and opening the dossier when all checks pass:
+
+```bash
+automation-workflow documentation tutorial_signal_processing -- --trusted --show
+```
+
+The named workflows execute the **same marked documentation** as the CI
+regressions. They do not duplicate the derivation or verification commands.
+The verification stage intentionally introduces a product defect and expects
+Vigilia to report a failed assertion, with no execution errors. The tutorial
+fails if this expectation, recovery, or evidence validation is not satisfied.
+
+| Option | Effect |
+| --- | --- |
+| `--trusted` | Required to execute the reviewed document; normal shell execution, not a sandbox. |
+| `--through inspect` | Inspect only; no application or converter invocation. |
+| `--through reference` | Inspect, derive and independently check the references. |
+| `--through verification` | Also run the pass / intentional failure / recovery sequence. |
+| `--through publication` | Complete the exercise, validate and package the publication (default). |
+| `--workspace DIRECTORY` | Retain results in a new directory (existing parent) or an existing empty directory. Default: create a fresh directory under HOME. |
+| `--show` | Open the resulting publication with `xdg-open` after a successful complete exercise; optional, not part of CI. |
+
+For example, to examine the reference before running verification:
+
+```bash
+automation-workflow documentation tutorial_cpu_scheduling -- \
+    --trusted --through reference
+```
+
+Every invocation executes a prefix of the marked blocks in one shell, beginning
+with inspection. It does **not** resume a previous workspace. To proceed to the
+next stage, use a fresh workspace and select a later `--through` value. The
+launcher prints the next command and retains the current files for inspection.
+For a complete exercise it prints the publication archive location and a quoted
+`xdg-open` command. Failed executions also retain the workspace for diagnosis.
+`--show` can itself fail if a browser is unavailable; this does not change the
+already recorded verification or publication results.
+
+Use the existing Workflow dry-run option to inspect the scheduled launcher
+without creating a workspace or running the tutorial:
+
+```bash
+automation-workflow documentation tutorial_signal_processing --dry-run -- \
+    --trusted --through verification
+```
+
+Application and comparison parameters remain those declared in the tutorial;
+these options control the tutorial's orchestration, not the product behavior.
+Interactive numerical and multimedia controls are browser-local presentation
+controls. Delete the retained workspace when no longer needed, or retain it
+under your evidence policy.
+
 ## Go deeper
 
 The [builtin manual source](../../workflow-engine-manual-builtin.rst), the [feature-testing configuration](../../vigilia/specifications/workflow-configurations/feature-testing/README.md), the [Vigilia specification library](../../vigilia/specifications/) and the [reference index](../../README.md#documentation-and-examples) provide the next level of detail. The [CI architecture](../ci-cd-architecture.md) explains how process knowledge, product knowledge and independent evidence validation fit together.
