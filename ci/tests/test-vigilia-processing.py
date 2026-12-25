@@ -914,9 +914,10 @@ class PublicationTests(unittest.TestCase):
         output = f.base / "a publication's output"
         p = run([sys.executable, ROOT / 'configured-workflows/publication-workflows.py', 'combined',
                  '--workspace', f.base, '--reference-base', f.base, '--report', f.report,
-                 '--output-directory', output.name, '--require-snapshots'])
+                 '--output-directory', output.name, '--require-snapshots', '--interactive'])
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('Native assertion outcome: failed', (output / 'index.html').read_text())
+        self.assertIn('Interactive presentation only', (output / 'index.html').read_text())
         self.assertEqual(f.marker.read_bytes(), before)
         p = run([ROOT / 'bin/vigilia-evidence', 'verify', f.report])
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -1015,6 +1016,122 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("default-src 'none'; img-src data:", page)
 
 
+    def interactive_browser(self, output, exercise, media=False):
+        """Optional browser checks without adding a browser dependency to CI."""
+        if os.environ.get('WV_PUBLICATION_BROWSER') != '1':
+            return
+        from playwright.sync_api import sync_playwright
+        errors, unexpected = [], []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                executable_path=os.environ.get('WV_PUBLICATION_CHROMIUM') or None)
+            try:
+                page = browser.new_page()
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.on('console', lambda message: errors.append(message.text)
+                        if message.type == 'error' else None)
+                def route(request):
+                    # No remote resources or navigation are needed.
+                    unexpected.append(request.request.url)
+                    request.abort()
+                page.route('http://**/*', route)
+                page.route('https://**/*', route)
+                if media and os.environ.get('WV_PUBLICATION_BROWSER_LOCAL_MEDIA') == '1':
+                    page.goto((output / 'index.html').resolve().as_uri())
+                else:
+                    document = (output / 'index.html').read_text()
+                    if media:
+                        # Exercise the unchanged control script and real media
+                        # decoders in an isolated DOM without file navigation.
+                        # Only this test copy uses data URLs for local assets.
+                        import base64
+                        import re
+                        types = {'.webm': 'video/webm', '.wav': 'audio/wav', '.gif': 'image/gif'}
+                        def embed(match):
+                            asset = output / match[1]
+                            encoded = base64.b64encode(asset.read_bytes()).decode()
+                            return f'src="data:{types[asset.suffix]};base64,{encoded}"'
+                        document = re.sub(r'src="(assets/[a-f0-9]{64}\.(?:webm|wav|gif))"', embed, document)
+                        document = document.replace("media-src 'self';", 'media-src data:;')
+                    page.set_content(document)
+                exercise(page)
+                self.assertEqual(errors, [], errors)
+                self.assertEqual(unexpected, [], unexpected)
+            finally:
+                browser.close()
+
+    def test_interactive_tables_curves_and_static_fallback(self):
+        import base64
+        import hashlib
+        import re
+        f = self.f
+        f.test['conversion']['chain'][0]['extension'] = 'csv'
+        f.reference.write_text('sample,note\n10,alpha\n2,<script>alert(1)</script>\n-3,gamma\n')
+        f.observed.write_text('sample,note\n10,alpha\n4,<script>alert(1)</script>\n-3,gamma\n')
+        self.generate()
+        p = run([ROOT / 'bin/vigilia-evidence', 'seal', f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        before = f.marker.read_bytes()
+        static = self.publish('--reference-base', f.base, '--report', f.report, name='static')
+        self.assertNotIn('<script>', static)
+        self.assertNotIn('data-vigilia-csv', static)
+        page = self.publish('--reference-base', f.base, '--report', f.report, '--interactive')
+        self.assertIn('Native assertion outcome: failed', page)
+        self.assertIn('Interactive presentation only', page)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', page)
+        scripts = re.findall(r'<script>(.*?)</script>', page, re.S)
+        self.assertEqual(len(scripts), 1)
+        digest = base64.b64encode(hashlib.sha256(scripts[0].encode()).digest()).decode()
+        self.assertIn(f"script-src 'sha256-{digest}'", page)
+        self.assertNotIn("script-src 'unsafe-inline'", page)
+        self.assertNotIn('innerHTML', scripts[0])
+        self.assertIn('data-vigilia-csv', page)
+        output = f.base / 'publication'
+        self.assertEqual(run([ROOT / 'bin/vigilia-validate-publication', output]).returncode, 0)
+        def exercise(browser):
+            table = browser.locator('table[data-vigilia-csv]').first
+            controls = browser.get_by_role('group', name='Table presentation controls').first
+            controls.get_by_label('Sort by').select_option('0')
+            self.assertEqual(table.locator('tr').nth(1).locator('td').first.inner_text(), '-3')
+            controls.get_by_label('Filter rows').fill('gamma')
+            self.assertEqual(table.locator('tr:visible').count(), 2)
+            controls.get_by_role('button', name='Reset table').click()
+            self.assertEqual(table.locator('tr').nth(1).locator('td').first.inner_text(), '10')
+            panel = browser.locator('.interactive-plot').first
+            panel.locator('summary').click()
+            self.assertEqual(panel.locator('polyline').count(), 1)
+            panel.locator('input[type=checkbox]').nth(1).check()
+            self.assertEqual(panel.locator('polyline').count(), 2)
+            panel.get_by_label('First row').fill('2')
+            panel.get_by_label('Last row').fill('2')
+            panel.get_by_label('Last row').dispatch_event('change')
+            self.assertEqual(panel.locator('circle').count(), 2)
+            panel.get_by_role('button', name='Next rows').click()
+            self.assertEqual(panel.get_by_label('First row').input_value(), '3')
+            panel.get_by_role('button', name='Previous rows').click()
+            self.assertEqual(panel.get_by_label('First row').input_value(), '2')
+            panel.get_by_label('First row').fill('3')
+            panel.get_by_label('First row').dispatch_event('change')
+            self.assertIn('Choose an inclusive row range', panel.inner_text())
+            panel.get_by_role('button', name='Reset plot').click()
+            self.assertEqual(panel.locator('polyline').count(), 1)
+            self.assertIn('Native assertion outcome: failed', browser.locator('body').inner_text())
+        self.interactive_browser(output, exercise)
+        self.assertEqual(f.marker.read_bytes(), before)
+        self.assertEqual(run([ROOT / 'bin/vigilia-evidence', 'verify', f.report]).returncode, 0)
+        self.assertEqual(run([ROOT / 'bin/vigilia-validate-publication', output]).returncode, 0)
+
+    def test_interactive_preview_limits(self):
+        import runpy
+        preview = runpy.run_path(str(ROOT / 'bin/vigilia-publish-processing'))['csv_preview']
+        data = ('value\n' + '\n'.join(map(str, range(1010))) + '\n').encode()
+        static = preview(data)
+        interactive = preview(data, True)
+        self.assertEqual(static.count('<tr>'), 21)
+        self.assertEqual(interactive.count('<tr>'), 1001)
+        self.assertIn('Preview limited to 1000 data rows and 16 columns', interactive)
+        self.assertNotIn('data-vigilia-csv', preview(b'bad,"unclosed', True))
+
     def test_portable_media_assets_relocate_and_package(self):
         import base64
         import wave
@@ -1054,7 +1171,7 @@ class PublicationTests(unittest.TestCase):
         before = f.marker.read_bytes()
         p = run([ROOT / 'bin/vigilia-evidence', 'seal', f.report])
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        page = self.publish('--reference-base', f.base, '--report', f.report, '--media-assets')
+        page = self.publish('--reference-base', f.base, '--report', f.report, '--media-assets', '--interactive')
         output = f.base / 'publication'
         self.assertEqual(page.count('<video controls'), 2)
         self.assertEqual(page.count('<audio controls'), 2)
@@ -1062,6 +1179,29 @@ class PublicationTests(unittest.TestCase):
         assets = list((output / 'assets').iterdir())
         self.assertEqual(len(assets), 3)  # Identical reference and observed media share files.
         self.assertEqual({p.read_bytes() for p in assets}, set(media.values()))
+        self.assertIn('Shared playback (elapsed media seconds', page)
+        def exercise(browser):
+            panels = browser.locator('.shared-playback')
+            self.assertEqual(panels.count(), 2)
+            for i in range(2):
+                panel = panels.nth(i)
+                pair = panel.locator('xpath=preceding-sibling::div[contains(@class, "pair")][1]')
+                players = pair.locator('video,audio')
+                self.assertEqual(players.count(), 2)
+                # Wait for metadata; require real decoding for the optional test.
+                for j in range(2):
+                    players.nth(j).evaluate('player => new Promise((resolve, reject) => { if (Number.isFinite(player.duration)) resolve(); else { player.addEventListener("loadedmetadata", resolve, {once:true}); setTimeout(() => reject(new Error("No media metadata")), 4000); } })')
+                panel.get_by_label('Elapsed seconds').fill('0.01')
+                panel.get_by_label('Speed').select_option('0.5')
+                panel.get_by_role('button', name='Seek both').click()
+                for j in range(2):
+                    self.assertAlmostEqual(players.nth(j).evaluate('player => player.currentTime'), .01, places=2)
+                    self.assertEqual(players.nth(j).evaluate('player => player.playbackRate'), .5)
+                panel.get_by_role('button', name='Reset playback').click()
+                for j in range(2):
+                    self.assertEqual(players.nth(j).evaluate('player => player.playbackRate'), 1)
+                    self.assertTrue(players.nth(j).evaluate('player => player.paused'))
+        self.interactive_browser(output, exercise, media=True)
         self.assertEqual(before, f.marker.read_bytes())
         p = run([ROOT / 'bin/vigilia-evidence', 'verify', f.report])
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -1441,9 +1581,14 @@ class NativeTests(unittest.TestCase):
                 publication = example / ('publication-' + label)
                 p = run([ROOT / 'bin/vigilia-publish-processing', '--reference-base', example / 'vigilia',
                          '--report', report, '--selection', selection, '--output-directory', publication,
-                         '--require-snapshots'])
+                         '--require-snapshots', *(['--interactive'] if fault else [])])
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                 page = (publication / 'index.html').read_text()
+                if fault:
+                    self.assertIn('data-vigilia-csv', page)
+                    self.assertIn("script-src 'sha256-", page)
+                else:
+                    self.assertNotIn('<script>', page)
                 self.assertEqual(page.count('src="data:image/svg+xml;base64,'), 5)
                 self.assertIn('Native assertion outcome: ' + expected, page)
                 for name in ('waveform-check', 'spectrum-check', 'statistics-check', 'histogram-check'):

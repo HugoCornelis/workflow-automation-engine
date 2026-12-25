@@ -6,7 +6,7 @@ command_tests:
     read: |
       usage: vigilia-publish-processing --output-directory DIR [--reference-base DIR]
              [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]
-             [--media-assets]
+             [--media-assets] [--interactive]
 
       Publish validated processing records as static HTML without executing
       specifications.
@@ -21,4 +21,5 @@ command_tests:
                                 inspection
         --require-snapshots     refuse digest-only external input records
         --media-assets          copy raster, video and audio media for local playback
+        --interactive           enable read-only browser presentation controls
 description: Help page of vigilia-publish-processing

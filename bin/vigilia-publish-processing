@@ -32,6 +32,7 @@ IMAGE_LIMIT = 2 * 1024 * 1024
 PREVIEW_LIMIT = 64 * 1024
 MAX_ROWS = 20
 MAX_COLUMNS = 16
+INTERACTIVE_ROWS = 1000
 IMAGES = {'image/svg+xml', 'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 MEDIA = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
          '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
@@ -44,6 +45,216 @@ SIDECARS = {media: suffix for suffix, media in MEDIA.items()
             if media.startswith(('video/', 'audio/')) or media in IMAGES - {'image/svg+xml'}}
 ASSET_LIMIT = 256 * 1024 * 1024
 
+
+# Fixed, publisher-owned code; the CSP authorizes only this exact script.
+INTERACTIVE_SCRIPT = r'''(() => {
+  'use strict';
+  // Only the publisher's fixed script runs. Artifact contents are text, never code.
+  const element = (tag, text) => {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const button = (text, action) => {
+    const node = element('button', text);
+    node.type = 'button';
+    node.addEventListener('click', action);
+    return node;
+  };
+  const field = (text, input) => {
+    const label = element('label', text + ' ');
+    label.append(input);
+    return label;
+  };
+  const number = text => {
+    const value = text.trim();
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
+  const tables = new Map();
+  for (const table of document.querySelectorAll('table[data-vigilia-csv]')) {
+    const header = [...table.rows[0].cells].map(cell => cell.textContent);
+    const rows = [...table.rows].slice(1);
+    const data = rows.map(row => [...row.cells].map(cell => cell.textContent));
+    const numeric = header.map((_, column) => data.length > 0 && data.every(row =>
+      column < row.length && number(row[column]) !== null));
+    tables.set(table, {header, data, numeric});
+    const controls = element('div');
+    controls.className = 'view-controls';
+    controls.setAttribute('role', 'group');
+    controls.setAttribute('aria-label', 'Table presentation controls');
+    const filter = element('input');
+    filter.type = 'search';
+    const column = element('select');
+    column.append(new Option('Original row order', '-1'));
+    header.forEach((name, i) => column.append(new Option(name || `Column ${i+1}`, String(i))));
+    const direction = element('select');
+    direction.append(new Option('Ascending', '1'), new Option('Descending', '-1'));
+    const count = element('span');
+    count.setAttribute('aria-live', 'polite');
+    function update() {
+      const query = filter.value.toLowerCase();
+      const col = Number(column.value);
+      const sign = Number(direction.value);
+      const order = rows.map((_, i) => i);
+      if (col >= 0) order.sort((a, b) => {
+        const x = data[a][col] ?? '', y = data[b][col] ?? '';
+        const comparison = numeric[col] ? Math.sign(number(x) - number(y)) : x.localeCompare(y);
+        return sign * comparison || a - b;
+      });
+      let visible = 0;
+      for (const i of order) {
+        rows[i].hidden = !data[i].some(value => value.toLowerCase().includes(query));
+        if (!rows[i].hidden) visible++;
+        table.tBodies[0].append(rows[i]);
+      }
+      count.textContent = `${visible} of ${rows.length} preview rows`;
+    }
+    filter.addEventListener('input', update);
+    column.addEventListener('change', update);
+    direction.addEventListener('change', update);
+    controls.append(field('Filter rows', filter), field('Sort by', column), field('Order', direction),
+      button('Reset table', () => { filter.value = ''; column.value = '-1'; direction.value = '1'; update(); }), count);
+    table.closest('.scroll').before(controls);
+    update();
+  }
+  const svgNode = (tag, attrs, text) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const colors = ['#1764aa', '#b53832', '#287346', '#7544a5', '#986000', '#236c75'];
+  // Each pair gets its own view. In particular, do not mix consumed benchmarks
+  // with a separately derived reference, or infer semantic time alignment.
+  for (const pair of document.querySelectorAll('.pair')) {
+    const curves = [];
+    for (const table of pair.querySelectorAll('table[data-vigilia-csv]')) {
+      const {header, data, numeric} = tables.get(table);
+      const side = table.closest('.pair > div').querySelector('h5').textContent;
+      header.forEach((name, i) => {
+        if (numeric[i]) curves.push({label: `${side}: ${name || `Column ${i+1}`}`,
+          values: data.map(row => number(row[i]))});
+      });
+    }
+    if (curves.length) {
+      const panel = element('details');
+      panel.className = 'interactive-plot';
+      panel.append(element('summary', 'Explore numerical preview curves'));
+      panel.append(element('p', 'Presentation only: original preview row ordinals, not time or verified alignment. ' +
+        'Curves may have different units; select compatible columns. Filtering/sorting tables does not reorder curves.'));
+      const max = Math.max(...curves.map(curve => curve.values.length));
+      const checks = element('div');
+      checks.className = 'view-controls';
+      curves.forEach((curve, i) => {
+        curve.checkbox = element('input');
+        curve.checkbox.type = 'checkbox';
+        curve.checkbox.checked = i === 0;
+        curve.color = colors[i % colors.length];
+        const label = field(curve.label, curve.checkbox);
+        label.style.borderLeft = `4px solid ${curve.color}`;
+        label.style.paddingLeft = '0.35rem';
+        checks.append(label);
+      });
+      const start = element('input'), end = element('input');
+      for (const input of [start, end]) {
+        input.type = 'number'; input.min = '1'; input.max = String(max); input.step = '1';
+      }
+      start.value = '1'; end.value = String(max);
+      const status = element('p'); status.setAttribute('aria-live', 'polite');
+      const svg = svgNode('svg', {viewBox: '0 0 760 260', role: 'img', 'aria-label': 'Selected numerical curves by preview row'});
+      function draw() {
+        svg.replaceChildren();
+        const lo = Number(start.value), hi = Number(end.value);
+        if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 1 || hi > max || lo > hi) {
+          status.textContent = `Choose an inclusive row range from 1 to ${max}.`; return;
+        }
+        const selected = curves.filter(curve => curve.checkbox.checked);
+        const values = selected.flatMap(curve => curve.values.slice(lo-1, hi));
+        if (!values.length) { status.textContent = 'No selected values in this range.'; return; }
+        // Scale first, so even finite values close to binary64 limits can be plotted.
+        const scale = values.reduce((m, value) => Math.max(m, Math.abs(value)), 0) || 1;
+        const min = values.reduce((m, value) => Math.min(m, value / scale), Infinity);
+        const top = values.reduce((m, value) => Math.max(m, value / scale), -Infinity);
+        const x = i => lo === hi ? 405 : 85 + 650 * (i-lo)/(hi-lo);
+        const y = v => top === min ? 120 : 15 + 210 * (top-v/scale)/(top-min);
+        svg.append(svgNode('path', {d: 'M85 15V225H735', fill: 'none', stroke: '#536e88'}));
+        svg.append(svgNode('text', {x: 4, y: 20}, (top * scale).toPrecision(5)),
+          svgNode('text', {x: 4, y: 225}, (min * scale).toPrecision(5)),
+          svgNode('text', {x: 85, y: 250}, String(lo)),
+          svgNode('text', {x: 710, y: 250}, String(hi)));
+        for (const curve of selected) {
+          const points = curve.values.slice(lo-1, hi).map((value, i) => [x(lo+i), y(value)]);
+          if (!points.length) continue;
+          const line = svgNode('polyline', {points: points.map(point => point.join(',')).join(' '),
+            fill: 'none', stroke: curve.color, 'stroke-width': 2});
+          line.append(svgNode('title', {}, curve.label));
+          svg.append(line);
+          if (points.length === 1) svg.append(svgNode('circle', {cx: points[0][0], cy: points[0][1], r: 4, fill: curve.color}));
+        }
+        status.textContent = `Rows ${lo}–${hi}; ${selected.map(curve => curve.label).join('; ')}`;
+      }
+      for (const input of [start, end, ...curves.map(curve => curve.checkbox)]) input.addEventListener('change', draw);
+      const range = element('div'); range.className = 'view-controls';
+      function pan(direction) {
+        const lo = Number(start.value), hi = Number(end.value);
+        if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 1 || hi > max || lo > hi) { draw(); return; }
+        const width = hi - lo + 1;
+        const next = Math.max(1, Math.min(max - width + 1, lo + direction * width));
+        start.value = String(next); end.value = String(next + width - 1); draw();
+      }
+      range.append(field('First row', start), field('Last row', end),
+        button('Previous rows', () => pan(-1)), button('Next rows', () => pan(1)), button('Reset plot', () => {
+        start.value = '1'; end.value = String(max);
+        curves.forEach((curve, i) => { curve.checkbox.checked = i === 0; }); draw();
+      }));
+      panel.append(checks, range, status, svg);
+      pair.after(panel);
+      draw();
+    }
+    // Shared controls only for a pair of the same kind; native controls remain.
+    const sides = [...pair.children];
+    const media = sides.map(side => [...side.querySelectorAll('video,audio')]);
+    if (media.length !== 2 || media.some(items => items.length !== 1) || media[0][0].tagName !== media[1][0].tagName) continue;
+    const players = media.map(items => items[0]);
+    const panel = element('div'); panel.className = 'view-controls shared-playback';
+    panel.append(element('p', 'Shared playback (elapsed media seconds, not simulation-time alignment).'));
+    const seek = element('input'); seek.type = 'number'; seek.min = '0'; seek.step = 'any'; seek.value = '0';
+    const rate = element('select');
+    for (const value of ['0.5', '1', '1.5', '2']) rate.append(new Option(value + '×', value));
+    rate.value = '1';
+    const status = element('span'); status.setAttribute('aria-live', 'polite');
+    let shared = false;
+    const pause = () => { shared = false; players.forEach(player => player.pause()); };
+    function seekBoth() {
+      const time = Number(seek.value);
+      if (seek.value === '' || !Number.isFinite(time) || time < 0 || players.some(player =>
+        !Number.isFinite(player.duration) || time > player.duration)) {
+        status.textContent = 'Load both media and choose a time within both durations.'; return false;
+      }
+      try {
+        for (const player of players) { player.currentTime = time; player.playbackRate = Number(rate.value); }
+      } catch (_) { status.textContent = 'Shared seek unavailable.'; return false; }
+      status.textContent = `Requested ${time} s in both recordings.`; return true;
+    }
+    panel.append(field('Elapsed seconds', seek), field('Speed', rate),
+      button('Seek both', () => { pause(); seekBoth(); }),
+      button('Play both', () => {
+        pause();
+        if (!seekBoth()) return;
+        shared = true;
+        Promise.all(players.map(player => player.play())).catch(() => {
+          if (shared) { pause(); status.textContent = 'Shared playback unavailable; use individual controls.'; }
+        });
+      }), button('Pause both', pause), button('Reset playback', () => {
+        pause(); seek.value = '0'; rate.value = '1'; seekBoth();
+      }), status);
+    for (const player of players) player.addEventListener('ended', () => { if (shared) pause(); });
+    pair.after(panel);
+  }
+})();
+'''
 
 def esc(value):
     return html.escape(str(value), quote=True)
@@ -87,7 +298,7 @@ def retained(base, entry, limit):
     return bytes(preview)
 
 
-def csv_preview(data):
+def csv_preview(data, interactive=False):
     # Do not parse a cut-off CSV record. Preview only complete small CSV files.
     try:
         rows = list(csv.reader(io.StringIO(data.decode('utf-8'), newline=''), strict=True))
@@ -95,13 +306,15 @@ def csv_preview(data):
         return '<p>CSV preview unavailable; retained artifact fingerprint is shown above.</p>'
     if not rows:
         return '<p>Empty CSV artifact.</p>'
+    row_limit = INTERACTIVE_ROWS if interactive else MAX_ROWS
     cells = []
-    for i, row in enumerate(rows[:MAX_ROWS + 1]):
+    for i, row in enumerate(rows[:row_limit + 1]):
         tag = 'th' if i == 0 else 'td'
         cells.append('<tr>' + ''.join(f'<{tag}>{esc(value)}</{tag}>' for value in row[:MAX_COLUMNS]) + '</tr>')
-    truncated = len(rows) > MAX_ROWS + 1 or any(len(row) > MAX_COLUMNS for row in rows)
-    return ('<div class="scroll"><table>' + ''.join(cells) + '</table></div>' +
-            ('<p class="muted">Preview limited to 20 data rows and 16 columns.</p>' if truncated else ''))
+    truncated = len(rows) > row_limit + 1 or any(len(row) > MAX_COLUMNS for row in rows)
+    table = '<table data-vigilia-csv="1">' if interactive else '<table>'
+    return ('<div class="scroll">' + table + ''.join(cells) + '</table></div>' +
+            (f'<p class="muted">Preview limited to {row_limit} data rows and 16 columns.</p>' if truncated else ''))
 
 
 class Assets:
@@ -132,7 +345,7 @@ class Assets:
         return relative
 
 
-def preview(base, entry, media=None, assets=None):
+def preview(base, entry, media=None, assets=None, interactive=False):
     sha, size = fingerprint(entry)
     media = media or MEDIA.get(Path(entry['original_path']).suffix.lower(), 'application/octet-stream')
     heading = (f'<p class="fingerprint">{esc(media)} · {size} bytes · SHA-256 <code>{sha}</code></p>')
@@ -157,7 +370,7 @@ def preview(base, entry, media=None, assets=None):
         encoded = base64.b64encode(data).decode('ascii')
         return heading + f'<img alt="{esc(media)} artifact" src="data:{media};base64,{encoded}">'
     if media == 'text/csv':
-        return heading + csv_preview(data)
+        return heading + csv_preview(data, interactive)
     if media in ('text/plain', 'text/html', 'application/json'):
         try:
             content = data.decode('utf-8')
@@ -186,7 +399,7 @@ class Case:
         self.outputs = {entry['path']: entry for step in record['steps']
                         for entry in step['outputs'].values()}
 
-    def artifact(self, identity, assets=None):
+    def artifact(self, identity, assets=None, interactive=False):
         item = self.artifacts.get(identity)
         if item is None:
             return '<p class="missing">No recorded artifact on this side.</p>'
@@ -195,7 +408,7 @@ class Case:
         media = render.get('media_type') if isinstance(render, dict) else None
         details = {key: item[key] for key in ('node', 'input', 'inputs', 'domain', 'program', 'kind') if key in item}
         return ('<p class="muted">' + esc(item['path']) + '</p><pre>' + esc(text_json(details)) + '</pre>' +
-                preview(self.base, entry, media, assets))
+                preview(self.base, entry, media, assets, interactive))
 
     def benchmark(self, identity):
         artifact = self.artifacts.get(identity, {})
@@ -268,7 +481,7 @@ def selection_cases(path):
     return cases
 
 
-def comparison_html(observed, reference, assets=None):
+def comparison_html(observed, reference, assets=None, interactive=False):
     steps = {step['name']: step for step in observed.record['steps'] if step['kind'] == 'comparison'}
     # Include checkpoints that were never reached; legacy singular comparisons
     # have no checkpoint file and are represented by their provenance step.
@@ -299,9 +512,9 @@ def comparison_html(observed, reference, assets=None):
         actual = step.get('inputs', {}).get('actual')
         if expected or actual:
             result.append('<div class="pair"><div><h5>Expected benchmark consumed by this comparison</h5>' +
-                          (preview(observed.base, expected, assets=assets) if expected else '<p>Unavailable.</p>') +
+                          (preview(observed.base, expected, assets=assets, interactive=interactive) if expected else '<p>Unavailable.</p>') +
                           '</div><div><h5>Observed comparison input</h5>' +
-                          (preview(observed.base, actual, assets=assets) if actual else '<p>Unavailable.</p>') + '</div></div>')
+                          (preview(observed.base, actual, assets=assets, interactive=interactive) if actual else '<p>Unavailable.</p>') + '</div></div>')
         if reference and expected:
             other = reference.benchmark(subject)
             match = other is not None and fingerprint(other) == fingerprint(expected)
@@ -339,7 +552,7 @@ def operations_html(case):
             '</details>')
 
 
-def render(run, references, observed, selected, descriptions, assets=None):
+def render(run, references, observed, selected, descriptions, assets=None, interactive=False):
     out = ['''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -356,6 +569,11 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
     if assets is not None:
         out[0] = out[0].replace("img-src data:;", "img-src data: 'self'; media-src 'self';")
         out[0] = out[0].replace('img{max-width:', 'video{max-width:100%;height:auto}audio{max-width:100%}img{max-width:')
+    if interactive:
+        script_hash = base64.b64encode(hashlib.sha256(INTERACTIVE_SCRIPT.encode('utf-8')).digest()).decode('ascii')
+        out[0] = out[0].replace("default-src 'none';", f"default-src 'none'; script-src 'sha256-{script_hash}';")
+        out[0] = out[0].replace('</style>', '.view-controls{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center;margin:.6rem 0}.view-controls p{flex-basis:100%;margin:0}.view-controls input[type=number]{width:6rem}.interactive-plot svg{width:100%;max-width:760px;background:white}.interactive-plot text{font-size:11px}button,input,select{font:inherit}</style>')
+        out.append('<p>Interactive presentation only. Controls change views of retained previews; they do not execute applications or change verification outcomes.</p><noscript>Interactive controls require JavaScript; static previews remain available.</noscript>')
     if run:
         out.append('<h2>Native run</h2><p>Run ID: <code>' + esc(run['run_id']) + '</code> · Status: ' + esc(run['status']) +
                    ' · Exit code: ' + esc(run['exit_code']) + '</p><p>Source revision: ' +
@@ -385,7 +603,7 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
                        esc(obs.assertion['id']) + '</p><p>' + esc(obs.assertion.get('description', '')) + '</p>')
             if obs.assertion.get('requirements'):
                 out.append('<p>Requirements: ' + esc(', '.join(obs.assertion['requirements'])) + '</p>')
-            out.append(comparison_html(obs, ref, assets))
+            out.append(comparison_html(obs, ref, assets, interactive))
         else:
             out.append('<p class="missing">No linked observed processing record. This does not establish a pass, failure or skip.</p>')
         out.append('<h3>Artifact inventory</h3>')
@@ -394,20 +612,23 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
             out.append('<p>No credited derived artifacts available.</p>')
         for identity in identities:
             out.append('<article><h4>' + esc(identity) + '</h4><div class="pair"><div><h5>Reference derivation</h5>' +
-                       (ref.artifact(identity, assets) if ref else '<p>No reference record.</p>') +
+                       (ref.artifact(identity, assets, interactive) if ref else '<p>No reference record.</p>') +
                        '</div><div><h5>Observed or diagnostic artifact</h5>' +
-                       (obs.artifact(identity, assets) if obs else '<p>No observed record.</p>') + '</div></div></article>')
+                       (obs.artifact(identity, assets, interactive) if obs else '<p>No observed record.</p>') + '</div></div></article>')
         for label, item in (('Reference', ref), ('Observed', obs)):
             if item:
                 out.append('<h3>' + label + ' processing details</h3>' + operations_html(item))
         out.append('</section>')
-    out.append('<footer><p>Publication is not access control. Review content before distribution; the original evidence remains authoritative.</p></footer></body></html>\n')
+    out.append('<footer><p>Publication is not access control. Review content before distribution; the original evidence remains authoritative.</p></footer>')
+    if interactive:
+        out.append('<script>' + INTERACTIVE_SCRIPT + '</script>')
+    out.append('</body></html>\n')
     return ''.join(out)
 
 
 def main():
     parser = argparse.ArgumentParser(prog='vigilia-publish-processing',
-        usage='vigilia-publish-processing --output-directory DIR [--reference-base DIR]\n       [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]\n       [--media-assets]',
+        usage='vigilia-publish-processing --output-directory DIR [--reference-base DIR]\n       [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]\n       [--media-assets] [--interactive]',
         description='Publish validated processing records as static HTML without executing specifications.',
         formatter_class=lambda prog: argparse.HelpFormatter(prog, width=80, max_help_position=28))
     parser._optionals.title = 'options'
@@ -418,6 +639,7 @@ def main():
     parser.add_argument('--selection', type=Path, metavar='FILE', help='processing-selection.json from specification inspection')
     parser.add_argument('--require-snapshots', action='store_true', help='refuse digest-only external input records')
     parser.add_argument('--media-assets', action='store_true', help='copy raster, video and audio media for local playback')
+    parser.add_argument('--interactive', action='store_true', help='enable read-only browser presentation controls')
     args = parser.parse_args()
     try:
         require(args.reference_base or args.report, 'supply a reference base, a native report, or both')
@@ -446,7 +668,7 @@ def main():
         # directory is never inside a sealed report and no existing file is replaced.
         output.mkdir()
         try:
-            document = render(run, references, observed, names, descriptions, Assets(output) if args.media_assets else None)
+            document = render(run, references, observed, names, descriptions, Assets(output) if args.media_assets else None, args.interactive)
             with (output / 'index.html').open('x', encoding='utf-8') as handle:
                 handle.write(document)
             PUBLICATION['create_manifest'](output)
