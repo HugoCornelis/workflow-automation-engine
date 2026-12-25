@@ -51,7 +51,7 @@ The derived benchmark is not an automatically accepted measurement of the tested
 
 ## 3. Verify, inject a defect, and recover
 
-Use three separate native runs. The helper below checks the actual assertion and each checkpoint, rather than accepting an exit code alone. A legitimate mismatch must not be mistaken for an execution error. The reference checksums must remain unchanged.
+Use three separate native runs. The helper below checks the actual assertion and each checkpoint, rather than accepting an exit code alone. A legitimate mismatch must not be mistaken for an execution error. **The second run is intentionally failed:** expect Vigilia to print failure diagnostics and return 1, but the tutorial must continue only if the expected mismatch, zero execution errors and evidence integrity have all been confirmed. The reference checksums must remain unchanged.
 
 <!-- workflow: id=verification tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
@@ -83,7 +83,9 @@ PYTHON
     vigilia-evidence verify "report-$label"
     sha256sum -c reference.sha256
 }
+printf '\n=== Tutorial 1/3: nominal behavior (expect PASS) ===\n'
 verify_run pass passed
+printf '\n=== Tutorial 2/3: intentional defect (expect FAIL, not ERROR) ===\n'
 export WV_CPU_FAULT=1
 verify_run fail failed
 python3 - <<'PYTHON'
@@ -95,8 +97,11 @@ assert float(rows[0][1]) == 16.12, rows
 figure, = Path('report-fail').rglob('timeline-figure/reference.svg')
 assert '<svg' in figure.read_text()
 PYTHON
+printf '\n=== Expected defect detected: 1 comparison(s) failed; evidence verified ===\n'
 unset WV_CPU_FAULT
+printf '\n=== Tutorial 3/3: recovered behavior (expect PASS) ===\n'
 verify_run recovered passed
+printf '\n=== Pass / intentional failure / recovery: all expectations satisfied ===\n'
 ```
 <!-- workflow: end -->
 
@@ -114,6 +119,7 @@ vigilia-validate-publication publication --package publication.zip
 grep -F 'Native assertion outcome: failed' publication/index.html >/dev/null
 vigilia-evidence verify report-fail
 sha256sum -c reference.sha256
+printf '\n=== Tutorial completed successfully; diagnostic publication validated ===\n'
 ```
 <!-- workflow: end -->
 

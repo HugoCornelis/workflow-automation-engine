@@ -738,13 +738,16 @@ credit. Frame-accurate synchronization and a common physical-time coordinate
 are follow-up work requiring explicit representation metadata. D7c passed local
 native acceptance at `47de3d9` (15 publication/domain tests, seven workflow tests,
 installed-configuration integration, help tests, installation and smoke). The
-optional browser tests on the user host were blocked by missing Playwright;
-browser acceptance remains separate from the mandatory smoke gate. D8 adds
+optional browser tests subsequently passed using Playwright-managed Chromium,
+including actual local media playback; browser acceptance remains separate
+from the mandatory smoke gate. D8 adds
 three executable tutorials for deterministic CPU gap logs, signal processing
 and statistical measurements. Each checks independent reference values, native
 pass/fault/recovery outcomes, checkpoint verdicts, reference hashes, sealed
 evidence and portable publication. The signal example generates a combined
-specification and processing dossier. D8 native acceptance is pending. See the
+specification and processing dossier. D8 passed local acceptance at `b6e1b33`
+(all eight tutorial inventories, the three new native tutorial executions,
+installation and smoke). See the
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
 Each increment should be delivered as reviewable Git commits with targeted
