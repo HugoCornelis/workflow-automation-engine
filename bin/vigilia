@@ -63,6 +63,7 @@ my $option_output_concise = 'manual'; # possible are: 'manual', 'extended'
 my $option_output_content_line_limit = 10;
 my $option_output_figures;
 my $option_output_html;
+my $option_html_output_directory;
 my $option_output_latex;
 my $option_output_levels = [];
 my $option_output_logo = "/usr/local/neurospaces/images/images/ns-main-logo-dark2.jpg";
@@ -150,6 +151,7 @@ options:
     --dump-file-structured-yaml  Dump test specifications to well structured yaml files and directories (by default in '$default_specification_dump_directory').
     --email                      Allow to send emails, the default is taken from \$ENV{NEUROSPACES_HARNESS_OPTION_EMAIL}.
     --help                       Print usage information.
+    --html-output-directory      Override the HTML specification manual directory.
     --images-clean               Remove the images and containers that are referenced by the specifications (also enable --show-images for this to work).
     --input-command-tests        Merge the given file or directory as command tests to be executed (can be given several times).
     --input-commands             Merge the given file or directory as commands to be tested (can be given several times).
@@ -209,6 +211,7 @@ options:
 					    "dump-file-structured-yaml!" => \$option_dump_file_structured_yaml,
 					    "email" => \$option_email,
 					    "help!" => \$option_help,
+                                            "html-output-directory=s" => \$option_html_output_directory,
 					    "images-clean!" => \$option_images_clean,
 					    "input-command-tests=s" => $option_input_command_tests,
 					    "input-commands=s" => $option_input_commands,
@@ -797,6 +800,7 @@ sub parse_options
 	   dump_file_structured_yaml => $option_dump_file_structured_yaml,
 	   email => $option_email,
 	   help => $option_help,
+           html_output_directory => $option_html_output_directory,
 	   images_clean => $option_images_clean,
 	   input_commands => $option_input_commands,
 	   input_modules => $option_input_modules,
@@ -3024,14 +3028,24 @@ sub initialize_config
 	$global_config->{html_output_directory} = "./vigilia/html";
     }
 
+    if (defined $option_html_output_directory)
+    {
+        die "$0: --html-output-directory requires a nonempty directory\n"
+            unless length $option_html_output_directory;
+        $global_config->{html_output_directory} = $option_html_output_directory;
+    }
+
     if (not exists $global_config->{reporting_directory})
     {
 	$global_config->{reporting_directory} = "./report_$global_config->{package}->{name}";
-
-	if ($option_reporting_directory)
-	{
-	    $global_config->{reporting_directory} = $option_reporting_directory;
-	}
+    }
+    # An explicit CLI destination takes precedence over a trusted project's
+    # default. Publication/inspection must not overwrite an existing report.
+    if (defined $option_reporting_directory)
+    {
+        die "$0: --reporting-directory requires a nonempty directory\n"
+            unless length $option_reporting_directory;
+        $global_config->{reporting_directory} = $option_reporting_directory;
     }
 
     # Image-only preparation is not a test run. Keep its reports separate,

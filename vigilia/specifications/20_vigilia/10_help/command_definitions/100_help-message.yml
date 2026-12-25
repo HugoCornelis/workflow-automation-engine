@@ -45,6 +45,7 @@ command_tests:
           --dump-file-structured-yaml  Dump test specifications to well structured yaml files and directories (by default in '/tmp').
           --email                      Allow to send emails, the default is taken from $ENV{NEUROSPACES_HARNESS_OPTION_EMAIL}.
           --help                       Print usage information.
+          --html-output-directory      Override the HTML specification manual directory.
           --images-clean               Remove the images and containers that are referenced by the specifications (also enable --show-images for this to work).
           --input-command-tests        Merge the given file or directory as command tests to be executed (can be given several times).
           --input-commands             Merge the given file or directory as commands to be tested (can be given several times).
