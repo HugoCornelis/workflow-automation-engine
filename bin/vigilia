@@ -459,7 +459,8 @@ sub command_line_dispatch
 	    print "\n$synopsis\n\n$description\n\n$usage\n";
 	}
 
-	exit 0;
+	# Explicit help succeeds; a rejected option vector is a usage error.
+	exit($option_result ? 0 : 2);
     }
 
     my $harness_command_definition = $command_configuration->{known_commands}->{$harness_command};

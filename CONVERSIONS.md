@@ -596,6 +596,12 @@ else a local copy.
 
 ## Commands
 
+Vigilia global options precede the subcommand; subcommand options follow it.
+For example, use `vigilia --reporting-directory derive-inspection derive
+--output-directory vigilia` to keep the derivation's reporting directory separate
+from the reference output base. Explicit subcommand `--help` returns zero;
+a rejected subcommand option vector returns status 2, even if help is displayed.
+
 - `vigilia derive --output-directory <dir> [modules…]` — run the chain(s) and
   (re)generate benchmarks in place.
 - `vigilia run-tests …` — run tests; a `conversion:` with an `actual:` triggers the

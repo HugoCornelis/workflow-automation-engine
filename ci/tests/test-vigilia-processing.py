@@ -1088,6 +1088,30 @@ if (eval { require YAML::PP; 1 }) {
 
 
 class UtilityTests(unittest.TestCase):
+    def test_subcommand_help_and_rejected_options_have_distinct_status(self):
+        # Execute the real dispatcher's early option/help path with core Perl
+        # only. The native graph example below also exercises the full CLI.
+        driver = r'''
+use Getopt::Long qw(GetOptionsFromArray :config require_order);
+''' + function('command_line_dispatch') + r'''
+my ($help, $output);
+my $configuration = {command_configuration => {known_commands => {derive => {
+    description => 'derive reference artifacts',
+    help => {synopsis => 'derive --output-directory DIR'},
+    options => {'help!' => \$help, 'output-directory=s' => \$output},
+}}}};
+command_line_dispatch($configuration, 'derive', [@ARGV]);
+die 'option/help path unexpectedly continued to execution';
+'''
+        for args, expected in ((['--help'], 0),
+                               (['--output-directory', 'vigilia', '--reporting-directory', 'inspect'], 2),
+                               (['--output-directory'], 2),
+                               (['--help', '--unknown-option'], 2)):
+            with self.subTest(args=args):
+                p = run(['perl', '-e', driver, '--', *args])
+                self.assertEqual(p.returncode, expected, p.stdout + p.stderr)
+                self.assertIn('derive --output-directory DIR', p.stdout)
+
     def test_existing_domain_utilities(self):
         for utility in ('cpu_trace_2_timeline', 'cpu_timeline_compare', 'cpu_timeline_2_figure', 'ftrace_2_annotated'):
             with self.subTest(utility=utility):
@@ -1246,8 +1270,15 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertIn('offset\nresidual-summary\nsample-residual\nsample-subsequence\nsample-total\nsamples', p.stdout)
             self.assertFalse((example / 'observed.txt').exists())
-            p = invoke('derive', '--output-directory', 'vigilia')
+            p = invoke('derive', '--output-directory', 'vigilia', '--reporting-directory', 'derive-inspection')
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertIn('Unknown option: reporting-directory', p.stderr)
+            self.assertFalse((example / 'vigilia/benchmarks').exists())
+            p = invoke('--reporting-directory', 'derive-inspection', 'derive', '--output-directory', 'vigilia')
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn('derive: ran 1 conversion(s)', p.stdout)
+            self.assertTrue((example / 'derive-inspection').is_dir())
+            self.assertEqual((example / 'vigilia/benchmarks/graph.module/sample-characterization/even-samples/reference.txt').read_text(), '1\n3\n')
             p = invoke('--console-type', 'linear', '--reporting-directory', 'report', '--output-xml-junit')
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             xml = ET.parse(example / 'report/junit.xml').getroot()
