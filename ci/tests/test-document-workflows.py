@@ -760,7 +760,7 @@ class ExecutionWorkflowTests(unittest.TestCase):
               '_completor_generic_expander': lambda data: data}
         exec(compile(adapter.read_text(), str(adapter), 'exec'), ns)
         for mode, option in [('approve', '--trusted'), ('list', '--approval-sha256'),
-                             ('prepare', '--point'), ('request', '--point'), ('validate', '--require-pass')]:
+                             ('prepare', '--point'), ('request', '--point'), ('submit', '--proposal-sha256'), ('validate', '--require-pass')]:
             prefix = 'test_execution_' + mode
             args = ["path with spaces; $(touch NEVER-CREATED).json", option]
             ns[prefix](args)
@@ -803,7 +803,8 @@ class CollectionWorkflowTests(unittest.TestCase):
             self.assertIn(option, help_text)
             self.assertIn(option, completion['option_descriptions'])
             if mode == 'serve':
-                for key in ('--execution-approval', '--execution-approval-sha256', '--execution-workspace'):
+                for key in ('--execution-approval', '--execution-approval-sha256', '--execution-workspace',
+                            '--execution-trusted', '--execution-output-directory', '--max-executions'):
                     self.assertIn(key, help_text)
                     self.assertIn(key, completion['option_descriptions'])
             if mode == 'query_index':
@@ -1053,6 +1054,8 @@ class DemoNativeTests(unittest.TestCase):
             approval = workspace / 'approved/approval.json'
             approval_pin = (workspace / 'approved/approval.sha256').read_text().strip()
             reviewed = workspace / 'approved/signal'
+            requests = workspace / 'explorer-requests'
+            before_index = (workspace / 'collection/collection-index.json').read_bytes()
             proc = subprocess.Popen([sys.executable, ROOT / 'bin/vigilia-collection', 'serve',
                                      workspace / 'collection', '--source-root', workspace,
                                      '--index-sha256', receipt['index_sha256'],
@@ -1060,7 +1063,8 @@ class DemoNativeTests(unittest.TestCase):
                                      '--snapshot-sha256', receipt['snapshot_sha256'],
                                      '--output-directory', session, '--max-publications', '2',
                                      '--execution-approval', approval, '--execution-approval-sha256', approval_pin,
-                                     '--execution-workspace', reviewed],
+                                     '--execution-workspace', reviewed, '--execution-trusted',
+                                     '--execution-output-directory', requests],
                                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 self.assertTrue(select.select([proc.stdout], [], [], 30)[0])
@@ -1097,6 +1101,22 @@ class DemoNativeTests(unittest.TestCase):
                 self.assertFalse(proposal['execution_authorized'])
                 self.assertFalse((reviewed / 'observed.csv').exists())
                 self.assertEqual(list(session.iterdir()), [])
+                confirmation = {key: re.search(r'name="' + key + r'" value="([^"]+)"', review)[1]
+                                for key in ('proposal_sha256', 'review_token')}
+                page = request('execute', dict(confirmation, confirm='yes'))
+                self.assertIn('unit: retained', page)
+                request_path = requests / 'request-0001'
+                record = json.loads((request_path / 'request.json').read_text())
+                self.assertEqual(record['authorization'], 'local-explorer-confirmation')
+                self.assertEqual(record['proposal_sha256'], confirmation['proposal_sha256'])
+                checked = subprocess.run([sys.executable, ROOT / 'bin/vigilia-execute', 'validate', request_path,
+                                          '--approval-sha256', approval_pin, '--proposal-sha256',
+                                          confirmation['proposal_sha256'], '--require-pass'],
+                                         cwd=ROOT, text=True, capture_output=True, timeout=60)
+                self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                self.assertEqual((workspace / 'collection/collection-index.json').read_bytes(), before_index)
+                self.assertFalse((reviewed / 'observed.csv').exists())
+                self.assertIn('5 of 5 points match', request())
                 page = request('detail', {'observation': 'fault/half'})
                 self.assertIn('Generated detail publication', page)
                 path = re.search(r'href="([^"]+/index.html)"', page)[1]
@@ -1221,7 +1241,7 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertIn('Independent verification experiments in a retained collection', manual)
             self.assertIn('Executable process and product knowledge', manual)
             self.assertFalse(demo_workspace.exists())
-            for mode in ('approve', 'list', 'prepare', 'request', 'validate'):
+            for mode in ('approve', 'list', 'prepare', 'request', 'submit', 'validate'):
                 self.assertIn('test execution_' + mode, workflows)
             reviewed_project = root / 'reviewed project'
             reviewed_project.mkdir()
@@ -1248,6 +1268,15 @@ class InstalledAdapterTests(unittest.TestCase):
             proposal = json.loads(run(proposal_command))
             self.assertEqual(proposal['point'], 'half')
             self.assertFalse(proposal['execution_authorized'])
+            submit_command = [launcher, 'test', 'execution_submit', str(approval), '--',
+                              '--approval-sha256', pin, '--proposal', 'proposal.json',
+                              '--proposal-sha256', '0' * 64, '--workspace', str(reviewed_project),
+                              '--output-directory', str(root / 'not-created-submission'), '--trusted']
+            preview = run(submit_command[:3] + ['--dry-run'] + submit_command[3:])
+            self.assertIn('bin/vigilia-execute" submit', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            self.assertFalse((root / 'not-created-submission').exists())
+            self.assertIn('--proposal-sha256', run([launcher, 'test', 'execution_submit', '--help']))
             plan = run([launcher, 'ci', 'plan', '--', '--test-only', '--focused'])
             self.assertIn('"kind": "ci-stage-plan"', plan)
             self.assertIn('"stage": "make-check"', plan)

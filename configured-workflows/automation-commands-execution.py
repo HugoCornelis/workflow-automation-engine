@@ -14,7 +14,11 @@ _execution_options = {
     'request': {'--trusted': 'Explicitly authorize local execution',
                 '--approval-sha256': _execution_pin, '--point': 'Exact approved point ID',
                 '--workspace': _execution_workspace, '--output-directory': 'New request evidence directory'},
-    'validate': {'--approval-sha256': 'Also match the independently retained operator pin',
+    'submit': {'--trusted': 'Explicitly authorize this reviewed local proposal',
+               '--approval-sha256': _execution_pin, '--proposal': 'Canonical reviewed proposal JSON',
+               '--proposal-sha256': 'Independently retained proposal digest', '--workspace': _execution_workspace,
+               '--output-directory': 'New request evidence directory'},
+    'validate': {'--proposal-sha256': 'Also match the independently retained proposal pin', '--approval-sha256': 'Also match the independently retained operator pin',
                  '--require-pass': 'Also require a verified passing point'},
 }
 _execution_descriptions = {
@@ -22,11 +26,12 @@ _execution_descriptions = {
     'list': 'List the exact approved point IDs without execution.',
     'prepare': 'Recheck the approval and workspace; emit an unauthorized proposal for one exact point. No project loading or execution.',
     'request': 'Execute one approved point locally in a fresh private workspace copy.',
+    'submit': 'Authorize and execute one independently pinned reviewed proposal in a fresh private workspace copy.',
     'validate': 'Independently validate a retained request and its linked native sweep.',
 }
 _execution_positionals = {
     'approve': 'PLAN.json', 'list': 'APPROVAL.json', 'prepare': 'APPROVAL.json',
-    'request': 'APPROVAL.json', 'validate': 'REQUEST_DIRECTORY',
+    'request': 'APPROVAL.json', 'submit': 'APPROVAL.json', 'validate': 'REQUEST_DIRECTORY',
 }
 
 
@@ -98,6 +103,18 @@ def test_execution_request_help(command, argv):
 
 def test_execution_request_completor(command, argv, analysis):
     return _execution_complete('request', argv, analysis)
+
+
+def test_execution_submit(argv):
+    _execution_schedule('submit', argv)
+
+
+def test_execution_submit_help(command, argv):
+    return _execution_help('submit', command)
+
+
+def test_execution_submit_completor(command, argv, analysis):
+    return _execution_complete('submit', argv, analysis)
 
 
 def test_execution_validate(argv):
