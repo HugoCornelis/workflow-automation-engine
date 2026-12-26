@@ -225,3 +225,83 @@ application/processing parameters. Edit a copy of `presentation.json` and
 republish into a new directory using the existing immutable report and
 reference; no new application execution is needed. See the [D9c profile
 contract](../vigilia-processing-publication.md#typed-presentation-parameters-d9c).
+
+## Optional: compare two parameter configurations (D10a)
+
+This supplementary exercise is intentionally separate from the four-stage
+tutorial. It demonstrates independent reference identities without changing
+the original example or running the application to generate its benchmark.
+Use a fresh disposable copy of the example. Starting from the repository root:
+
+```bash
+repository=$(git rev-parse --show-toplevel)
+export PATH="$repository/bin:$PATH"
+export NEUROSPACES_HARNESS_OPTION_EMAIL=0
+unset WV_SIGNAL_FAULT
+work=$(mktemp -d "$HOME/vigilia-signal-parameter-sets.XXXXXXXX")
+cp -a "$repository/examples/signal-processing" "$work/signal"
+cd "$work/signal"
+cp vigilia/specifications/signal.module.yml "$work/original.module.yml"
+```
+
+Run the following function first for unit amplitude, then for half amplitude.
+It prepares the specification and independent analytical reference, inspects
+the resulting identity, derives and validates its benchmark tree, and then
+runs native verification into a fresh report. Half amplitude stays within
+the fixed histogram range of the original tutorial.
+
+```bash
+verify_configuration() (
+    set -e
+    label=$1
+    amplitude=$2
+    python3 - "$work/original.module.yml" "$amplitude" <<'PYTHON'
+import sys
+from pathlib import Path
+original, amplitude = sys.argv[1:]
+assert amplitude in ('1', '0.5')
+spec = Path(original).read_text()
+spec = spec.replace('id: signal-characterization',
+                    'id: signal-characterization\n          reference_identity: parameter-set', 1)
+spec = spec.replace('default: 1\n          minimum: 0',
+                    f'default: {amplitude}\n          minimum: 0', 1)
+Path('vigilia/specifications/signal.module.yml').write_text(spec)
+# Independent ideal 2 Hz waveform at 8 Hz sampling, not observed.csv.
+Path('reference.csv').write_text('build,sample\n' + ''.join(
+    f'reference,{float(amplitude) * x}\n' for x in (0, 1, 0, -1, 0, 1, 0, -1)))
+PYTHON
+    vigilia --show-parameters --reporting-directory "inspect-$label"
+    id=$(python3 - "$label" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+case, = json.loads(Path(f'inspect-{sys.argv[1]}/processing-parameters.json').read_text())['cases']
+print(case['parameter_set_id'])
+PYTHON
+    )
+    vigilia --reporting-directory "derive-$label" derive --output-directory vigilia
+    base="vigilia/parameter-sets/$id"
+    vigilia-validate-processing "$base" --require-snapshots \
+        --reference derived-and-generated/signal.module/signal-characterization/processing-provenance.json
+    vigilia --console-type linear --reporting-directory "report-$label" --output-xml-junit
+    vigilia-validate-processing "report-$label" --require-snapshots
+    vigilia-evidence seal "report-$label"
+    vigilia-evidence verify "report-$label"
+    vigilia-publish-processing --reference-base "$base" --report "report-$label" \
+        --interactive --output-directory "publication-$label"
+    vigilia-validate-publication "publication-$label"
+)
+verify_configuration unit 1
+verify_configuration half 0.5
+```
+
+Explore `publication-unit/index.html` and `publication-half/index.html`.
+The two pages show different parameter-set identities and amplitudes in their
+reference and observed spectra. The first run's benchmark tree and evidence
+are not replaced when deriving the second. Changing a parameter without
+deriving a corresponding reference causes an execution error, not a
+successful verification or fallback to the other set. The publication
+controls still change only presentation. No new run is initiated by a web
+page. This exercise needs no change to the installed tutorial command; the
+targeted native regression is `NativeTests.test_native_indexed_signal_references`
+in `ci/tests/test-vigilia-processing.py --native`.

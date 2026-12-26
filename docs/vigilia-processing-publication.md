@@ -659,3 +659,23 @@ the existing controls. **Reset table**, **Reset plot** and **Reset playback**
 restore the configured values; reset plot does not collapse an opened panel.
 Interactive changes are transient, not writes to this profile or to the
 source report. No network request or executable action is introduced.
+
+## Parameter-indexed reference publications (D10a)
+
+For an indexed case, `--reference-base` accepts the particular set directory,
+not its multi-set parent. For example, after resolving the ID via
+`vigilia --show-parameters`, use:
+
+```bash
+vigilia-publish-processing --reference-base "vigilia/parameter-sets/$id" \
+    --report "report-$id" --interactive --output-directory "publication-$id"
+```
+
+The same directory can be passed to the existing publication workflows.
+An observed report alone is sufficient to publish the exact comparison inputs
+retained in its snapshots. Reference/application parameter plans and observed
+application executions are labelled differently; a reference plan does not
+claim an application was run. A different separately supplied reference
+identity is explicitly disclosed, including when artifact bytes happen to
+match. There is no multi-set selector or execution button yet. See the
+[parameter-indexed reference contract](vigilia-processing-pipelines.md#516-d10a-parameter-indexed-reference-identity).

@@ -904,6 +904,94 @@ D10 will introduce independent parameter-set identities and bounded execution
 of new application/processing configurations. Neither presentation defaults nor
 interactive controls can establish that a different configuration was verified.
 
+### 5.16. D10a: parameter-indexed reference identity
+
+Opt in per assertion with `conversion.reference_identity: parameter-set`.
+This requires an inline chain or graph, explicit comparison checkpoints, at
+least one typed application or processing parameter, and snapshot provenance.
+Legacy specifications retain their historical reference and observed paths.
+No runtime override or sweep is introduced yet: the effective values still
+come from the declarations. Presentation parameters are excluded.
+
+The case identity remains the existing module/conversion identity. A second,
+independent identity is a SHA-256 digest of the literal typed arguments:
+start with the ASCII bytes `vigilia-parameter-set-v1\n` (newline), then, sorted
+by namespace and name, append the namespace, name, declared type and canonical
+argument for each effective parameter. Each field is UTF-8 encoded and framed
+as its ASCII byte length, colon, then the bytes themselves. This avoids
+ambiguity from delimiters, locale, Unicode, JSON numeric serialization and
+mapping order. The hash identifies the declared effective configuration, not
+a revision, an application's compliance with its arguments, a complete
+experiment definition or a mathematical proof of reference applicability.
+Constraints, descriptive metadata, literal non-parameter arguments and
+binding locations do not enter the digest. The reference applicability
+record additionally requires equality of the complete recorded parameter
+declarations/bindings and planned application argv with the observed plan.
+
+`vigilia --show-parameters` includes `parameter_set_id` for selected indexed
+cases, including an application-only case (whose processing map is empty).
+Inspection does not start commands. For an explicit derive output base
+`BASE`, the indexed reference is derived beneath:
+
+```text
+BASE/parameter-sets/<parameter_set_id>/
+    benchmarks/<case>/<artifact>/<file>
+    derived-and-generated/<case>/processing-provenance.json
+    derived-and-generated/<case>/...
+```
+
+Derive into the parent of the specifications directory (normally `vigilia`)
+to make this reference available for native verification, or into a fresh
+candidate base for independent review. An existing indexed case (including
+a partial derivation) is refused, rather than overwritten; derive again
+into a new base when reviewing a new revision or recovering a failed derive.
+The reference raw input is still independently supplied by the specification
+author, not generated from the observed application output. The reference
+journal includes the declared application plan, not an application execution
+record. Validate the reference with the ordinary processing validator using
+`BASE/parameter-sets/<parameter_set_id>` as its base and review its inputs,
+benchmark values and revision before adopting the reference. Retain the
+reference journal with the benchmark bytes; full validation of the reference
+also needs the derived artifacts and snapshots.
+
+Native verification looks **only** in the matching parameter-set root for
+the assertion's case, never in the legacy benchmark directory or in another
+configuration. It requires a completed reference record with the matching
+identity, case, declarations and planned application argv (when typed). Each
+required benchmark must match its recorded reference output fingerprint,
+before acquisition and again against the captured comparator input before
+launch. A missing, incomplete, incompatible or changed reference is an
+execution error, not a comparison mismatch or pass. This happens in the
+processing lifecycle after the application has started and direct assertions
+have succeeded; it is not an application execution permission barrier.
+The reference journal is retained as a declared input named
+`parameter-reference` (reserved for indexed cases); digest-only policies
+are refused. The existing assertion identity, native outcome and report
+directory are unchanged. Use a fresh report directory for each run.
+
+The observed processing validator independently recomputes the identity and
+checks the retained reference declaration and the exact fingerprints of
+benchmarks consumed by successful or mismatched comparisons, without
+opening the original reference tree. The retained journal is a link to
+reference applicability, **not** a substitute for validating the complete
+reference tree before adoption or for independently trusted evidence. Neither
+a digest nor a directory name authenticates a reference. A trusted curator
+must still review the reference acquisition, static graph/comparator policy,
+application version and undeclared/environmental inputs. There is no
+transactional adoption, automatic generation of a new trusted reference or
+automatic selection across different parameter-set roots in this increment.
+
+Use `vigilia-publish-processing --reference-base BASE/parameter-sets/ID`
+to supply a specific separately retained reference. The publisher discloses
+reference and observed identities and the reference's declared application
+plan. If identities differ, it warns without substituting the separate
+reference for the captured benchmark or changing the native outcome. The
+legacy timeline-documentation command does not support indexed references.
+See the optional [signal parameter-set exercise](tutorials/signal-processing-verification.md#optional-compare-two-parameter-configurations-d10a).
+D10b will add authorized invocation-time overrides; D10c will bound and record
+multiple such runs. No browser execution or arbitrary parameter sweep is
+available in D10a.
+
 ## 6. Implementation roadmap D0–D12
 
 This is the next high-priority development cycle. The initial documentation and
@@ -966,6 +1054,12 @@ smoke). Their marked Markdown remains the executable source of truth. See the
 [tutorial launcher guide](tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow) and
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
+D9a–D9c passed the targeted parameter, native, publication and workflow tests
+and smoke profiles on the user's checkout. The full Vigilia suite before
+D9c passed 299 assertions, and the locator correction at `b532cd0` passed
+all three opt-in Chromium tests. Browser validation remains separate from
+the smoke profile.
+
 Each increment should be delivered as reviewable Git commits with targeted
 unit/native tests and local smoke acceptance. The regression and full profiles
 remain unchanged and should be used at substantial merge/release milestones,
@@ -990,7 +1084,9 @@ Keep compatibility fixtures throughout the migration.
 | D9a | Typed processing parameters | Case-scoped processing declarations, fixed defaults, constrained scalar values, literal argv binding, non-executing inspection, retained reference/observed provenance and read-only publication. |
 | D9b | Typed application parameters | Command-definition scope, fixed defaults, direct local argv binding, non-executing inspection, assertion and observed processing evidence. |
 | D9c | Typed presentation parameters | Versioned profile of bounded typed defaults for exact retained views, static disclosure, browser-local reset and publication inventory; separate from verification and application execution. |
-| D10 | Parameter-space verification | Explicit parameter sets and sweeps, parameter-indexed reference identity, independent verification records, resource limits and reproducible evidence. |
+| D10a | Parameter-indexed references | Stable effective typed argument identity, independent reference roots, explicit opt-in, validated applicability records and no cross-configuration fallback. |
+| D10b | Explicit parameter overrides | Validate selected overrides against declarations and applicable references; fresh run identities and literal argv; no implicit change of benchmark. |
+| D10c | Parameter-space verification | Bounded explicit parameter sets and sweeps, independent run records, resource limits and reproducible aggregate evidence. |
 | D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |
 | D12 | Authorized interactive execution | Explicit execution service and approved workflows, server-side parameter validation, fresh run identity, isolation, authorization and resource limits; no arbitrary commands from published HTML. |
 
