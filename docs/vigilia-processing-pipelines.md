@@ -1573,10 +1573,13 @@ generation, direct comparative exploration, and smoke. Intentional
 mismatches and refusal tests did not cause test failures. D11d.1 passed local
 acceptance at `13106cc`: 40 focused processing tests, 21 configured workflow
 tests, installed integration, native collection demo, installation, manual
-generation, direct indexed query exploration and smoke. D11d.2 adds
-selected-source reconciliation and independently pinned single-point
-publication reuse; it awaits local acceptance. D11d.3 (local read-only
-browser) remains planned. D12a and the demo target have passed local
+generation, direct indexed query exploration and smoke. D11d.2 passed
+local acceptance at `daf6edf`: 41 processing tests, 21 configured workflow
+tests, installed integration, native collection demo, actual Chromium
+interaction, installation, manual generation, direct pinned cache reuse
+and smoke. D11d.3 adds a bounded loopback-only browser service for
+historical indexed queries and evidence-validated selected publications;
+it awaits local acceptance. D12a and the demo target have passed local
 acceptance; D12b remains planned.
 
 Each increment should be delivered as reviewable Git commits with targeted
@@ -1612,7 +1615,7 @@ Keep compatibility fixtures throughout the migration.
 | D11c | Comparative retained numerical evidence | Explicit bounded point selection, exact retained comparison inputs, checked coordinates and parameter variations, static and interactive overlays and descriptive residuals, unchanged native outcomes. |
 | D11d.1 | Indexed metadata retrieval | Separate pinned SQLite query snapshot, exact typed/identity filters and bounded pagination; historical metadata, never live verification. |
 | D11d.2 | Evidence-validated on-demand detail publication | Reconcile the selected source envelope against the pinned index; render one completed native point or reuse an independently pinned publication inventory. No claim about other sources or new verdicts. |
-| D11d.3 | Read-only local interactive exploration | Connect indexed queries and selected detail/comparative views to a bounded local service. No application execution. |
+| D11d.3 | Read-only local interactive exploration | Loopback-only, session-bound indexed queries, exact typed filters, bounded detail and comparative publications; in-memory cache pins, explicit resource ceilings and no application execution. |
 | D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
 | D12b | Authorized browser-triggered execution | Explicitly provisioned service, server-side authorization and validation, job admission and resource quotas, execution isolation; no arbitrary commands from published HTML. |
 

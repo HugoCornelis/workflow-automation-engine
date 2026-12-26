@@ -28,6 +28,12 @@ _collection_options = {
                '--publication-sha256': 'Independently retained publication manifest SHA-256 pin (required for reuse)',
                '--interactive': 'Browser-local retained preview controls',
                '--media-assets': 'Include retained raster, video and audio assets'},
+    'serve': {'--source-root': _collection_root, '--output-directory': _collection_output,
+              '--index-sha256': 'Independently retained collection index SHA-256 pin (required)',
+              '--query-snapshot': 'Prepared SQLite query snapshot directory (required)',
+              '--snapshot-sha256': 'Independently retained snapshot SHA-256 pin (required)',
+              '--port': 'IPv4 loopback port (0 selects a free port; default 0)',
+              '--max-publications': 'Maximum retained session publications (1..64; default 16)'},
     'compare': {'--source-root': _collection_root, '--output-directory': _collection_output,
                 '--point': 'SOURCE POINT; repeat for 2..8 distinct exact retained points',
                 '--checkpoint': 'Exact completed comparison checkpoint name',
@@ -52,6 +58,7 @@ _collection_descriptions = {
     'prepare_query': 'Reconcile the collection against original evidence and materialize a new pinned SQLite metadata snapshot. Retain the printed JSON pin independently.',
     'query_index': 'Read a bounded page of pinned metadata without reading source evidence. Results describe the reconciled snapshot at preparation time, NOT live validation or execution authorization.',
     'detail': 'Reconcile only the selected source against a pinned collection and create one retained point publication. Revalidate cached packages against their independently retained manifest pins; retain the emitted JSON receipt.',
+    'serve': 'Start a read-only loopback explorer of pinned metadata and retained publications. Open the private session URL printed by the command; stop with Ctrl-C. New dedicated output directory per session. Does not authorize or start the application.',
     'compare': 'Compare exact consumed benchmark and observed numerical inputs across retained points; display descriptive residuals without computing a verdict.',
     'publish': 'Publish a portable collection overview and optional explicitly selected source details.',
 }
@@ -174,3 +181,15 @@ def documentation_collection_detail_help(command, argv):
 
 def documentation_collection_detail_completor(command, argv, analysis):
     return _collection_complete('detail', argv, analysis)
+
+
+def documentation_collection_serve(argv):
+    _collection_schedule('serve', argv)
+
+
+def documentation_collection_serve_help(command, argv):
+    return _collection_help('serve')
+
+
+def documentation_collection_serve_completor(command, argv, analysis):
+    return _collection_complete('serve', argv, analysis)

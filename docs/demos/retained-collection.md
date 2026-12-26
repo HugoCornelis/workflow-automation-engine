@@ -191,3 +191,54 @@ vigilia-collection validate collection --source-root "$work"
 Read the [collection contract](../vigilia-processing-publication.md#collections-of-independent-retained-experiments-d11b)
 for catalog paths, approval pins, relocation, duplicate identity refusal and
 the explicit limitations on scale and provenance.
+
+## Optional local browser explorer
+
+The demonstration above prepares all inputs for the D11d.3 read-only
+local explorer. It does not start a long-lived service automatically.
+From the source checkout, set `work` to the absolute path of the retained
+demo workspace. The two pins from the earlier preparation receipt are
+used here for convenience; retain both independently in operational use.
+
+```bash
+index_pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["index_sha256"])' "$work/query-snapshot-receipt.json")
+snapshot_pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["snapshot_sha256"])' "$work/query-snapshot-receipt.json")
+automation-workflow documentation collection_serve "$work/collection" -- \
+    --source-root "$work" --index-sha256 "$index_pin" \
+    --query-snapshot "$work/query-snapshot" --snapshot-sha256 "$snapshot_pin" \
+    --output-directory "$work/explorer-session"
+```
+
+Open the private `http://127.0.0.1:PORT/SESSION/` URL printed by the
+command in a browser on the same machine. The output directory must not
+exist; a repeated launch needs a different new directory. No application
+execution authorization is needed for this read-only operation.
+
+1. Search for half-amplitude observations: enter exact parameter
+   `application.amplitude`, type `number`, argument `0.5`, empty unit;
+   submit Search. Three independently retained observations match.
+2. Select outcome `failed` and submit Search. Open the fault half point.
+   Follow **Open retained publication** to inspect the original failed
+   verdict and consumed comparison inputs. Return to the Explorer and
+   request the same point again; the result says **Reused pinned publication**.
+   The selected source is independently revalidated on both requests.
+3. Return to the Explorer, filter for the three half-amplitude observations
+   again, and select all three checkboxes. Enter checkpoint `waveform-check`,
+   domain `normalized-waveform`, Y column `sample` and alignment
+   **Row ordinal**, leaving X column and other optional fields empty.
+   Submit **Publish comparison** and open the result. Inspect the
+   independent native outcomes and descriptive residuals.
+4. Repeat for checkpoint `spectrum-check`, domain `amplitude-spectrum`,
+   Y column `amplitude`, alignment **Coordinate column**, X column
+   `frequency`, leaving other optional fields empty (or use `Hz` as
+   an analyst X-axis unit label). See the exact comparison fields in the
+   executable procedure above.
+5. Stop the service with Ctrl-C. The publications remain in
+   `explorer-session/`; the original collection and evidence are unchanged.
+
+This is a local trusted-operator capability, not a hosted service.
+Do not share the private session URL or open a remote listener.
+Publication pins are kept in process memory during the session; retain
+a displayed pin independently for later CLI reuse. See the
+[local explorer contract](../vigilia-processing-publication.md#local-read-only-collection-explorer-d11d3)
+for resource limits and evidence semantics.

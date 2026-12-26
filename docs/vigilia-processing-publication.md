@@ -1209,10 +1209,89 @@ relocation. The ordinary publication validator checks the resulting
 portable files; it is not a replacement for live selected-source
 reconciliation.
 
-D11d.3 will connect bounded metadata queries and selected detail views
-to a read-only local browser interface. On-demand comparative views and
-cache resource policies remain follow-up work. Neither requires
-authorizing application execution.
+## Local read-only collection explorer (D11d.3)
+
+The portable HTML publications continue to work offline. For larger
+collections, `vigilia-collection serve` (or
+`automation-workflow documentation collection_serve`) connects the
+pinned SQLite snapshot to on-demand publication generation. The launch
+arguments specify the existing collection directory, source root, query
+snapshot directory, independently retained collection and snapshot byte
+pins, and a **new** dedicated output directory. No browser request can
+select a filesystem path, executable, project, arbitrary command or
+execution authorization.
+
+The command binds exclusively to IPv4 loopback (`127.0.0.1`), chooses
+an available port by default, prints a private random session URL and
+runs in the foreground until Ctrl-C. Open that exact URL in a local
+browser. See the [retained collection demonstration](demos/retained-collection.md#optional-local-browser-explorer)
+for a complete invocation and worked exploration.
+
+### Query and publication contracts
+
+* Each page reads the preparation-time snapshot with its byte pin; it
+  does not scan source evidence. Rows are limited to 10, 25 or 50. Search
+  is case-insensitive; exact source, outcome, native run, point and
+  parameter-set identity filters and up to three exact typed argument
+  filters (AND) are available. Pagination preserves the filters. An
+  empty result is not a request to execute the application.
+* Opening a completed point submits a POST request and uses the existing
+  D11d.2 selected-source reconciliation. The original pass or mismatch
+  is retained. A previously materialized point uses the manifest pin
+  held in session memory, revalidating the selected source before reuse.
+* Compare 2–8 distinct completed observations selected on the current
+  page. Explicitly specify the checkpoint, domain, value column,
+  row-ordinal or coordinate alignment and any additional match columns
+  or varied parameters. The D11c comparison contract, including full
+  collection reconciliation, applies. The result is a separate
+  descriptive publication with independent original verdicts.
+* The generated portable detail and comparison packages are retained
+  in the new output directory. Each generated or reused result displays
+  its publication manifest pin. A subsequent GET of package files
+  checks the in-memory manifest pin, exact directory inventory and the
+  fingerprint of the requested file. This is a byte check of a
+  previously generated view, not a fresh source validation. Request
+  the detail again for fresh selected-source reconciliation.
+* Metadata remains browsable if source evidence becomes unavailable;
+  requesting affected details or comparisons refuses inconsistent
+  evidence instead of returning stale cached verdicts as current.
+
+### Local trust and resource boundary
+
+This is a trusted single-operator, serial HTTP service, not a network
+deployment, authenticated multi-user application or OS sandbox. The
+private URL is a bearer capability; keep it private, do not forward or
+proxy the listener, and stop the process when finished. Strict loopback
+Host checks prevent DNS rebinding; POST requests require the exact
+same Origin and the session path. Cross-site requests are refused,
+responses use no-store and no-referrer headers, and no CORS access,
+external assets or arbitrary directory serving is enabled. HTML forms
+are server-rendered, without a JavaScript framework. Only explicitly
+registered and manifest-pinned HTML/JSON publication files are served.
+
+The operator controls all input and output trees and must keep them
+quiescent during validation. No evidence is written, changed or refreshed.
+The server admits at most 16 new publications by default
+(`--max-publications 1..64`), with at most 32 MiB retained per
+publication; oversized new packages are removed. A reused detail does
+not consume an additional slot. These are retained-output limits, not
+hard limits on temporary rendering memory, CPU or disk I/O. There is
+a 16 KiB HTTP form limit, a bounded HTML query response and a five-second
+idle socket timeout; a slow or lengthy validation blocks other requests.
+Media assets are not served in this increment; use the existing
+portable publication workflows for retained video/audio. Comparisons
+are not cached, and selection does not persist across pages.
+
+The cache pins are retained separately in process memory, not learned
+from preexisting files. Stopping the service leaves the validated
+publication directories available for ordinary validation and packaging.
+A restart requires a new output directory; no automatic adoption,
+eviction or refresh of prior-session packages is performed. Retain the
+displayed manifest pin independently if a detail must later be reused
+through the CLI. This service does not provide any code execution
+endpoint, generate reference artifacts, invoke comparators, or calculate
+new verification verdicts. The browser-triggered approved execution
+milestone (D12b) remains separate.
 
 ## Scaling parameter-space exploration
 
@@ -1274,7 +1353,7 @@ Further work should distinguish three axes of scalability:
   is not evidence that the full parameter space was covered. Any sampling or
   selection policy must itself be recorded.
 * Presentation: D11c supplies bounded waveform/spectrum and selected numerical-column overlays for explicitly aligned retained observations. Broader distribution views and semantic units/alignment remain follow-up work.
-* Storage and rendering: D11d.1 supplies an independently pinned, indexed metadata snapshot; D11d.2 supplies selected-source-validated lazy single-point detail loading. D11d.3 will add a bounded read-only local query service. Do not copy all heavy media
+* Storage and rendering: D11d.1 supplies an independently pinned, indexed metadata snapshot; D11d.2 supplies selected-source-validated lazy single-point detail loading. D11d.3 connects both to a bounded loopback-only browser service, with explicit comparative selection. Do not copy all heavy media
   into the overview or merge independent assertions into one synthetic report.
 
 Any future quantitative heatmap must distinguish verified passing points, verified mismatches,

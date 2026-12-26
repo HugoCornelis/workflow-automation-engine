@@ -786,7 +786,7 @@ class CollectionWorkflowTests(unittest.TestCase):
         for mode, option in [('build', '--output-directory'), ('validate', '--source-root'),
                              ('query', '--parameter'), ('publish', '--include-source'), ('compare', '--point'),
                              ('prepare_query', '--output-directory'), ('query_index', '--snapshot-sha256'),
-                             ('detail', '--publication-sha256')]:
+                             ('detail', '--publication-sha256'), ('serve', '--query-snapshot')]:
             prefix = 'documentation_collection_' + mode
             args = ["catalog path's; $(touch NEVER-CREATED)"]
             if mode != 'query_index':
@@ -1039,6 +1039,67 @@ class DemoNativeTests(unittest.TestCase):
                 self.assertEqual([item['native_outcome'] for item in data['series']], ['passed', 'failed', 'passed'])
                 self.assertEqual(len({item['run_id'] for item in data['series']}), 3)
 
+            # Exercise the actual loopback service against the real native
+            # signal demo (fixture-based HTTP tests use synthetic sweeps).
+            import http.client
+            import select
+            import signal
+            from urllib.parse import urlsplit, urlencode
+            session = workspace / 'explorer-session'
+            proc = subprocess.Popen([sys.executable, ROOT / 'bin/vigilia-collection', 'serve',
+                                     workspace / 'collection', '--source-root', workspace,
+                                     '--index-sha256', receipt['index_sha256'],
+                                     '--query-snapshot', workspace / 'query-snapshot',
+                                     '--snapshot-sha256', receipt['snapshot_sha256'],
+                                     '--output-directory', session, '--max-publications', '2'],
+                                    cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 30)[0])
+                line = proc.stdout.readline()
+                self.assertTrue(line.startswith('Collection explorer: '), line)
+                url = urlsplit(line.split(': ', 1)[1].strip())
+                self.assertEqual(url.hostname, '127.0.0.1')
+                def request(route='', form=None, absolute=False):
+                    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=60)
+                    try:
+                        headers = {} if form is None else {
+                            'Content-Type': 'application/x-www-form-urlencoded',
+                            'Origin': 'http://' + url.netloc}
+                        conn.request('GET' if form is None else 'POST',
+                                     route if absolute else url.path + route,
+                                     None if form is None else urlencode(form, doseq=True), headers)
+                        response = conn.getresponse()
+                        body = response.read().decode()
+                        self.assertEqual(response.status, 200, body[:1000])
+                        return body
+                    finally:
+                        conn.close()
+                page = request('?' + urlencode(dict(name1='application.amplitude', kind1='number',
+                                                     argument1='0.5', unit1='')))
+                self.assertIn('3 of 5 points match', page)
+                page = request('detail', {'observation': 'fault/half'})
+                self.assertIn('Generated detail publication', page)
+                path = re.search(r'href="([^"]+/index.html)"', page)[1]
+                self.assertIn('Native assertion outcome: failed', request(path, absolute=True))
+                self.assertIn('Reused pinned publication', request('detail', {'observation': 'fault/half'}))
+                page = request('compare', dict(observation=['passing/half', 'fault/half', 'approved-half/half'],
+                                               checkpoint='spectrum-check', domain='amplitude-spectrum',
+                                               alignment='column', x_column='frequency_hz', y_column='amplitude',
+                                               x_unit='Hz'))
+                path = re.search(r'href="([^"]+/index.html)"', page)[1]
+                compared = json.loads(request(path.replace('index.html', 'comparison.json'), absolute=True))
+                self.assertEqual(compared['collection_sha256'], receipt['index_sha256'])
+                self.assertEqual([item['native_outcome'] for item in compared['series']], ['passed', 'failed', 'passed'])
+            finally:
+                proc.send_signal(signal.SIGINT)
+                try:
+                    stdout, stderr = proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    stdout, stderr = proc.communicate()
+                self.assertEqual(proc.returncode, 0, stdout + stderr)
+            self.assertEqual(len(list(session.iterdir())), 2)
+
 
 @unittest.skipUnless(os.environ.get('WV_DOCUMENT_REAL_ENGINE') == '1',
                      'set WV_DOCUMENT_REAL_ENGINE=1 to exercise installed workflow')
@@ -1077,7 +1138,7 @@ class InstalledAdapterTests(unittest.TestCase):
             points = json.loads(run(sweep_command))['points']
             self.assertEqual([point['id'] for point in points], ['unit', 'half'])
             self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
-            for mode in ('build', 'validate', 'query', 'publish', 'compare', 'prepare_query', 'query_index', 'detail'):
+            for mode in ('build', 'validate', 'query', 'publish', 'compare', 'prepare_query', 'query_index', 'detail', 'serve'):
                 self.assertIn('documentation collection_' + mode, workflows)
             collection_command = [launcher, 'documentation', 'collection_build']
             preview = run([*collection_command, '--dry-run', 'catalog.json', '--',
@@ -1105,6 +1166,15 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertFalse((root / 'not-created-cache').exists())
             self.assertNotIn('Running in dry_run', preview)
             self.assertIn('--publication-sha256', run([*detail_command, '--help']))
+            serve_command = [launcher, 'documentation', 'collection_serve']
+            preview = run([*serve_command, '--dry-run', 'collection', '--',
+                           '--source-root', str(root), '--index-sha256', 'a' * 64,
+                           '--query-snapshot', 'snapshot', '--snapshot-sha256', 'b' * 64,
+                           '--output-directory', str(root / 'not-created-session')])
+            self.assertIn('bin/vigilia-collection" serve', preview)
+            self.assertFalse((root / 'not-created-session').exists())
+            self.assertNotIn('Running in dry_run', preview)
+            self.assertIn('stop with Ctrl-C', run([*serve_command, '--help']))
             for name in DEMO_NAMES:
                 self.assertIn('demo ' + name, workflows)
             demo_command = [launcher, 'demo', 'signal_sweep']

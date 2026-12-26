@@ -88,6 +88,12 @@ collection overview links to independently published source details.
    Inspect descriptive residuals and toggle individual series. The
    waveform uses row ordinals; the spectrum uses exact frequency coordinates.
    Neither view computes a new verification verdict.
+7. Start the optional local explorer using documentation collection_serve
+   with the demo's query snapshot and independently retained index and
+   snapshot pins. Open the printed private loopback URL. Filter exact
+   typed parameters, open a retained point, and compare selected rows
+   using explicit checkpoint and coordinate fields. Stop with Ctrl-C.
+   The service has no application execution endpoint.
 
 The overview never combines independent assertions into a new native report
 or starts an application. Only explicitly included sources have overview detail

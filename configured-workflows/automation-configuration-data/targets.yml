@@ -47,6 +47,10 @@ targets:
         historical metadata without rereading the original evidence.
         Materialize exact retained point details on demand, revalidate only the
         selected source and reuse packages only with an independent pin.
+        Optionally launch a bounded read-only local explorer from the pinned
+        query snapshot; request details and comparative publications from
+        the browser without running the application. This is a separate
+        local service, not part of the portable offline HTML.
         The collection and comparative views are not new verification or quality gates.
 
       Start from the source checkout after installing the automation
