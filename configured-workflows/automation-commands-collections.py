@@ -13,6 +13,18 @@ _collection_options = {
               '--parameter': 'NAME TYPE ARGUMENT UNIT; exact typed value, repeat for AND; empty unit if absent',
               '--search': 'Case-insensitive point record search', '--offset': 'Nonnegative offset',
               '--limit': 'Maximum rows 1..256 (default 50)'},
+    'compare': {'--source-root': _collection_root, '--output-directory': _collection_output,
+                '--point': 'SOURCE POINT; repeat for 2..8 distinct exact retained points',
+                '--checkpoint': 'Exact completed comparison checkpoint name',
+                '--domain': 'Exact recorded subject domain',
+                '--y-column': 'Numerical value column',
+                '--x-column': 'Strictly increasing numerical coordinate column',
+                '--row-index': 'Explicit zero-based row ordinal alignment instead of a coordinate column',
+                '--match-column': 'Additional exact aligned numerical column (repeat)',
+                '--vary-parameter': 'Allow argument variation for this typed parameter (repeat)',
+                '--x-unit': 'Analyst coordinate unit label (not dimensional validation)',
+                '--y-unit': 'Analyst value unit label (not dimensional validation)',
+                '--interactive': 'Browser-local series visibility and reset'},
     'publish': {'--source-root': _collection_root, '--output-directory': _collection_output,
                 '--include-source': 'Include an exact source ID with its existing sweep detail pages (repeat, max 8)',
                 '--interactive': 'Browser-local search, filters and pagination',
@@ -22,6 +34,7 @@ _collection_descriptions = {
     'build': 'Validate explicitly declared sweeps and approved requests and create a new canonical collection index.',
     'validate': 'Reconcile the entire index against independently validated original evidence and approval pins.',
     'query': 'Read a bounded selection of exact retained point records; no application execution.',
+    'compare': 'Compare exact consumed benchmark and observed numerical inputs across retained points; display descriptive residuals without computing a verdict.',
     'publish': 'Publish a portable collection overview and optional explicitly selected source details.',
 }
 
@@ -96,3 +109,14 @@ def documentation_collection_publish_help(command, argv):
 
 def documentation_collection_publish_completor(command, argv, analysis):
     return _collection_complete('publish', argv, analysis)
+
+def documentation_collection_compare(argv):
+    _collection_schedule('compare', argv)
+
+
+def documentation_collection_compare_help(command, argv):
+    return _collection_help('compare')
+
+
+def documentation_collection_compare_completor(command, argv, analysis):
+    return _collection_complete('compare', argv, analysis)

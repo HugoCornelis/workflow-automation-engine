@@ -974,6 +974,81 @@ publications are refused. Review retained parameter values and artifacts
 before distribution.
 
 
+## Comparative retained numerical evidence (D11c)
+
+A comparative publication deliberately selects a small set of exact
+`SOURCE POINT` pairs from a reconciled D11b collection, rather than loading
+all source artifacts. Each selected native run must have reached the same
+named comparison checkpoint and have a completed passing or failing native
+assertion. Both comparison inputs must be retained in full. Only the exact
+consumed benchmark is used: a separately generated reference is never
+substituted. The original source reports are unchanged.
+
+For example, after running `automation-workflow demo retained_collection --
+--trusted`, use the printed retained workspace as the source root:
+
+```bash
+automation-workflow documentation collection_compare "$work/collection" -- \
+    --source-root "$work" --output-directory "$work/another-spectrum-comparison" \
+    --point passing half --point fault half --point approved-half half \
+    --checkpoint spectrum-check --domain amplitude-spectrum \
+    --x-column frequency_hz --x-unit Hz --y-column amplitude --interactive
+vigilia-validate-publication "$work/another-spectrum-comparison"
+```
+
+The same options work with `vigilia-collection compare`. Use a new output
+directory; the command reconciles the complete collection before and after
+reading the selected native evidence. It does not execute the tested
+application or rerun native comparators. It creates a portable static
+`index.html`, exact decimal values and provenance references in
+`comparison.json`, and an independently validated publication inventory.
+The optional fixed browser script only shows or hides whole series and
+resets visibility. Static HTML shows all selected series.
+
+Compatibility is intentionally restrictive:
+
+* The same module, processing case, checkpoint, subject and recorded domain,
+  with the same CSV header and complete retained numerical input, are required.
+  Each selected point must have its own original native identity.
+* All effective typed parameter names, types, units and arguments must agree,
+  except literal arguments of explicitly repeated `--vary-parameter NAME`
+  selections. A varied parameter must exist on every selected point. This
+  is not a claim that different application revisions or declared reference
+  contracts are scientifically equivalent; examine their independent native
+  evidence.
+* Use `--x-column NAME` for exactly equal, strictly increasing numerical
+  coordinates, or `--row-index` explicitly for equal row counts and zero-based
+  row ordinal alignment. The latter is not physical time. Additional
+  `--match-column NAME` selections require exact numerical equality at every
+  row. No interpolation, time synchronization, resampling, unit conversion
+  or tolerance-based alignment is implied. For a histogram choose both
+  bin edges (e.g. lower edge as x, upper edge as a match column).
+* `--y-column NAME` selects one common numerical value column. For a one-row
+  statistics table select a statistic and use row-index alignment; results
+  are displayed as points, not a continuous curve. Axis unit labels are
+  explicit analyst annotations; the CSV itself does not establish dimensional
+  compatibility. Review units and domain interpretation before use.
+* Choose 2–8 distinct points; each input may contain at most 512 KiB, 1024
+  data rows and 128 named columns, with at most 16 selected columns. Non-finite
+  or excessively large/precise decimals, malformed tables, missing data,
+  duplicate column names and incompatible coordinates are refused rather
+  than truncated.
+
+The chart draws consumed expected as dashed/open points and observed as
+solid/filled points, plus a separate descriptive observed-minus-expected
+residual. Its axis positions are display approximations; the JSON retains
+exact selected decimal values and differences. The existing native
+checkpoint and assertion outcomes, including mismatches, are displayed
+without reinterpretation. Residual magnitude alone is **not** a new
+verification verdict.
+
+This is a bounded offline comparative view, not a general scientific
+visualization engine, dimensional schema or server-backed query service.
+Future extensions may add declared coordinate/unit semantics, domain-specific
+comparative distributions, explicit alignment and derived presentation
+policies, and on-demand selection of very large datasets. Those additions
+must preserve applicability and evidence boundaries.
+
 ## Scaling parameter-space exploration
 
 ### Bounded retained-point explorer (D11a)
@@ -1033,9 +1108,7 @@ Further work should distinguish three axes of scalability:
   incremental exploration, and bounded admission. A set of observed points
   is not evidence that the full parameter space was covered. Any sampling or
   selection policy must itself be recorded.
-* Presentation: build on the bounded D11a explorer and D11b collection
-  index with comparative waveform/spectrum/distribution plots for explicitly
-  selected compatible observations.
+* Presentation: D11c supplies bounded waveform/spectrum and selected numerical-column overlays for explicitly aligned retained observations. Broader distribution views and semantic units/alignment remain follow-up work.
 * Storage and rendering: extend the D11b validated catalog index with
   batched or lazy detail loading and an efficiently reconciled local query
   service for larger collections. Do not copy all heavy media
@@ -1072,5 +1145,4 @@ The [demo target](demos/README.md) provides the small deterministic reference
 example for these invariants. It teaches the difference between selecting
 observed values, combining values that were never verified together, and
 explicitly starting a separate approved execution. The demo also illustrates the bounded two-axis outcome matrix. D11b adds bounded
-indexed collections with selective detail publication; larger served
-collections and cross-point numerical overlays remain follow-up work.
+indexed collections with selective detail publication; D11c adds bounded explicit numerical overlays. Larger served collections and richer semantic alignment remain follow-up work.

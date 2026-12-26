@@ -77,6 +77,11 @@ collection overview links to independently published source details.
 3. Compare the half-amplitude points: the same parameter-set identity,
    but different native run IDs and independently recorded verdicts.
 4. Inspect the JSON query results and validated ZIP package.
+5. Open waveform-comparison and spectrum-comparison. Overlay the three
+   half-amplitude runs using consumed expected and observed input values.
+   Inspect descriptive residuals and toggle individual series. The
+   waveform uses row ordinals; the spectrum uses exact frequency coordinates.
+   Neither view computes a new verification verdict.
 
 The overview never combines independent assertions into a new native report
 or starts an application. Only explicitly included sources have detail

@@ -41,7 +41,9 @@ targets:
       * Retained collection: index independently validated sweeps and approved
         requests and explore their separate outcomes in a shared publication.
         A matching parameter-set identity does not imply a matching native run
-        or verdict. The collection is not a new verification or quality gate.
+        or verdict. Compare exact retained numerical inputs using explicit
+        coordinates, compatible typed parameters and descriptive residuals.
+        The collection and comparative views are not new verification or quality gates.
 
       Start from the source checkout after installing the automation
       configuration. Review each named procedure before using the explicit

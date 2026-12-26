@@ -784,7 +784,7 @@ class CollectionWorkflowTests(unittest.TestCase):
               '_completor_generic_expander': lambda data: data}
         exec(compile(adapter.read_text(), str(adapter), 'exec'), ns)
         for mode, option in [('build', '--output-directory'), ('validate', '--source-root'),
-                             ('query', '--parameter'), ('publish', '--include-source')]:
+                             ('query', '--parameter'), ('publish', '--include-source'), ('compare', '--point')]:
             prefix = 'documentation_collection_' + mode
             args = ["catalog path's; $(touch NEVER-CREATED)", '--source-root', "other path's",
                     option, 'value' if mode != 'validate' else 'root']
@@ -833,7 +833,10 @@ class DemoWorkflowTests(unittest.TestCase):
         document.write_text(block('prepare', 'demo', 'touch independent-sources')
                             + block('collect', 'demo', 'test -f independent-sources\n'
                                     'mkdir collection-publication\n'
-                                    'touch collection-publication/index.html collection-publication.zip'))
+                                    'touch collection-publication/index.html collection-publication.zip')
+                            + block('compare', 'demo', 'mkdir waveform-comparison spectrum-comparison\n'
+                                    'touch waveform-comparison/index.html waveform-comparison.zip '
+                                    'spectrum-comparison/index.html spectrum-comparison.zip'))
         workspace = self.root / 'collection demo'
         out, _ = self.call('retained_collection', '--trusted', '--workspace', str(workspace))
         self.assertTrue((workspace / 'collection-publication/index.html').is_file())
@@ -894,7 +897,7 @@ class DemoWorkflowTests(unittest.TestCase):
         document = ROOT / 'docs/demos/retained-collection.md'
         result = subprocess.run([sys.executable, PROCESSOR, 'list', document, '--format', 'json'],
                                 check=True, capture_output=True, text=True)
-        self.assertEqual([block['id'] for block in json.loads(result.stdout)], ['prepare', 'collect'])
+        self.assertEqual([block['id'] for block in json.loads(result.stdout)], ['prepare', 'collect', 'compare'])
         subprocess.run([sys.executable, PROCESSOR, 'validate', document, '--tags', 'demo'], check=True)
         self.assertIn(DEMO_ADAPTER.name, (ROOT / 'configured-workflows/automation-configuration-data/workflow_filenames.yml').read_text())
         self.assertIn('  demo:\n', (ROOT / 'configured-workflows/automation-configuration-data/targets.yml').read_text())
@@ -1004,6 +1007,11 @@ class DemoNativeTests(unittest.TestCase):
             self.assertEqual([source['exit_code'] for source in index['sources']], [0, 1, 0])
             self.assertTrue((workspace / 'collection-publication.zip').is_file())
             self.assertTrue((workspace / 'collection-publication/sources/approved-half/index.html').is_file())
+            for name in ('waveform-comparison', 'spectrum-comparison'):
+                self.assertTrue((workspace / (name + '.zip')).is_file())
+                data = json.loads((workspace / name / 'comparison.json').read_text())
+                self.assertEqual([item['native_outcome'] for item in data['series']], ['passed', 'failed', 'passed'])
+                self.assertEqual(len({item['run_id'] for item in data['series']}), 3)
 
 
 @unittest.skipUnless(os.environ.get('WV_DOCUMENT_REAL_ENGINE') == '1',
@@ -1043,7 +1051,7 @@ class InstalledAdapterTests(unittest.TestCase):
             points = json.loads(run(sweep_command))['points']
             self.assertEqual([point['id'] for point in points], ['unit', 'half'])
             self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
-            for mode in ('build', 'validate', 'query', 'publish'):
+            for mode in ('build', 'validate', 'query', 'publish', 'compare'):
                 self.assertIn('documentation collection_' + mode, workflows)
             collection_command = [launcher, 'documentation', 'collection_build']
             preview = run([*collection_command, '--dry-run', 'catalog.json', '--',

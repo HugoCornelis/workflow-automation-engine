@@ -1354,6 +1354,18 @@ and `automation-workflow demo retained_collection`. Database-backed
 search, on-demand validated detail retrieval, comparative numerical views
 and a separately authorized execution service remain distinct increments.
 
+#### D11c: comparative retained numerical evidence
+
+Build a portable comparison of 2–8 explicitly selected completed checkpoints
+from the validated collection. Match the module, case, subject domain, common
+numerical schema, explicit coordinates and non-varied typed parameters.
+Read only complete retained expected/observed inputs, preserve exact decimal
+values and display descriptive residuals independently of original native
+verdicts. The source evidence, collection index and native comparison policy
+remain unchanged. Browser visibility controls are presentation only. See the
+[comparative publication contract](vigilia-processing-publication.md#comparative-retained-numerical-evidence-d11c)
+and the extended retained-collection demo.
+
 ### 5.20. D12a: approved local execution requests
 
 D11 is deliberately read-only. D12a adds a local operator interface, not a
@@ -1457,7 +1469,7 @@ manual generation, direct demonstration exploration and the smoke profile.
 
 The [scaling roadmap](vigilia-processing-publication.md#scaling-parameter-space-exploration)
 distinguishes the bounded multidimensional D11a explorer and D11b
-collection index from future on-demand retrieval and comparative data visualization. It is not a request to increase the sweep execution cap or bypass
+collection index and D11c comparative publication from future D11d on-demand retrieval and broader domain-specific visualization. It is not a request to increase the sweep execution cap or bypass
 reviewed reference applicability.
 
 D12b remains a separate future increment. Before a browser can request a
@@ -1551,6 +1563,14 @@ D9c passed 299 assertions, and the locator correction at `b532cd0` passed
 all three opt-in Chromium tests. Browser validation remains separate from
 the smoke profile.
 
+D11b passed local acceptance at `a52c0c3`: 36 focused processing tests,
+21 configured workflow tests, installed adapter integration, two Chromium
+tests, native collection demo, installation, manual generation, direct
+exploration and smoke. D11c adds an explicit comparative publication and
+is awaiting local native, browser and smoke acceptance. D12a and the demo
+target have already passed local acceptance; D12b remains planned. D11d
+remains planned for indexed on-demand retrieval and larger collections.
+
 Each increment should be delivered as reviewable Git commits with targeted
 unit/native tests and local smoke acceptance. The regression and full profiles
 remain unchanged and should be used at substantial merge/release milestones,
@@ -1581,6 +1601,8 @@ Keep compatibility fixtures throughout the migration.
 | D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |
 | D11a | Bounded sweep explorer | Contextual facets, exact numeric ranges, searchable sortable paginated retained rows, and sparse two-axis outcome matrix; no execution or evidence change. |
 | D11b | Retained experiment collections | Explicit relative catalog, independently reconciled source/point identities, approved request pins, bounded structured queries and selective portable detail publication. |
+| D11c | Comparative retained numerical evidence | Explicit bounded point selection, exact retained comparison inputs, checked coordinates and parameter variations, static and interactive overlays and descriptive residuals, unchanged native outcomes. |
+| D11d | Indexed on-demand exploration | Bounded query/detail retrieval and lazy artifact presentation at larger scale; explicit cache and validation/invalidation policies, no implicit aggregation or new verification. |
 | D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
 | D12b | Authorized browser-triggered execution | Explicitly provisioned service, server-side authorization and validation, job admission and resource quotas, execution isolation; no arbitrary commands from published HTML. |
 

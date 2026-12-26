@@ -80,6 +80,30 @@ vigilia-collection validate collection --source-root "$work"
 ```
 <!-- workflow: end -->
 
+## Compare independent retained numerical inputs
+
+The next stage uses the same three half-amplitude points, including a
+verified mismatch. The spectrum has an explicit frequency coordinate;
+the waveform has only sample row ordinals, not an independently measured
+time axis. Neither view changes the native comparison verdict.
+
+<!-- workflow: id=compare tags=demo,local -->
+```bash
+cd "$work"
+points=(--point passing half --point fault half --point approved-half half)
+vigilia-collection compare collection --source-root "$work" --output-directory waveform-comparison \
+    "${points[@]}" --checkpoint waveform-check --domain normalized-waveform \
+    --row-index --y-column sample --interactive
+vigilia-collection compare collection --source-root "$work" --output-directory spectrum-comparison \
+    "${points[@]}" --checkpoint spectrum-check --domain amplitude-spectrum \
+    --x-column frequency_hz --x-unit Hz --y-column amplitude --interactive
+vigilia-validate-publication waveform-comparison --package waveform-comparison.zip
+vigilia-validate-publication spectrum-comparison --package spectrum-comparison.zip
+sha256sum -c source-manifests.sha256
+vigilia-collection validate collection --source-root "$work"
+```
+<!-- workflow: end -->
+
 ## Explore
 
 1. Inspect the independent source summaries: two original passes, two
@@ -98,6 +122,16 @@ vigilia-collection validate collection --source-root "$work"
    explicitly include only the selected source detail pages in a new
    destination. The source root and each original evidence directory remain
    authoritative; the ZIP is a presentation package, not the source seal.
+
+6. Open `waveform-comparison/index.html` and `spectrum-comparison/index.html`.
+   Inspect consumed expected (dashed) and observed (solid) traces and
+   the descriptive observed-minus-expected residual. Hide either passing
+   series to isolate the fault, then reset. Axis ranges stay fixed. Download
+   `comparison.json` for full decimal values and independent identities.
+   You can also compare unit and half points by expressly allowing both
+   `application.amplitude` and `processing.histogram-bins` to vary.
+   Comparing histograms with different bin edges is refused if the edges
+   are selected as alignment columns.
 
 Read the [collection contract](../vigilia-processing-publication.md#collections-of-independent-retained-experiments-d11b)
 for catalog paths, approval pins, relocation, duplicate identity refusal and
