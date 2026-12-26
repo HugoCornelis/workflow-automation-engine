@@ -767,3 +767,31 @@ WV_PUBLICATION_BROWSER=1 "$HOME/.venvs/vigilia-browser/bin/python" \
     ci/tests/test-vigilia-processing.py \
     SweepTests.test_sweep_publication_retained_values_and_static_fallback
 ```
+
+## Approved local execution requests (D12a)
+
+Retained sweep filters do not start a new run. To request a fresh evaluation
+of an exact reviewed point, use the separate `vigilia-execute` operator CLI or
+its `automation-workflow test execution_*` wrappers. The operator reviews a
+catalog and dedicated project, independently retains the printed approval
+digest, explicitly authorizes a request, and retains the returned native
+evidence in a new directory. No browser server or execution button is
+introduced at this stage.
+
+After validating the request with its independently retained pin, publish its
+nested sweep to a **new** destination:
+
+```bash
+vigilia-execute validate request-unit --approval-sha256 "$pin"
+vigilia-sweep publish request-unit/sweep --output-directory request-publication --interactive
+vigilia-validate-publication request-publication
+```
+
+This publication is read-only and shows the verified result of that request,
+not a new run or proof of the identity of the operator. Validate the entire
+request separately to verify its approval/point links and use `--require-pass`
+when enforcing a passing quality gate. The original approval, prior
+publications and native reports are not modified.
+
+See the [local execution contract](vigilia-processing-pipelines.md#520-d12a-approved-local-execution-requests)
+for staging, authorization and trust limitations.

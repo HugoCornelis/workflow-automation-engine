@@ -520,3 +520,56 @@ the short tutorial remains unchanged. See the
 [publication contract](../vigilia-processing-publication.md#interactive-sweep-publication-d11)
 for the difference between selecting retained results and authorized new
 application execution.
+
+## Optional: approved local execution (D12a)
+
+Continue after the optional D10b exercise (both independent references exist)
+or D10c/D11, using the same disposable `$work/signal` project and fresh
+destinations outside it. Read the example's code, specification, benchmarks
+and sweep plan before approving them. The project must not contain secrets,
+symlinks, special files or a Git metadata directory. Do not run the approval
+on the entire repository. Ensure the example's fault-injection environment
+variable is unset for the normal exercise.
+
+```bash
+unset WV_SIGNAL_FAULT
+pin=$(vigilia-execute approve "$work/signal/sweep.json" \
+    --workspace "$work/signal" --output "$work/execution-approval.json" --trusted)
+printf 'Retain approval SHA-256 independently: %s\n' "$pin"
+vigilia-execute list "$work/execution-approval.json" --approval-sha256 "$pin"
+vigilia-execute request "$work/execution-approval.json" --approval-sha256 "$pin" \
+    --point unit --workspace "$work/signal" --output-directory "$work/request-unit" --trusted
+vigilia-execute validate "$work/request-unit" --approval-sha256 "$pin" --require-pass
+```
+
+Try the other approved point through the source automation configuration.
+The dry-run displays the literal invocation without starting the application.
+
+```bash
+cd "$repository"
+automation-workflow test execution_request --help
+automation-workflow test execution_request "$work/execution-approval.json" --dry-run -- \
+    --approval-sha256 "$pin" --point half --workspace "$work/signal" \
+    --output-directory "$work/request-half" --trusted
+automation-workflow test execution_request "$work/execution-approval.json" -- \
+    --approval-sha256 "$pin" --point half --workspace "$work/signal" \
+    --output-directory "$work/request-half" --trusted
+automation-workflow test execution_validate "$work/request-half" -- --approval-sha256 "$pin" --require-pass
+vigilia-sweep publish "$work/request-half/sweep" --output-directory "$work/request-publication" --interactive
+vigilia-validate-publication "$work/request-publication"
+xdg-open "$work/request-publication/index.html"
+```
+
+Compare the two request records and the corresponding native run IDs.
+They are independent fresh runs, not views of old sweep points. The existing
+source workspace and its earlier evidence are not reused as output locations.
+An unknown point ID or an incorrect approval digest is refused before execution.
+The point catalog is an authorization constraint, not a guarantee of
+successful verification. A fresh request never derives its own reference
+from the tested application.
+
+The local copy is **not a security sandbox**; execute only trusted code with
+a trusted runtime and quiescent project tree. The pin identifies approved
+bytes, not an authenticated user. See the
+[local execution contract](../vigilia-processing-pipelines.md#520-d12a-approved-local-execution-requests).
+This optional exercise does not change the four default launcher stages.

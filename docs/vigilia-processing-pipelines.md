@@ -1305,6 +1305,99 @@ The [optional signal exercise](tutorials/signal-processing-verification.md#optio
 uses the two already retained sweeps. Browser-triggered execution, if desired,
 requires the distinct D12 authorized execution contract.
 
+### 5.20. D12a: approved local execution requests
+
+D11 is deliberately read-only. D12a adds a local operator interface, not a
+web service. It accepts a reviewed, bounded catalog of points, pins the
+dedicated project's contents, and executes exactly one named point in a new
+private copy. The publication cannot authorize or start a request.
+
+Use a small disposable project directory containing the reviewed application,
+Vigilia configuration, specifications, indexed benchmarks, and their reference
+records. Review both the code and the plan (including its timeout and every
+effective input). The plan must explicitly set `require_snapshots: true`.
+References must already have been independently derived; approval does not
+create benchmarks or guarantee that a point has an applicable reference.
+
+```bash
+pin=$(vigilia-execute approve /path/to/project/sweep.json \
+    --workspace /path/to/project --output /path/to/approval.json --trusted)
+vigilia-execute list /path/to/approval.json --approval-sha256 "$pin"
+vigilia-execute request /path/to/approval.json --approval-sha256 "$pin" \
+    --point unit --workspace /path/to/project \
+    --output-directory /path/to/request-unit --trusted
+vigilia-execute validate /path/to/request-unit --approval-sha256 "$pin" --require-pass
+```
+
+The canonical approval JSON contains the bounded sweep plan and the sorted
+workspace inventory: relative directory paths (including empty directories),
+file paths, SHA-256 digests, byte sizes and executable flags. The operator
+retains its SHA-256 digest independently. Approval and listing do not load
+the project configuration or execute the application. The catalog can use
+named sets or the existing bounded axes expansion. The approved input is
+limited to 64 MiB of regular files, 2048 entries, paths of at most 512 UTF-8
+bytes and at most 32 components. Symlinks, special files, control characters
+in paths and .git entries are refused; do not approve a whole source checkout,
+home directory, or secret-containing workspace.
+
+Request execution requires both the independently retained digest and explicit
+`--trusted`, and accepts only an exact catalog point ID, not arbitrary
+commands, module selectors or parameter overrides. It refuses pre-existing
+destinations or destinations inside the approved tree or retained evidence.
+It creates a temporary private workspace copy, verifies the copied inventory
+and rechecks the source, then delegates to the single-point native sweep
+runner. The copy preserves bytes and executable intent, with owner-only
+permissions and no dependency on the original project for retained
+validation. Inspection and verification each use the existing bounded
+child timeout and typed parameter/reference matching. The staging copy is
+removed on normal completion and on handled exceptions. A second request
+even for the same point has a fresh native run and request identity.
+
+```text
+request-unit/
+  approval.json             exact approved catalog and workspace inventory
+  request.json              request UUID, approval digest, point ID, sweep exit
+  sweep/                    one-point sweep and nested native evidence
+  execution-manifest.json   sorted SHA-256 inventory of retained request files
+```
+
+A finalized request supports read-only validation without the original
+project. The validator checks the complete outer inventory, exact approved
+point plan, native sweep validation and exit agreement. Match the retained
+operator pin with `--approval-sha256`; without it, validation is integrity
+only. A finalized nonpassing outcome is valid evidence, but
+`--require-pass` rejects it as a quality gate. An unexpectedly incomplete
+request is not valid and must never be resumed or written over. Normal
+exceptions retain partial diagnostics and an incomplete marker; a hard
+kill or power loss can leave temporary staging or incomplete output without
+a marker. Do not treat either as completed evidence.
+
+**Trust and isolation boundary.** The SHA-256 pin identifies reviewed bytes;
+it is not a signature, an authenticated identity or server-side access
+control. All commands run with the local operator's permissions. The copied
+workspace is staging isolation for cooperative trusted code, not an OS
+sandbox. External files, installed tools, environment variables, network
+access and detached processes are not contained or pinned by this inventory.
+Neither the source inventory checks nor the copy prevent malicious trusted
+code from writing outside the copy or using external resources. Use a
+quiescent reviewed project, a trusted checkout/toolchain/environment and
+no concurrent writers. The input limits and child timeout do not impose
+CPU, memory, disk, process or network quotas. The approval and evidence
+contain project filenames, digests and typed values; review before sharing.
+
+The `automation-workflow test execution_approve`, `execution_list`,
+`execution_request` and `execution_validate` operations delegate to the
+same native CLI, preserve exit statuses and provide help, completion and
+literal dry-run. A separately validated request's nested sweep can be
+published with D11. See the [signal tutorial exercise](tutorials/signal-processing-verification.md#optional-approved-local-execution-d12a).
+
+D12b remains a separate future increment. Before a browser can request a
+new run, a service needs explicit operator provisioning, independent
+server-side catalog enforcement, origin/CSRF protection and authentication
+as appropriate, job admission and concurrency limits, OS-level execution
+isolation and a separate request/evidence namespace. Static exported
+publications remain unable to initiate new execution by default.
+
 ## 6. Implementation roadmap D0–D12
 
 This is the next high-priority development cycle. The initial documentation and
@@ -1370,8 +1463,11 @@ smoke). Their marked Markdown remains the executable source of truth. See the
 D10c passed 40 focused tests, 12 workflow adapter tests, installed
 configuration integration and the tutorial inventories. The sweep-output guard
 correction at `bc20633` passed all six sweep tests, both native sweep/override
-integration tests and the smoke profile. D11 extends publication only, without
-changing the parameter identity or native execution contract.
+integration tests and the smoke profile. D11 passed the focused processing and
+workflow tests, native and installed adapter integration, the eight tutorial
+inventories, the opt-in Chromium test, installation and the smoke profile at
+`4413ed7`. D11 extends publication only, without changing the parameter
+identity or native execution contract.
 
 D10b passed all 35 focused processing/publication tests, all 21 run metadata tests,
 three native signal integration tests, eight tutorial inventories and installation.
@@ -1412,7 +1508,8 @@ Keep compatibility fixtures throughout the migration.
 | D10b | Explicit parameter overrides | Validate selected overrides against declarations and applicable references; fresh run identities and literal argv; no implicit change of benchmark. |
 | D10c | Parameter-space verification | Bounded explicit parameter sets and sweeps, independent run records, resource limits and reproducible aggregate evidence. |
 | D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |
-| D12 | Authorized interactive execution | Explicit execution service and approved workflows, server-side parameter validation, fresh run identity, isolation, authorization and resource limits; no arbitrary commands from published HTML. |
+| D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
+| D12b | Authorized browser-triggered execution | Explicitly provisioned service, server-side authorization and validation, job admission and resource quotas, execution isolation; no arbitrary commands from published HTML. |
 
 D0–D2 establish correctness and compatibility boundaries; D3–D4 extend the
 processing model; D5–D8 mature its usable applications. D9–D12 extend the
