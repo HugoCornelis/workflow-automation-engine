@@ -2,6 +2,10 @@
 """Index and explore independent retained sweeps and approved execution requests."""
 
 import argparse
+import csv
+from decimal import Decimal, localcontext
+import io
+import re
 import hashlib
 from html import escape
 import json
@@ -374,6 +378,235 @@ def publish(directory, root, output, include=(), interactive=False, media_assets
     return output
 
 
+# Comparative views are intentionally small, explicit and independent of the
+# native comparison policy. Never derive data from an unverified preview.
+MAX_COMPARE_POINTS = 8
+MAX_COMPARE_BYTES = 512 * 1024
+MAX_COMPARE_ROWS = 1024
+COMPARE_SCRIPT = """(() => {
+  const panel = document.getElementById('series-controls');
+  panel.hidden = false;
+  function update() {
+    for (const input of panel.querySelectorAll('input')) {
+      for (const group of document.querySelectorAll('[data-series="' + input.value + '"]'))
+        group.style.display = input.checked ? '' : 'none';
+    }
+  }
+  panel.addEventListener('change', update);
+  panel.querySelector('button').addEventListener('click', () => {
+    for (const input of panel.querySelectorAll('input')) input.checked = true;
+    update();
+  });
+  update();
+})();"""
+
+
+def decimal_cell(value):
+    require(len(value) <= 128 and re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', value),
+            'selected CSV cells must be bounded finite decimal numbers')
+    number = Decimal(value)
+    require(abs(number.as_tuple().exponent) <= 300 and abs(number.adjusted()) <= 300,
+            'selected CSV numeric magnitude or precision exceeds comparison bounds')
+    return number
+
+
+def numeric_csv(publisher, case, entry, columns):
+    require(entry['retention'] != 'digest-only' and 0 < entry['size'] <= MAX_COMPARE_BYTES,
+            'complete retained comparison input required, within byte limit')
+    content = publisher['retained'](case.base, entry, MAX_COMPARE_BYTES)
+    require(content is not None and len(content) == entry['size'], 'comparison input missing or incomplete')
+    rows = csv.reader(io.StringIO(content.decode('utf-8'), newline=''), strict=True)
+    header = next(rows, [])
+    require(bool(header) and len(header) <= 128 and len(set(header)) == len(header)
+            and all(header) and set(columns) <= set(header), 'invalid CSV header or missing selected column')
+    indices = [header.index(column) for column in columns]
+    values = []
+    for row in rows:
+        require(len(values) < MAX_COMPARE_ROWS and len(row) == len(header),
+                'CSV is nonrectangular or exceeds comparison row limit')
+        values.append([decimal_cell(row[i]) for i in indices])
+    require(values, 'empty comparison input')
+    return header, values
+
+
+def comparison_data(index, pin, root, points, checkpoint, domain, y_column, x_column, match_columns,
+                    vary, x_unit, y_unit):
+    require(2 <= len(points) <= MAX_COMPARE_POINTS and len(set(map(tuple, points))) == len(points),
+            f'choose 2..{MAX_COMPARE_POINTS} distinct source/point pairs')
+    columns = ([x_column] if x_column is not None else []) + list(match_columns) + [y_column]
+    require(len(columns) == len(set(columns)) and 1 <= len(columns) <= 16,
+            'choose distinct coordinate, match and value columns (maximum 16)')
+    require(len(vary) == len(set(vary)), 'duplicate varied parameter')
+    require(x_column is not None or not x_unit, 'row ordinals have no physical unit')
+    require(all(isinstance(value, str) and len(value) <= 256 and not re.search(r'[\x00-\x1f\x7f]', value)
+                for value in [checkpoint, domain, *columns, *vary, x_unit, y_unit]),
+            'invalid comparison label, coordinate or parameter name')
+    publisher = runpy.run_path(str(BIN / 'vigilia-publish-processing'))
+    sources = {source['id']: source for source in index['sources']}
+    baseline = None
+    series = []
+    for source_id, point_id in points:
+        require(source_id in sources, f'unknown source: {source_id}')
+        source = sources[source_id]
+        point = next((p for p in source['points'] if p['id'] == point_id), None)
+        require(point is not None and point['status'] in ('passed', 'failed'),
+                f'point has no completed native verification: {source_id}/{point_id}')
+        directory = source_directory(root, source)
+        sweep = directory / 'sweep' if source['kind'] == 'request' else directory
+        run, cases = publisher['observed_cases'](sweep / 'runs' / point_id, False)
+        require(run['run_id'] == point['run_id'] and point['case'] in cases, 'collection/native identity mismatch')
+        case = cases[point['case']]
+        require(case.assertion['status'] == point['status'], 'native assertion outcome mismatch')
+        step = next((s for s in case.record['steps'] if s['kind'] == 'comparison' and s['name'] == checkpoint), None)
+        recorded = next((p for p in case.checkpoints.get('comparisons', []) if p['name'] == checkpoint), None)
+        require(step is not None and recorded is not None and step['status'] in ('passed', 'failed')
+                and recorded['status'] == step['status'] == step.get('verdict'),
+                f'checkpoint not completed: {source_id}/{point_id}/{checkpoint}')
+        subject = recorded['subject']
+        artifact = case.artifacts.get(subject)
+        require(artifact is not None and artifact['domain'] == domain
+                and step.get('details', {}).get('subject') == subject, 'comparison subject/domain mismatch')
+        expected, actual = (step['inputs'][name] for name in ('expected', 'actual'))
+        require(actual['path'] == artifact['path']
+                and publisher['fingerprint'](actual) == publisher['fingerprint'](case.outputs[artifact['path']]),
+                'observed input does not match indexed subject')
+        expected_header, e = numeric_csv(publisher, case, expected, columns)
+        actual_header, a = numeric_csv(publisher, case, actual, columns)
+        require(expected_header == actual_header and len(e) == len(a), 'comparison CSV schema or row count differs')
+        coordinates = [row[:-1] for row in e]
+        require(coordinates == [row[:-1] for row in a], 'expected/observed coordinates differ')
+        x = [row[0] for row in e] if x_column is not None else [Decimal(i) for i in range(len(e))]
+        require(all(left < right for left, right in zip(x, x[1:])), 'x coordinates must strictly increase')
+        params = point['effective']
+        require(set(vary) <= set(params), 'unknown varied parameter')
+        # A declared variation permits only the argument to differ, not type/unit.
+        fixed = {name: {key: val for key, val in value.items() if key != 'argument' or name not in vary}
+                 for name, value in params.items()}
+        contract = (source['module'], point['case'], subject, expected_header, coordinates, fixed)
+        if baseline is None:
+            baseline = contract
+        else:
+            require(contract == baseline, 'incompatible module, case, subject, schema, coordinates or fixed parameters')
+        with localcontext() as context:
+            context.prec = 800
+            values = [{'coordinates': [str(v) for v in coordinate], 'x': str(xx), 'expected': str(ee[-1]),
+                       'observed': str(aa[-1]), 'residual': str(aa[-1] - ee[-1])}
+                      for coordinate, xx, ee, aa in zip(coordinates, x, e, a)]
+        series.append({'source': source_id, 'point': point_id, 'source_manifest_sha256': source['manifest_sha256'],
+                       'source_kind': source['kind'], 'request': (
+                           {k: source['request'][k] for k in ('request_id', 'approval_sha256')}
+                           if source['request'] else None),
+                       'native_manifest_sha256': point['native_manifest_sha256'], 'run_id': point['run_id'],
+                       'parameter_set_id': point['parameter_set_id'], 'parameters': params,
+                       'native_outcome': point['status'], 'checkpoint_outcome': step['verdict'],
+                       'inputs': {name: {k: entry[k] for k in ('sha256', 'size', 'retention', 'path')}
+                                  for name, entry in [('expected', expected), ('actual', actual)]}, 'rows': values})
+    return {'schema_version': 1, 'kind': 'vigilia-retained-comparison', 'collection_sha256': pin,
+            'module': baseline[0], 'case': baseline[1], 'checkpoint': checkpoint, 'subject': baseline[2],
+            'domain': domain, 'x_column': x_column, 'y_column': y_column, 'match_columns': list(match_columns),
+            'x_unit': x_unit, 'y_unit': y_unit, 'vary_parameters': list(vary), 'series': series}
+
+
+COMPARE_COLORS = ('#1764aa', '#b53832', '#287346', '#7544a5', '#986000', '#236c75', '#9c3076', '#515151')
+
+
+def comparison_chart(data, residual=False):
+    series = data['series']
+    xs = [Decimal(row['x']) for row in series[0]['rows']]
+    keys = ('residual',) if residual else ('expected', 'observed')
+    ys = [Decimal(row[key]) for item in series for row in item['rows'] for key in keys]
+    lo, hi = min(ys), max(ys)
+    if residual:
+        lo, hi = min(lo, Decimal(0)), max(hi, Decimal(0))
+    def coordinate(v, low, high, start, span):
+        return start + span / 2 if low == high else start + span * float((v - low) / (high - low))
+    x = lambda v: coordinate(v, xs[0], xs[-1], 125, 660)
+    y = lambda v: coordinate(v, lo, hi, 225, -190)
+    title = 'Descriptive residual (observed minus consumed expected)' if residual else 'Consumed expected and observed input'
+    out = [f'<h2>{title}</h2><svg viewBox="0 0 820 280" role="img" aria-label="{title}">',
+           '<path d="M125 35V225H785" stroke="#64748b" fill="none"/>']
+    # Format axis extremes merely for display; complete decimal strings are in JSON.
+    for value, px, py in [(hi, 4, 39), (lo, 4, 225), (xs[0], 125, 250), (xs[-1], 700, 250)]:
+        out.append(f'<text x="{px}" y="{py}">{escape(format(value, ".4g"))}</text>')
+    if residual:
+        out.append(f'<path d="M125 {y(Decimal(0)):.2f}H785" stroke="#a3a3a3" stroke-dasharray="3 3"/>')
+    for i, item in enumerate(series):
+        color = COMPARE_COLORS[i]
+        out.append(f'<g data-series="{i}">')
+        for key in keys:
+            coords = [(x(xx), y(Decimal(row[key]))) for xx, row in zip(xs, item['rows'])]
+            pairs = ' '.join(f'{xx:.2f},{yy:.2f}' for xx, yy in coords)
+            dash = ' stroke-dasharray="7 5"' if key == 'expected' else ''
+            label = escape(f'{item["source"]}/{item["point"]}: {key}')
+            out.append(f'<polyline points="{pairs}" stroke="{color}" stroke-width="2" fill="none"{dash}><title>{label}</title></polyline>')
+            for xx, yy in coords:
+                fill = 'white' if key == 'expected' else color
+                out.append(f'<circle cx="{xx:.2f}" cy="{yy:.2f}" r="2.5" stroke="{color}" fill="{fill}"><title>{label}</title></circle>')
+        out.append('</g>')
+    axis = data['x_column'] or 'Zero-based row ordinal'
+    out.append(f'<text x="400" y="273" text-anchor="middle">{escape(axis)} {escape(data["x_unit"])}</text></svg>')
+    return ''.join(out)
+
+
+def comparison_page(data, interactive):
+    import base64
+    script = ("; script-src 'sha256-" + base64.b64encode(hashlib.sha256(COMPARE_SCRIPT.encode()).digest()).decode() + "'"
+              if interactive else '')
+    out = [f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'{script}">
+<title>Retained comparison</title><style>body{{font:16px system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#203040}}
+svg{{width:100%;max-width:900px;background:#fff;border:1px solid #ccd5de}}code{{overflow-wrap:anywhere}}table{{border-collapse:collapse;width:100%}}
+th,td{{text-align:left;padding:.6rem;border-bottom:1px solid #ccd5de;vertical-align:top}}label{{display:inline-block;padding:.5rem}}.scroll{{overflow:auto}}</style>
+<h1>Comparative view of retained evidence</h1>
+<p>Presentation only. These are separate native verifications. No new comparison verdict is computed. No interpolation, resampling or application execution.</p>
+<p>Case: <code>{escape(data['case'])}</code> · Checkpoint: <code>{escape(data['checkpoint'])}</code> · Domain: <code>{escape(data['domain'])}</code></p>
+<p>Value column: <strong>{escape(data['y_column'])}</strong> ({escape(data['y_unit'] or 'unit not declared')}). Units are analyst labels, not validated dimensional metadata. Coordinate matching is exact; row ordinals are not physical time.</p>
+<p>Allowed parameter variations: {escape(', '.join(data['vary_parameters']) or 'none')}. Additional matched columns: {escape(', '.join(data['match_columns']) or 'none')}.</p>
+<p>Collection index SHA-256: <code>{data['collection_sha256']}</code>. <a href="comparison.json">Exact values and source identities (JSON)</a>.</p>"""]
+    if interactive:
+        out.append('<fieldset id="series-controls" hidden><legend>Visible series</legend>')
+        for i, item in enumerate(data['series']):
+            out.append(f'<label><input type="checkbox" value="{i}" checked>{escape(item["source"] + "/" + item["point"])}</label>')
+        out.append('<button type="button">Reset series</button></fieldset><noscript>All selected series are displayed.</noscript>')
+    out.append('<ul>')
+    for i, item in enumerate(data['series']):
+        out.append(f'<li style="color:{COMPARE_COLORS[i]}">{escape(item["source"] + "/" + item["point"])} — native {escape(item["native_outcome"])}, checkpoint {escape(item["checkpoint_outcome"])}</li>')
+    out.append('</ul><p>Dashed/open points: consumed expected. Solid/filled points: observed. Axis ranges remain fixed when a series is hidden.</p>')
+    with localcontext() as context:
+        context.prec = 800
+        out.extend([comparison_chart(data), comparison_chart(data, residual=True)])
+    out.append('<h2>Independent identities and effective parameters</h2><div class="scroll"><table><thead><tr><th>Source / point</th><th>Effective parameters</th><th>Evidence</th></tr></thead><tbody>')
+    for item in data['series']:
+        params = '<br>'.join(escape(f'{name}: {v["argument"]} {v["unit"]} ({v["type"]})') for name, v in item['parameters'].items())
+        identities = '<br>'.join(f'{escape(key)}: <code>{escape(item[key])}</code>' for key in
+                                 ('run_id', 'parameter_set_id', 'native_manifest_sha256', 'source_manifest_sha256'))
+        fingerprints = '<br>'.join(f'{name}: <code>{entry["sha256"]}</code>' for name, entry in item['inputs'].items())
+        out.append(f'<tr><th scope="row">{escape(item["source"] + "/" + item["point"])}</th><td>{params}</td><td>{identities}<br>{fingerprints}</td></tr>')
+    out.append('</tbody></table></div><p>Publication inventory protects the package bytes; independently reconcile the collection against original retained evidence for provenance.</p>')
+    if interactive:
+        out.append('<script>' + COMPARE_SCRIPT + '</script>')
+    return ''.join(out) + '</html>\n'
+
+
+def compare(directory, root, output, points, checkpoint, domain, y_column,
+            x_column=None, match_columns=(), vary=(), x_unit='', y_unit='', interactive=False):
+    output = new_destination(output)
+    index, pin = validate(directory, root)
+    data = comparison_data(index, pin, EXECUTION['workspace_root'](root), points, checkpoint, domain,
+                           y_column, x_column, match_columns, vary, x_unit, y_unit)
+    output.mkdir(mode=0o700)
+    try:
+        (output / 'comparison.json').write_bytes(canonical(data))
+        (output / 'index.html').write_text(comparison_page(data, interactive), encoding='utf-8')
+        require(validate(directory, root) == (index, pin), 'collection changed while building comparison')
+        PUBLICATION['create_manifest'](output)
+        PUBLICATION['validate'](output)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return output
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='operation', required=True)
@@ -381,11 +614,12 @@ def main(argv=None):
             ('build', 'build a new index from an explicit retained-source catalog'),
             ('validate', 'reconcile the index with all original source evidence'),
             ('query', 'list a bounded selection of exact retained point records'),
-            ('publish', 'publish an index with optional selected detail publications')):
+            ('publish', 'publish an index with optional selected detail publications'),
+            ('compare', 'publish aligned retained numerical comparison inputs')):
         command = commands.add_parser(operation, help=description, allow_abbrev=False)
         command.add_argument('catalog' if operation == 'build' else 'directory', type=Path)
         command.add_argument('--source-root', type=Path, required=True, help='root of catalog-relative source paths')
-        if operation in ('build', 'publish'):
+        if operation in ('build', 'publish', 'compare'):
             command.add_argument('--output-directory', type=Path, required=True, help='new directory outside evidence and collections')
         if operation == 'query':
             command.add_argument('--source', help='exact source ID')
@@ -401,6 +635,19 @@ def main(argv=None):
                                  help='include this source’s sweep publication (repeat, maximum 8)')
             command.add_argument('--interactive', action='store_true', help='enable browser-local filters and pagination')
             command.add_argument('--media-assets', action='store_true', help='include retained media of selected sources')
+        if operation == 'compare':
+            command.add_argument('--point', nargs=2, action='append', required=True, metavar=('SOURCE', 'POINT'))
+            command.add_argument('--checkpoint', required=True)
+            command.add_argument('--domain', required=True)
+            command.add_argument('--y-column', required=True)
+            axis = command.add_mutually_exclusive_group(required=True)
+            axis.add_argument('--x-column')
+            axis.add_argument('--row-index', action='store_true', help='explicitly align zero-based row ordinals')
+            command.add_argument('--match-column', action='append', default=[])
+            command.add_argument('--vary-parameter', action='append', default=[])
+            command.add_argument('--x-unit', default='')
+            command.add_argument('--y-unit', default='')
+            command.add_argument('--interactive', action='store_true')
     args = parser.parse_args(argv)
     try:
         if args.operation == 'build':
@@ -410,6 +657,11 @@ def main(argv=None):
             output = publish(args.directory, args.source_root, args.output_directory.absolute(),
                              args.include_source, args.interactive, args.media_assets)
             print(f'Collection publication: {output / "index.html"}\nxdg-open {shlex.quote(str(output / "index.html"))}')
+        elif args.operation == 'compare':
+            output = compare(args.directory, args.source_root, args.output_directory.absolute(), args.point,
+                             args.checkpoint, args.domain, args.y_column, args.x_column, args.match_column,
+                             args.vary_parameter, args.x_unit, args.y_unit, args.interactive)
+            print(f'Comparative publication: {output / "index.html"}')
         else:
             index, index_hash = validate(args.directory, args.source_root)
             if args.operation == 'query':
@@ -418,7 +670,7 @@ def main(argv=None):
             else:
                 print(f'Collection index reconciled (unsigned): {len(index["sources"])} independent sources; SHA-256 {index_hash}')
         return 0
-    except SWEEP['INVALID'] + (RecursionError,) as error:
+    except SWEEP['INVALID'] + (RecursionError, csv.Error) as error:
         print(f'Vigilia collection: {error}', file=sys.stderr)
         return 1
 
