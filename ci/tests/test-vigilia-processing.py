@@ -2738,6 +2738,143 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
+    def test_on_demand_detail_cache_identity_and_selected_source_validation(self):
+        self.prepare_sources()
+        before = self.execution['manifest'](self.sources)
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        index, pin = self.collection['validate'](self.output, self.sources)
+        index_file = self.output / self.collection['INDEX']
+        index_bytes = index_file.read_bytes()
+        cache = self.root / "detail cache's"
+        cache.mkdir()
+        point = index['sources'][0]['points'][1]
+        point_id = point['id']
+
+        def detail(source='first', point_id=point_id, *options, expected=0, directory=cache, sha=pin):
+            result = self.call('detail', None, '--index-sha256', sha, '--source', source, '--point', point_id,
+                               '--cache-directory', directory, *options, expected=expected)
+            if expected:
+                self.assertEqual(result.stdout, '')
+                return result.stderr
+            data = json.loads(result.stdout)
+            self.assertEqual(data['source_validation'], 'selected-source-reconciled-only')
+            self.assertEqual(data['index_sha256'], pin)
+            self.assertEqual(data['source'], source)
+            self.assertEqual(data['point'], point_id)
+            return data
+
+        receipt = detail('first', point_id, '--interactive')
+        self.assertFalse(receipt['cache_hit'])
+        self.assertEqual(receipt['native_outcome'], 'failed')
+        self.assertEqual(receipt['run_id'], point['run_id'])
+        path = Path(receipt['directory'])
+        self.assertEqual(path.parent, cache)
+        self.assertEqual(path.name, receipt['cache_key'])
+        binding = json.loads((path / 'detail.json').read_text())
+        self.assertEqual(binding['point']['native_manifest_sha256'], point['native_manifest_sha256'])
+        self.assertEqual(binding['point']['status'], 'failed')
+        self.assertEqual(binding['source_manifest_sha256'], index['sources'][0]['manifest_sha256'])
+        self.assertEqual(binding['cache_key'], receipt['cache_key'])
+        self.assertEqual(binding['presentation'], {'interactive': True, 'media_assets': False})
+        key_fields = {k: v for k, v in binding.items() if k != 'cache_key'}
+        self.assertEqual(self.collection['digest'](self.collection['canonical'](key_fields)), receipt['cache_key'])
+        page = (path / 'index.html').read_text()
+        self.assertIn('Native assertion outcome: failed', page)
+        self.assertIn('other sources were not revalidated', page)
+        self.assertIn('href="detail.json"', page)
+        self.assertNotIn('Back to sweep overview', page)
+        self.assertEqual({p.name for p in path.iterdir()}, {'index.html', 'detail.json', 'publication-manifest.json'})
+        publication_pin = receipt['publication_manifest_sha256']
+        self.assertEqual(publication_pin, self.collection['digest']((path / 'publication-manifest.json').read_bytes()))
+        archive = self.root / 'one-point.zip'
+        packaged = run([ROOT / 'bin/vigilia-validate-publication', path, '--package', archive])
+        self.assertEqual(packaged.returncode, 0, packaged.stdout + packaged.stderr)
+        original = self.execution['manifest'](cache)
+        reuse = ('--interactive', '--publication-sha256', publication_pin)
+        self.assertTrue(detail('first', point_id, *reuse)['cache_hit'])
+        self.assertEqual(self.execution['manifest'](cache), original)
+
+        # A hit must revalidate the selected source but never render again.
+        from unittest import mock
+        retrieve = self.collection['detail']
+        with mock.patch.dict(retrieve.__globals__, {'render_detail': mock.Mock(side_effect=AssertionError('render on hit'))}):
+            reused = retrieve(self.output, self.sources, pin, 'first', point_id, cache, True,
+                              publication_pin=publication_pin)
+        self.assertTrue(reused['cache_hit'])
+        self.assertIn('requires', detail('first', point_id, '--interactive', expected=1))
+        self.assertIn('pin mismatch', detail('first', point_id, '--interactive', '--publication-sha256',
+                                              '0'*64, expected=1))
+        self.assertIn('missing', detail('first', point_id, '--publication-sha256', publication_pin, expected=1))
+        detail('first', point_id, sha='0'*64, expected=1)
+        detail('first', 'absent', expected=1)
+        detail('refused', 'case-1', expected=1)
+        detail('absent', point_id, expected=1)
+        for directory in (self.output, self.sources / 'sweep-one', path):
+            detail('first', point_id, directory=directory, expected=1)
+        self.assertEqual(self.execution['manifest'](cache), original)
+        self.assertEqual(self.execution['manifest'](self.sources), before)
+        self.assertEqual(index_file.read_bytes(), index_bytes)
+
+        def exercise(browser_page):
+            self.assertEqual(browser_page.get_by_role('heading', name='Selected retained collection observation').count(), 1)
+            self.assertEqual(browser_page.get_by_role('link', name='Detail identity and presentation binding (JSON)').count(), 1)
+            self.assertIn('Native assertion outcome: failed', browser_page.locator('body').inner_text())
+        PublicationTests.interactive_browser(self, path, exercise, local=True)
+
+        # A different presentation is a separately keyed publication.
+        static = detail('first', point_id)
+        self.assertFalse(static['cache_hit'])
+        self.assertNotEqual(static['cache_key'], receipt['cache_key'])
+        self.assertNotIn('<script>', (Path(static['directory']) / 'index.html').read_text())
+        # Cache entries are relocatable; their identity does not contain
+        # the absolute collection/source/cache paths.
+        relocated = self.root / 'relocated cache'
+        shutil.move(cache, relocated)
+        self.assertTrue(detail('first', point_id, *reuse, directory=relocated)['cache_hit'])
+
+        # An unrelated missing source makes full collection validation fail,
+        # but must not block a live selected-source detail or hit.
+        shutil.rmtree(self.sources / 'refused')
+        self.call('validate', expected=1)
+        self.assertTrue(detail('first', point_id, *reuse, directory=relocated)['cache_hit'])
+        approved = detail('repeat', 'case-1', directory=relocated)
+        approved_binding = json.loads((Path(approved['directory']) / 'detail.json').read_text())
+        self.assertEqual(approved_binding['request']['approval_sha256'], self.catalog['sources'][1]['approval_sha256'])
+        self.assertEqual(approved['native_outcome'], 'passed')
+
+        # Existing cache entries do not allow stale selected evidence.
+        log = self.sources / 'sweep-one/logs/case-1.run.log'
+        saved_log = log.read_bytes()
+        log.write_text('tampered')
+        detail('first', point_id, *reuse, directory=relocated, expected=1)
+        log.write_bytes(saved_log)
+
+        # The publication manifest pin detects a maliciously re-inventoried
+        # cache as well as an ordinary unmanifested file mutation.
+        path = relocated / receipt['cache_key']
+        (path / 'index.html').write_text(page + '\n<!-- altered -->\n')
+        detail('first', point_id, *reuse, directory=relocated, expected=1)
+        manifest = path / 'publication-manifest.json'
+        manifest.unlink()
+        self.collection['PUBLICATION']['create_manifest'](path)
+        self.assertIn('pin mismatch', detail('first', point_id, *reuse, directory=relocated, expected=1))
+
+        # Mutation during new rendering must remove only the new entry.
+        # The preexisting cache contents stay byte-identical.
+        previous = self.execution['manifest'](relocated)
+        original_render = self.collection['render_detail']
+        def changed(*args):
+            original_render(*args)
+            index_file.write_bytes(index_bytes + b' ')
+        try:
+            with mock.patch.dict(retrieve.__globals__, {'render_detail': changed}):
+                with self.assertRaises(ValueError):
+                    retrieve(self.output, self.sources, pin, 'first', point_id, relocated,
+                             media_assets=True)
+        finally:
+            index_file.write_bytes(index_bytes)
+        self.assertEqual(self.execution['manifest'](relocated), previous)
+
     def test_pinned_query_snapshot_reconciliation_and_offline_retrieval(self):
         self.prepare_sources()
         before = self.execution['manifest'](self.sources)
