@@ -760,7 +760,7 @@ class ExecutionWorkflowTests(unittest.TestCase):
               '_completor_generic_expander': lambda data: data}
         exec(compile(adapter.read_text(), str(adapter), 'exec'), ns)
         for mode, option in [('approve', '--trusted'), ('list', '--approval-sha256'),
-                             ('request', '--point'), ('validate', '--require-pass')]:
+                             ('prepare', '--point'), ('request', '--point'), ('validate', '--require-pass')]:
             prefix = 'test_execution_' + mode
             args = ["path with spaces; $(touch NEVER-CREATED).json", option]
             ns[prefix](args)
@@ -802,6 +802,10 @@ class CollectionWorkflowTests(unittest.TestCase):
             self.assertEqual(completion['operation_path'], ['documentation', 'collection_' + mode])
             self.assertIn(option, help_text)
             self.assertIn(option, completion['option_descriptions'])
+            if mode == 'serve':
+                for key in ('--execution-approval', '--execution-approval-sha256', '--execution-workspace'):
+                    self.assertIn(key, help_text)
+                    self.assertIn(key, completion['option_descriptions'])
             if mode == 'query_index':
                 self.assertNotIn('--source-root', completion['option_descriptions'])
                 self.assertIn('NOT live validation', help_text)
@@ -1046,12 +1050,17 @@ class DemoNativeTests(unittest.TestCase):
             import signal
             from urllib.parse import urlsplit, urlencode
             session = workspace / 'explorer-session'
+            approval = workspace / 'approved/approval.json'
+            approval_pin = (workspace / 'approved/approval.sha256').read_text().strip()
+            reviewed = workspace / 'approved/signal'
             proc = subprocess.Popen([sys.executable, ROOT / 'bin/vigilia-collection', 'serve',
                                      workspace / 'collection', '--source-root', workspace,
                                      '--index-sha256', receipt['index_sha256'],
                                      '--query-snapshot', workspace / 'query-snapshot',
                                      '--snapshot-sha256', receipt['snapshot_sha256'],
-                                     '--output-directory', session, '--max-publications', '2'],
+                                     '--output-directory', session, '--max-publications', '2',
+                                     '--execution-approval', approval, '--execution-approval-sha256', approval_pin,
+                                     '--execution-workspace', reviewed],
                                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 self.assertTrue(select.select([proc.stdout], [], [], 30)[0])
@@ -1077,6 +1086,17 @@ class DemoNativeTests(unittest.TestCase):
                 page = request('?' + urlencode(dict(name1='application.amplitude', kind1='number',
                                                      argument1='0.5', unit1='')))
                 self.assertIn('3 of 5 points match', page)
+                self.assertIn('Prepare approved experiment', page)
+                self.assertIn('half', request('prepare'))
+                review = request('prepare', {'point': 'unit'})
+                self.assertIn('Prepared, not authorized', review)
+                proposal_path = re.search(r'href="([^"]+/proposal.json)"', review)[1]
+                proposal = json.loads(request(proposal_path, absolute=True))
+                self.assertEqual(proposal['point'], 'unit')
+                self.assertEqual(proposal['approval_sha256'], approval_pin)
+                self.assertFalse(proposal['execution_authorized'])
+                self.assertFalse((reviewed / 'observed.csv').exists())
+                self.assertEqual(list(session.iterdir()), [])
                 page = request('detail', {'observation': 'fault/half'})
                 self.assertIn('Generated detail publication', page)
                 path = re.search(r'href="([^"]+/index.html)"', page)[1]
@@ -1201,7 +1221,7 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertIn('Independent verification experiments in a retained collection', manual)
             self.assertIn('Executable process and product knowledge', manual)
             self.assertFalse(demo_workspace.exists())
-            for mode in ('approve', 'list', 'request', 'validate'):
+            for mode in ('approve', 'list', 'prepare', 'request', 'validate'):
                 self.assertIn('test execution_' + mode, workflows)
             reviewed_project = root / 'reviewed project'
             reviewed_project.mkdir()
@@ -1219,6 +1239,15 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertEqual([p['id'] for p in json.loads(run([*listing, pin]))['points']], ['unit', 'half'])
             run([*listing, '0' * 64], expected=1)
             self.assertIn('--point', run([launcher, 'test', 'execution_request', '--help']))
+            proposal_command = [launcher, 'test', 'execution_prepare', str(approval), '--',
+                                '--approval-sha256', pin, '--point', 'half',
+                                '--workspace', str(reviewed_project)]
+            preview = run(proposal_command[:3] + ['--dry-run'] + proposal_command[3:])
+            self.assertIn('bin/vigilia-execute" prepare', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            proposal = json.loads(run(proposal_command))
+            self.assertEqual(proposal['point'], 'half')
+            self.assertFalse(proposal['execution_authorized'])
             plan = run([launcher, 'ci', 'plan', '--', '--test-only', '--focused'])
             self.assertIn('"kind": "ci-stage-plan"', plan)
             self.assertIn('"stage": "make-check"', plan)

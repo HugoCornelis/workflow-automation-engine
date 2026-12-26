@@ -9,6 +9,8 @@ _execution_options = {
     'approve': {'--trusted': 'Acknowledge reviewed project and catalog',
                 '--workspace': _execution_workspace, '--output': 'New approval JSON outside workspace'},
     'list': {'--approval-sha256': _execution_pin},
+    'prepare': {'--approval-sha256': _execution_pin, '--point': 'Exact approved point ID',
+                '--workspace': _execution_workspace},
     'request': {'--trusted': 'Explicitly authorize local execution',
                 '--approval-sha256': _execution_pin, '--point': 'Exact approved point ID',
                 '--workspace': _execution_workspace, '--output-directory': 'New request evidence directory'},
@@ -18,11 +20,12 @@ _execution_options = {
 _execution_descriptions = {
     'approve': 'Inventory a reviewed sweep catalog and dedicated project without executing it.',
     'list': 'List the exact approved point IDs without execution.',
+    'prepare': 'Recheck the approval and workspace; emit an unauthorized proposal for one exact point. No project loading or execution.',
     'request': 'Execute one approved point locally in a fresh private workspace copy.',
     'validate': 'Independently validate a retained request and its linked native sweep.',
 }
 _execution_positionals = {
-    'approve': 'PLAN.json', 'list': 'APPROVAL.json',
+    'approve': 'PLAN.json', 'list': 'APPROVAL.json', 'prepare': 'APPROVAL.json',
     'request': 'APPROVAL.json', 'validate': 'REQUEST_DIRECTORY',
 }
 
@@ -71,6 +74,18 @@ def test_execution_list_help(command, argv):
 
 def test_execution_list_completor(command, argv, analysis):
     return _execution_complete('list', argv, analysis)
+
+
+def test_execution_prepare(argv):
+    _execution_schedule('prepare', argv)
+
+
+def test_execution_prepare_help(command, argv):
+    return _execution_help('prepare', command)
+
+
+def test_execution_prepare_completor(command, argv, analysis):
+    return _execution_complete('prepare', argv, analysis)
 
 
 def test_execution_request(argv):
