@@ -2738,6 +2738,112 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
+    def test_collection_epoch_pins_lineage_relocation_and_comparison(self):
+        import hashlib
+        self.prepare_sources(numeric=True)
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        parent, parent_pin = self.collection['validate'](self.output, self.sources)
+        snapshot = self.root / 'old-snapshot'
+        old_receipt = json.loads(self.call('prepare-query', None, '--output-directory', snapshot).stdout)
+        old_snapshot = self.execution['manifest'](snapshot)
+        old_index = self.execution['manifest'](self.output)
+        project = self.root / 'reviewed'
+        project.mkdir()
+        plan = project / 'sweep.json'
+        plan.write_text(json.dumps(self.fixture.plan('3', '4', require_snapshots=True)))
+        approval = self.root / 'approval.json'
+        pin = self.execution['approve'](plan, project, approval)
+        fixture = self.fixture.fixture(self.root / 'native-fresh', '4', numeric=True)
+        raw = self.execution['canonical'](self.execution['prepare'](approval, pin, 'case-2', project))
+        proposal_pin = hashlib.sha256(raw).hexdigest()
+        request = self.sources / 'fresh request'
+        self.assertEqual(self.execution['submit'](approval, pin, raw, proposal_pin, project, request,
+                         authorization='explicit-cli-trust',
+                         runner=self.fixture.runner({'case-2': fixture}, self.calls)), 0)
+        manifest_pin = hashlib.sha256((request / 'execution-manifest.json').read_bytes()).hexdigest()
+        evidence = self.execution['manifest'](self.sources)
+        before_calls = list(self.calls)
+        epoch = self.root / 'epoch'
+        admission = ['fresh', request.name, pin, proposal_pin, manifest_pin]
+        base = ['--index-sha256', parent_pin, '--output-directory', epoch]
+        for i in (2, 3, 4):
+            wrong = list(admission)
+            wrong[i] = '0' * 64
+            self.call('extend', None, *base, '--request', *wrong, expected=1)
+            self.assertFalse(epoch.exists())
+        self.call('extend', None, *base, '--request', *admission, '--request', *admission, expected=1)
+        self.call('extend', None, *base, '--request', 'first', *admission[1:], expected=1)
+        self.call('extend', None, *base, '--request', 'legacy', 'request one',
+                  parent['sources'][1]['approval_sha256'], proposal_pin,
+                  parent['sources'][1]['manifest_sha256'], expected=1)
+        self.assertFalse(epoch.exists())
+        receipt = json.loads(self.call('extend', None, *base, '--request', *admission).stdout)
+        self.assertEqual(receipt['parent_index_sha256'], parent_pin)
+        self.assertEqual(receipt['point_count'], 5)
+        self.assertEqual(receipt['source_count'], 4)
+        self.assertEqual(receipt['added_requests'][0]['proposal_sha256'], proposal_pin)
+        index, pin2 = self.collection['validate'](epoch / 'collection', self.sources)
+        self.assertEqual(index['sources'][:-1], parent['sources'])
+        self.assertEqual(index['catalog']['sources'][:-1], parent['catalog']['sources'])
+        self.assertEqual(pin2, receipt['index_sha256'])
+        self.assertEqual(json.loads(self.call('validate-epoch', epoch, '--receipt-sha256',
+                                              receipt['receipt_sha256']).stdout), receipt)
+        moved = self.root / 'relocated-epoch'
+        shutil.copytree(epoch, moved)
+        self.call('validate-epoch', moved, '--receipt-sha256', receipt['receipt_sha256'])
+        query = self.collection['query_index'](epoch / 'query-snapshot', receipt['snapshot_sha256'],
+                                                source='fresh', point='case-2')
+        self.assertEqual(query['point_count'], 5)
+        self.assertEqual(query['points'][0]['status'], 'passed')
+        old = self.collection['query_index'](snapshot, old_receipt['snapshot_sha256'])
+        self.assertEqual(old['point_count'], 4)
+        comparative = self.root / 'epoch-comparison'
+        self.call('compare', epoch / 'collection', '--output-directory', comparative,
+                  '--point', 'first', 'case-2', '--point', 'fresh', 'case-2',
+                  '--checkpoint', 'residual', '--domain', 'text', '--x-column', 'x',
+                  '--y-column', 'y', '--match-column', 'edge')
+        data = json.loads((comparative / 'comparison.json').read_text())
+        self.assertEqual([x['native_outcome'] for x in data['series']], ['failed', 'passed'])
+        self.assertEqual(len({x['run_id'] for x in data['series']}), 2)
+        self.assertEqual(len({x['parameter_set_id'] for x in data['series']}), 1)
+        self.call('prepare-query', epoch / 'collection', '--output-directory', epoch / 'nested', expected=1)
+        self.call('extend', None, *base, '--request', *admission, expected=1)
+        # Even a freshly pinned forged ancestry must be rejected.
+        receipt_path = moved / 'collection-epoch-receipt.json'
+        forged = json.loads(receipt_path.read_text())
+        forged['parent_index_sha256'] = '0' * 64
+        forged_raw = self.collection['canonical'](forged)
+        receipt_path.write_bytes(forged_raw)
+        self.call('validate-epoch', moved, '--receipt-sha256', hashlib.sha256(forged_raw).hexdigest(), expected=1)
+        self.assertEqual(self.execution['manifest'](self.sources), evidence)
+        self.assertEqual(self.execution['manifest'](snapshot), old_snapshot)
+        self.assertEqual(self.execution['manifest'](self.output), old_index)
+        self.assertEqual(self.calls, before_calls)
+        # A changed historical source must prevent admission as well as
+        # validation; the old offline query snapshot remains readable.
+        old_manifest = self.sources / 'sweep-one' / 'sweep-manifest.json'
+        original = old_manifest.read_bytes()
+        old_manifest.write_bytes(original + b' ')
+        self.call('extend', None, '--index-sha256', parent_pin, '--output-directory',
+                  self.root / 'bad-parent', '--request', *admission, expected=1)
+        self.assertFalse((self.root / 'bad-parent').exists())
+        self.call('validate-epoch', epoch, '--receipt-sha256', receipt['receipt_sha256'], expected=1)
+        self.assertEqual(self.collection['query_index'](snapshot, old_receipt['snapshot_sha256'])['point_count'], 4)
+        old_manifest.write_bytes(original)
+        # Replacing snapshot bytes must not pass even with intact native sources.
+        relocated_db = moved / 'query-snapshot/collection-query.sqlite3'
+        relocated_db.chmod(0o600)
+        receipt_path.write_bytes((epoch / 'collection-epoch-receipt.json').read_bytes())
+        with relocated_db.open('ab') as stream:
+            stream.write(b'changed')
+        self.call('validate-epoch', moved, '--receipt-sha256', receipt['receipt_sha256'], expected=1)
+        tampered = request / 'execution-manifest.json'
+        tampered.write_bytes(tampered.read_bytes() + b' ')
+        self.call('validate-epoch', epoch, '--receipt-sha256', receipt['receipt_sha256'], expected=1)
+        self.call('extend', None, '--index-sha256', parent_pin, '--output-directory',
+                  self.root / 'bad-epoch', '--request', *admission, expected=1)
+        self.assertFalse((self.root / 'bad-epoch').exists())
+
     def test_explorer_empty_query_compatible_with_strict_parsers(self):
         from unittest import mock
         from urllib.parse import parse_qs
@@ -3137,7 +3243,7 @@ class CollectionTests(unittest.TestCase):
         from urllib.parse import urlencode, urlsplit
 
         self.prepare_sources()
-        source_before = self.execution['manifest'](self.sources)
+        source_before = {p.name: self.execution['manifest'](p) for p in self.sources.iterdir()}
         self.call('build', self.catalog_path, '--output-directory', self.output)
         snapshot = self.root / 'snapshot'
         receipt = json.loads(self.call('prepare-query', None, '--output-directory', snapshot).stdout)
@@ -3151,21 +3257,23 @@ class CollectionTests(unittest.TestCase):
         pin = self.execution['approve'](plan_path, project, approval)
         fixture = self.fixture.fixture(self.root / 'new-native-fixture', '4', mismatch=True)
         publication = self.root / 'publications'
-        requests = self.root / 'requests'
+        requests = self.sources / 'requests'
+        epoch = self.root / 'epoch'
         args = [self.tool, 'serve', self.output, '--source-root', self.sources,
                 '--index-sha256', receipt['index_sha256'], '--query-snapshot', snapshot,
                 '--snapshot-sha256', receipt['snapshot_sha256'], '--output-directory', publication,
                 '--execution-approval', approval, '--execution-approval-sha256', pin,
                 '--execution-workspace', project]
         for extra in (['--execution-trusted'], ['--execution-output-directory', requests],
-                      ['--max-executions', '2'], ['--execution-trusted', '--execution-output-directory', publication],
+                      ['--max-executions', '2'], ['--epoch-output-directory', epoch], ['--execution-trusted', '--execution-output-directory', publication],
                       ['--execution-trusted', '--execution-output-directory', self.output / 'nested'],
                       ['--execution-trusted', '--execution-output-directory', requests, '--max-executions', '9']):
             result = run(args + extra)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertFalse(publication.exists())
             self.assertFalse(requests.exists())
-        args += ['--execution-trusted', '--execution-output-directory', requests, '--max-executions', '2']
+        args += ['--execution-trusted', '--execution-output-directory', requests, '--max-executions', '2',
+                 '--epoch-output-directory', epoch]
         # Normal HTTP and broker paths run in a separate process. Substitute
         # only the native invocation with real sealed native fixtures.
         program = """
@@ -3215,6 +3323,8 @@ sys.exit(ns['main'](args))
             self.assertIn('0 / 2 admitted', request()[0])
             self.assertIn('Admissions: 0 / 2', request('executions')[0])
             self.assertEqual(list(requests.iterdir()), [])
+            request('epoch', status=404)
+            request('epoch', {'request': 'unknown'}, status=400)
             request('execute', status=404)
             first = review()
             second = review()
@@ -3257,6 +3367,14 @@ sys.exit(ns['main'](args))
                         self.assertEqual(response.status, 200, response.text()[-1000:])
                         self.assertEqual(response.request.all_headers().get('origin'), origin)
                         self.assertIn('case-2: retained', page.locator('body').inner_text())
+                        page.locator('input[name=request]').check()
+                        with page.expect_response(lambda response: response.request.method == 'POST' and
+                                                  urlsplit(response.url).path == base + 'epoch') as pending:
+                            page.get_by_role('button', name='Create collection epoch').click()
+                        response = pending.value
+                        self.assertEqual(response.status, 200, response.text()[-1000:])
+                        self.assertEqual(response.request.all_headers().get('origin'), origin)
+                        self.assertIn('New collection epoch', page.locator('body').inner_text())
                     finally:
                         browser.close()
             else:
@@ -3266,6 +3384,23 @@ sys.exit(ns['main'](args))
                 request('execute', token, status=400)
             out = requests / 'request-0002'
             record, result = self.execution['validate'](out, pin, second['proposal_sha256'])
+            if not epoch.exists():
+                request('epoch', {'request': record['request_id']}, status=403, origin_header='http://example.org')
+                request('epoch', {'request': [record['request_id'], record['request_id']]}, status=400)
+                request('epoch', {'request': 'unknown'}, status=400)
+                request('epoch', {'request': record['request_id'], 'path': 'arbitrary'}, status=400)
+                self.assertFalse(epoch.exists())
+                page, _ = request('epoch', {'request': record['request_id']})
+                self.assertIn('New collection epoch', page)
+            self.assertIn('New collection epoch', request('epoch')[0])
+            request('epoch', {'request': record['request_id']}, status=400)
+            import hashlib
+            epoch_pin = hashlib.sha256((epoch / 'collection-epoch-receipt.json').read_bytes()).hexdigest()
+            new_receipt = json.loads(self.call('validate-epoch', epoch, '--receipt-sha256', epoch_pin).stdout)
+            self.assertEqual(new_receipt['point_count'], 5)
+            self.assertEqual(new_receipt['parent_index_sha256'], receipt['index_sha256'])
+            self.assertEqual(new_receipt['added_requests'][0]['request_id'], record['request_id'])
+            self.assertIn('4 of 4 points match', request()[0])
             self.assertEqual(record['authorization'], 'local-explorer-confirmation')
             self.assertEqual(result['points'][0]['status'], 'failed')
             self.assertEqual(result['exit_code'], 1)
@@ -3282,7 +3417,8 @@ sys.exit(ns['main'](args))
             self.assertIn('Execution admission limit reached', page)
             request('execute', second, status=400)
             self.assertEqual(list(publication.iterdir()), [])
-            self.assertEqual(self.execution['manifest'](self.sources), source_before)
+            self.assertEqual({name: self.execution['manifest'](self.sources / name)
+                              for name in source_before}, source_before)
             self.assertEqual(self.execution['manifest'](self.output), collection_before)
             self.assertEqual(self.execution['manifest'](snapshot), snapshot_before)
             # V2 envelopes are usable by the existing collection reader.

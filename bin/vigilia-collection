@@ -28,6 +28,7 @@ require = SWEEP['require']
 canonical = EVIDENCE['canonical_json']
 read_bounded = EXECUTION['read_bounded']
 INDEX = 'collection-index.json'
+EPOCH_RECEIPT = 'collection-epoch-receipt.json'
 MAX_SOURCES = 64
 MAX_INDEX_BYTES = 32 * 1024 * 1024
 MAX_MANIFEST_BYTES = 32 * 1024 * 1024
@@ -198,6 +199,93 @@ def validate(directory, root):
     expected = reconcile(stored['catalog'], root)
     require(content == canonical(expected), 'collection index differs from independently validated sources')
     return expected, digest(content)
+
+
+def epoch_prefix(index, count):
+    require(type(count) is int and 1 <= count < len(index['sources']), 'invalid parent source count')
+    return dict(index, catalog=dict(index['catalog'], sources=index['catalog']['sources'][:count]),
+                sources=index['sources'][:count])
+
+
+def epoch_admission(source):
+    request = source['request']
+    require(source['kind'] == 'request' and request is not None and
+            request['schema_version'] == 2, 'new epoch admissions require proposal-bound version-2 requests')
+    row, = source['points']
+    return {'id': source['id'], 'path': source['path'], 'approval_sha256': source['approval_sha256'],
+            'proposal_sha256': request['proposal_sha256'], 'manifest_sha256': source['manifest_sha256'],
+            'request_id': request['request_id'], 'point': row['id'], 'outcome': row['status'],
+            'run_id': row['run_id'], 'parameter_set_id': row['parameter_set_id']}
+
+
+def epoch_receipt(index, parent_count, snapshot_pin):
+    parent = epoch_prefix(index, parent_count)
+    return {'schema_version': 1, 'kind': 'vigilia-collection-epoch',
+            'parent_index_sha256': digest(canonical(parent)), 'parent_source_count': parent_count,
+            'index_sha256': digest(canonical(index)), 'snapshot_sha256': snapshot_pin,
+            'source_count': len(index['sources']),
+            'point_count': sum(len(source['points']) for source in index['sources']),
+            'added_requests': [epoch_admission(source) for source in index['sources'][parent_count:]]}
+
+
+def extend(directory, root, parent_pin, admissions, output):
+    """Append explicitly pinned v2 requests to a new collection and query snapshot."""
+    output = new_destination(output)
+    root = EXECUTION['workspace_root'](root)
+    parent = pinned_collection(directory, parent_pin)
+    require(1 <= len(admissions) <= MAX_SOURCES - len(parent['sources']), 'invalid number of epoch admissions')
+    catalog = dict(parent['catalog'], sources=list(parent['catalog']['sources']))
+    expected = []
+    for source_id, path, approval_pin, proposal_pin, manifest_pin in admissions:
+        require(all(isinstance(pin, str) and EXECUTION['SHA256'].fullmatch(pin)
+                    for pin in (approval_pin, proposal_pin, manifest_pin)), 'epoch admission requires three SHA-256 pins')
+        catalog['sources'].append(dict(id=source_id, kind='request', path=path, approval_sha256=approval_pin))
+        expected.append((proposal_pin, manifest_pin))
+    # Reconcile the ENTIRE expanded catalog, including duplicate native IDs,
+    # then compare its old prefix byte-for-byte against the pinned parent.
+    index = reconcile(catalog, root)
+    count = len(parent['sources'])
+    require(canonical(epoch_prefix(index, count)) == canonical(parent) and digest(canonical(parent)) == parent_pin,
+            'original sources differ from the pinned parent collection')
+    for source, (proposal_pin, manifest_pin) in zip(index['sources'][count:], expected):
+        admission = epoch_admission(source)
+        require(admission['proposal_sha256'] == proposal_pin and admission['manifest_sha256'] == manifest_pin,
+                'new request differs from the independently retained proposal or manifest pin')
+    output.mkdir(mode=0o700)
+    try:
+        collection = output / 'collection'
+        collection.mkdir(mode=0o700)
+        (collection / INDEX).write_bytes(canonical(index))
+        snapshot = prepare_query(collection, root, output / 'query-snapshot')
+        require(snapshot['index_sha256'] == digest(canonical(index)), 'new collection changed during preparation')
+        require(canonical(pinned_collection(directory, parent_pin)) == canonical(parent), 'parent index changed during epoch preparation')
+        receipt = epoch_receipt(index, count, snapshot['snapshot_sha256'])
+        raw = canonical(receipt)
+        (output / EPOCH_RECEIPT).write_bytes(raw)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return dict(receipt, receipt_sha256=digest(raw))
+
+
+def validate_epoch(directory, root, pin):
+    """Validate the independently pinned receipt, reconstructed parent, new evidence and snapshot bytes."""
+    require(isinstance(pin, str) and EXECUTION['SHA256'].fullmatch(pin), 'an independent epoch receipt SHA-256 pin is required')
+    require(directory.is_dir() and not directory.is_symlink() and
+            {p.name for p in directory.iterdir()} == {'collection', 'query-snapshot', EPOCH_RECEIPT},
+            'invalid collection epoch directory')
+    raw, receipt = load_json(directory / EPOCH_RECEIPT, MAX_INDEX_BYTES)
+    require(digest(raw) == pin and raw == canonical(receipt), 'epoch receipt pin or canonical bytes differ')
+    require(isinstance(receipt, dict) and isinstance(receipt.get('snapshot_sha256'), str)
+            and EXECUTION['SHA256'].fullmatch(receipt['snapshot_sha256']), 'invalid epoch receipt')
+    index, index_pin = validate(directory / 'collection', root)
+    expected = epoch_receipt(index, receipt.get('parent_source_count'), receipt['snapshot_sha256'])
+    require(raw == canonical(expected) and receipt['index_sha256'] == index_pin,
+            'epoch receipt differs from reconciled collection or parent prefix')
+    snapshot = query_index(directory / 'query-snapshot', receipt['snapshot_sha256'], limit=1)
+    require(snapshot['index_sha256'] == index_pin and snapshot['source_count'] == receipt['source_count']
+            and snapshot['point_count'] == receipt['point_count'], 'epoch query snapshot metadata differs')
+    return dict(receipt, receipt_sha256=pin)
 
 
 def query_constraints(outcome, parameters, offset, limit):
@@ -998,7 +1086,7 @@ def explorer_select(label, name, choices, current):
 
 class CollectionExplorer:
     def __init__(self, directory, root, index_pin, snapshot, snapshot_pin, output, maximum, approval_path=None, approval_pin=None, workspace=None,
-                 execution_trusted=False, execution_output=None, max_executions=None):
+                 execution_trusted=False, execution_output=None, max_executions=None, epoch_output=None):
         require(type(maximum) is int and 1 <= maximum <= 64, 'max-publications must be in 1..64')
         self.directory = EXECUTION['workspace_root'](directory)
         self.root = EXECUTION['workspace_root'](root)
@@ -1039,6 +1127,16 @@ class CollectionExplorer:
             self.max_executions = 1 if max_executions is None else max_executions
             require(type(self.max_executions) is int and 1 <= self.max_executions <= 8,
                     'max-executions must be in 1..8')
+        self.epoch_output = None
+        self.epoch_result = None
+        if epoch_output is not None:
+            require(self.execution_output is not None, 'epoch creation requires trusted execution provisioning')
+            require(self.execution_output.is_relative_to(self.root),
+                    'session requests must be inside the catalog source root for epoch creation')
+            self.epoch_output = EXECUTION['new_destination'](epoch_output, workspace)
+            require(all(not self.epoch_output.is_relative_to(other) and not other.is_relative_to(self.epoch_output)
+                        for other in (self.output, self.execution_output)),
+                    'epoch, execution and publication destinations must be separate')
 
     def query(self, **filters):
         result = query_index(self.snapshot, self.snapshot_pin, **filters)
@@ -1192,7 +1290,8 @@ class CollectionExplorer:
         raw = self.proposal[1]
         point = json.loads(raw)['point']
         output = self.execution_output / f'request-{len(self.jobs) + 1:04d}'
-        job = {'point': point, 'proposal_sha256': pin, 'path': str(output), 'status': 'admitted'}
+        job = {'point': point, 'proposal_sha256': pin, 'approval_sha256': self.approval[1],
+               'path': str(output), 'status': 'admitted'}
         self.jobs.append(job)
         path, approval_pin, workspace = self.approval
         try:
@@ -1231,8 +1330,65 @@ class CollectionExplorer:
                     body.append('<dt>' + escape(key.replace('_', ' ')) + '</dt><dd><code>' +
                                 escape(str(value)) + '</code></dd>')
             body.append('</dl></section>')
+        if self.epoch_result is not None:
+            body.append(f'<p><a href="{base}epoch">Open new collection epoch receipt</a></p>')
+        elif self.can_extend():
+            body.append(f'<section><h2>Create a separate collection epoch</h2>'
+                        '<p>Select validated retained requests. The current collection and snapshot remain unchanged; '
+                        'no application will be executed.</p>'
+                        f'<form method="post" action="{base}epoch">')
+            for job in self.jobs:
+                if job['status'] == 'retained':
+                    body.append('<label><input type="checkbox" name="request" value="' +
+                                escape(job['request_id'], quote=True) + '">' +
+                                escape(job['point'] + ' — ' + job['outcome'] + ' — ' + job['request_id']) + '</label>')
+            body.append('<button type="submit">Create collection epoch</button></form></section>')
         body.append(f'<p><a href="{base}prepare">Prepare another approved experiment</a></p>')
         return explorer_page('Execution requests', ''.join(body), base)
+
+    def can_extend(self):
+        return (self.epoch_output is not None and self.epoch_result is None and
+                any(job['status'] == 'retained' for job in self.jobs))
+
+    def extend_epoch(self, encoded, base):
+        require(self.can_extend(), 'epoch creation not available or already completed')
+        fields = explorer_fields(encoded, ('request',))
+        selected = fields.get('request', [])
+        require(1 <= len(selected) <= len(self.jobs) and len(set(selected)) == len(selected),
+                'select distinct retained session requests')
+        known = {job['request_id']: job for job in self.jobs if job['status'] == 'retained'}
+        require(all(value in known for value in selected), 'unknown or unvalidated session request')
+        # Preserve admission order. Browser supplies only request identities;
+        # all paths and pins come from independently validated session state.
+        admissions = []
+        for job in self.jobs:
+            if job.get('request_id') in selected:
+                path = Path(job['path']).relative_to(self.root).as_posix()
+                admissions.append(('request-' + job['request_id'], path, job['approval_sha256'],
+                                   job['proposal_sha256'], job['manifest_sha256']))
+        self.epoch_result = extend(self.directory, self.root, self.index_pin, admissions, self.epoch_output)
+        return self.epoch_page(base)
+
+    def epoch_page(self, base):
+        require(self.epoch_result is not None, 'no completed session epoch')
+        receipt = self.epoch_result
+        # The new explorer uses fresh pins and its own private URL. Never
+        # silently switch the original explorer to a different index.
+        command = shlex.join(['automation-workflow', 'documentation', 'collection_serve',
+                              str(self.epoch_output / 'collection'), '--', '--source-root', str(self.root),
+                              '--index-sha256', receipt['index_sha256'], '--query-snapshot',
+                              str(self.epoch_output / 'query-snapshot'), '--snapshot-sha256', receipt['snapshot_sha256'],
+                              '--output-directory', str(self.epoch_output.with_name(self.epoch_output.name + '-publications'))])
+        body = ('<p>The original explorer still uses the previous collection. The new epoch has ' +
+                str(receipt['source_count']) + ' independent sources and ' + str(receipt['point_count']) +
+                ' observations.</p><p>New epoch: <code>' + escape(str(self.epoch_output)) + '</code></p>'
+                '<p>Stop this service and run the following command from the source checkout to explore and compare '
+                'the new and previous observations in a fresh read-only session.</p><pre>' + escape(command) + '</pre>'
+                '<p>Choose matching typed parameters, select old and new completed observations, and publish '
+                'a comparison using explicit checkpoint and coordinate fields. Retain the receipt pin independently.</p>'
+                '<h2>Epoch receipt</h2><pre>' +
+                escape(json.dumps(receipt, ensure_ascii=False, sort_keys=True, indent=2)) + '</pre>')
+        return explorer_page('New collection epoch', body, base)
 
 
     def admit(self):
@@ -1325,7 +1481,7 @@ class CollectionExplorer:
 
 def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output, port=0, maximum=16,
                      approval_path=None, approval_pin=None, workspace=None,
-                     execution_trusted=False, execution_output=None, max_executions=None):
+                     execution_trusted=False, execution_output=None, max_executions=None, epoch_output=None):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     import secrets
     from urllib.parse import urlsplit
@@ -1333,7 +1489,7 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
     require(0 <= port <= 65535, 'invalid loopback port')
     explorer = CollectionExplorer(directory, root, index_pin, snapshot, snapshot_pin, output, maximum,
                                   approval_path, approval_pin, workspace,
-                                  execution_trusted, execution_output, max_executions)
+                                  execution_trusted, execution_output, max_executions, epoch_output)
     base = '/' + secrets.token_urlsafe(32) + '/'
 
     class Handler(BaseHTTPRequestHandler):
@@ -1390,10 +1546,14 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
             elif not post and route.startswith('proposal/') and not url.query and explorer.approval is not None:
                 self.respond(200, explorer.proposal_file(route), 'application/json; charset=utf-8')
             elif not post and route == 'executions' and not url.query and explorer.execution_output is not None:
-                self.respond(200, explorer.executions_page(base))
+                self.respond(200, explorer.executions_page(base),
+                             referrer_policy='same-origin' if explorer.can_extend() else 'no-referrer')
+            elif not post and route == 'epoch' and not url.query and explorer.epoch_result is not None:
+                self.respond(200, explorer.epoch_page(base))
             elif post and (route in ('detail', 'compare') or
                            (route == 'prepare' and explorer.approval is not None) or
-                           (route == 'execute' and explorer.execution_output is not None)) and not url.query:
+                           (route == 'execute' and explorer.execution_output is not None) or
+                           (route == 'epoch' and explorer.epoch_output is not None)) and not url.query:
                 require(not self.headers.get_all('Transfer-Encoding') and
                         self.headers.get_all('Content-Type') == ['application/x-www-form-urlencoded'], 'unsupported form encoding')
                 lengths = self.headers.get_all('Content-Length') or []
@@ -1407,7 +1567,11 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
                     self.respond(200, page, referrer_policy='same-origin' if explorer.review_token else 'no-referrer')
                     return
                 if route == 'execute':
-                    self.respond(200, explorer.authorize_execution(data.decode('ascii'), base))
+                    page = explorer.authorize_execution(data.decode('ascii'), base)
+                    self.respond(200, page, referrer_policy='same-origin' if explorer.can_extend() else 'no-referrer')
+                    return
+                if route == 'epoch':
+                    self.respond(200, explorer.extend_epoch(data.decode('ascii'), base))
                     return
                 operation = explorer.materialize if route == 'detail' else explorer.comparative
                 key, title, pin = operation(data.decode('ascii'))
@@ -1459,6 +1623,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='operation', required=True)
     for operation, description in (
             ('build', 'build a new index from an explicit retained-source catalog'),
+            ('extend', 'append pinned reviewed requests to a new collection epoch and query snapshot'),
+            ('validate-epoch', 'validate a pinned epoch receipt, evidence and query snapshot'),
             ('validate', 'reconcile the index with all original source evidence'),
             ('query', 'list a bounded selection of exact retained point records'),
             ('prepare-query', 'reconcile a collection and create a pinned query snapshot'),
@@ -1477,8 +1643,15 @@ def main(argv=None):
         command.add_argument('catalog' if operation == 'build' else 'directory', type=Path)
         if operation != 'query-index':
             command.add_argument('--source-root', type=Path, required=True, help='root of catalog-relative source paths')
-        if operation in ('build', 'publish', 'compare', 'prepare-query', 'serve'):
+        if operation in ('build', 'publish', 'compare', 'prepare-query', 'serve', 'extend'):
             command.add_argument('--output-directory', type=Path, required=True, help='new directory outside evidence and collections')
+        if operation == 'extend':
+            command.add_argument('--index-sha256', required=True, help='independently retained parent index pin')
+            command.add_argument('--request', nargs=5, action='append', required=True,
+                                 metavar=('ID', 'PATH', 'APPROVAL_PIN', 'PROPOSAL_PIN', 'MANIFEST_PIN'),
+                                 help='exact source ID, source-root-relative request path and independent pins (repeat)')
+        if operation == 'validate-epoch':
+            command.add_argument('--receipt-sha256', required=True, help='independently retained epoch receipt pin')
         if operation in ('query', 'query-index'):
             command.add_argument('--source', help='exact source ID')
             command.add_argument('--outcome', choices=OUTCOMES)
@@ -1521,6 +1694,7 @@ def main(argv=None):
             command.add_argument('--execution-trusted', action='store_true', help='enable explicit browser authorization of reviewed local code (not a sandbox)')
             command.add_argument('--execution-output-directory', type=Path, help='new separate request evidence directory; requires --execution-trusted')
             command.add_argument('--max-executions', type=int, help='maximum one-shot execution admissions (1..8; default 1 when enabled)')
+            command.add_argument('--epoch-output-directory', type=Path, help='optional new separate epoch destination for selected retained session requests')
         if operation == 'compare':
             command.add_argument('--point', nargs=2, action='append', required=True, metavar=('SOURCE', 'POINT'))
             command.add_argument('--checkpoint', required=True)
@@ -1539,6 +1713,11 @@ def main(argv=None):
         if args.operation == 'build':
             index = build(args.catalog, args.source_root, args.output_directory.absolute())
             print(f'Collection indexed: {len(index["sources"])} independent sources; {args.output_directory / INDEX}')
+        elif args.operation == 'extend':
+            receipt = extend(args.directory, args.source_root, args.index_sha256, args.request, args.output_directory.absolute())
+            print(canonical(receipt).decode(), end='')
+        elif args.operation == 'validate-epoch':
+            print(canonical(validate_epoch(args.directory, args.source_root, args.receipt_sha256)).decode(), end='')
         elif args.operation == 'prepare-query':
             receipt = prepare_query(args.directory, args.source_root, args.output_directory.absolute())
             print(canonical(receipt).decode(), end='')
@@ -1558,7 +1737,7 @@ def main(argv=None):
             serve_collection(args.directory, args.source_root, args.index_sha256, args.query_snapshot,
                              args.snapshot_sha256, args.output_directory.absolute(), args.port, args.max_publications,
                              args.execution_approval, args.execution_approval_sha256, args.execution_workspace,
-                             args.execution_trusted, args.execution_output_directory, args.max_executions)
+                             args.execution_trusted, args.execution_output_directory, args.max_executions, args.epoch_output_directory)
         elif args.operation == 'compare':
             output = compare(args.directory, args.source_root, args.output_directory.absolute(), args.point,
                              args.checkpoint, args.domain, args.y_column, args.x_column, args.match_column,
