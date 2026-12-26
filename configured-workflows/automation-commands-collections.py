@@ -21,6 +21,13 @@ _collection_options = {
                     '--parameter': 'NAME TYPE ARGUMENT UNIT; exact typed value, repeat for AND; empty unit if absent',
                     '--search': 'Case-insensitive point record search', '--offset': 'Nonnegative offset',
                     '--limit': 'Maximum rows 1..256 (default 50)'},
+    'detail': {'--source-root': _collection_root,
+               '--index-sha256': 'Independently retained collection index SHA-256 pin (required)',
+               '--source': 'Exact source ID (required)', '--point': 'Exact completed retained point ID (required)',
+               '--cache-directory': 'Existing dedicated cache root outside retained evidence, snapshots and publications',
+               '--publication-sha256': 'Independently retained publication manifest SHA-256 pin (required for reuse)',
+               '--interactive': 'Browser-local retained preview controls',
+               '--media-assets': 'Include retained raster, video and audio assets'},
     'compare': {'--source-root': _collection_root, '--output-directory': _collection_output,
                 '--point': 'SOURCE POINT; repeat for 2..8 distinct exact retained points',
                 '--checkpoint': 'Exact completed comparison checkpoint name',
@@ -44,6 +51,7 @@ _collection_descriptions = {
     'query': 'Read a bounded selection of exact retained point records; no application execution.',
     'prepare_query': 'Reconcile the collection against original evidence and materialize a new pinned SQLite metadata snapshot. Retain the printed JSON pin independently.',
     'query_index': 'Read a bounded page of pinned metadata without reading source evidence. Results describe the reconciled snapshot at preparation time, NOT live validation or execution authorization.',
+    'detail': 'Reconcile only the selected source against a pinned collection and create one retained point publication. Revalidate cached packages against their independently retained manifest pins; retain the emitted JSON receipt.',
     'compare': 'Compare exact consumed benchmark and observed numerical inputs across retained points; display descriptive residuals without computing a verdict.',
     'publish': 'Publish a portable collection overview and optional explicitly selected source details.',
 }
@@ -155,3 +163,14 @@ def documentation_collection_query_index_help(command, argv):
 
 def documentation_collection_query_index_completor(command, argv, analysis):
     return _collection_complete('query_index', argv, analysis)
+
+def documentation_collection_detail(argv):
+    _collection_schedule('detail', argv)
+
+
+def documentation_collection_detail_help(command, argv):
+    return _collection_help('detail')
+
+
+def documentation_collection_detail_completor(command, argv, analysis):
+    return _collection_complete('detail', argv, analysis)

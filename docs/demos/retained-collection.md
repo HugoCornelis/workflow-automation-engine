@@ -93,6 +93,29 @@ fault = data('snapshot-fault-half')
 assert len(fault['points']) == 1 and fault['points'][0]['status'] == 'failed'
 assert fault['index_sha256'] == data('half-amplitude-points')['index_sha256']
 PYTHON
+# Materialize only the selected fault point, not the rest of the sweep.
+# The receipt supplies the independently retained pins in this local demo.
+index_pin=$(python3 -c 'import json; print(json.load(open("query-snapshot-receipt.json"))["index_sha256"])')
+mkdir detail-cache
+vigilia-collection detail collection --source-root "$work" --index-sha256 "$index_pin" \
+    --source fault --point half --cache-directory detail-cache --interactive \
+    > detail-fault-half-receipt.json
+publication_pin=$(python3 -c 'import json; print(json.load(open("detail-fault-half-receipt.json"))["publication_manifest_sha256"])')
+vigilia-collection detail collection --source-root "$work" --index-sha256 "$index_pin" \
+    --source fault --point half --cache-directory detail-cache --interactive \
+    --publication-sha256 "$publication_pin" > detail-fault-half-reused.json
+python3 - <<'PYTHON'
+import json
+from pathlib import Path
+initial = json.loads(Path('detail-fault-half-receipt.json').read_text())
+reused = json.loads(Path('detail-fault-half-reused.json').read_text())
+assert initial['native_outcome'] == 'failed' and not initial['cache_hit'] and reused['cache_hit']
+assert initial['source_validation'] == 'selected-source-reconciled-only'
+assert dict(initial, cache_hit=True) == reused
+PYTHON
+detail_path=$(python3 -c 'import json; print(json.load(open("detail-fault-half-receipt.json"))["directory"])')
+vigilia-validate-publication "$detail_path" --package detail-fault-half.zip
+printf 'On-demand detail publication: %s/index.html\n' "$detail_path"
 vigilia-collection publish collection --source-root "$work" --output-directory collection-publication \
     --interactive --include-source passing --include-source fault --include-source approved-half
 vigilia-validate-publication collection-publication --package collection-publication.zip
@@ -143,6 +166,12 @@ vigilia-collection validate collection --source-root "$work"
    `snapshot-half-page.json` contains one page of the three matching
    points; `snapshot-fault-half.json` selects one exact source/point.
    These describe metadata *at preparation time*, not a fresh validation.
+   Next inspect `detail-fault-half-receipt.json` and
+   `detail-fault-half-reused.json`. The first identifies a freshly
+   published single fault observation; the second has the same cache and
+   manifest identity and `cache_hit: true`. Both independently reconcile
+   only the selected source. Open the receipt's directory/index.html
+   and inspect the native verdict and the selected-source binding.
 5. The collection publication includes three independently generated sweep
    publications. A larger collection can publish the overview alone and
    explicitly include only the selected source detail pages in a new

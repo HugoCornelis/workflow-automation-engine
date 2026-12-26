@@ -45,6 +45,8 @@ targets:
         coordinates, compatible typed parameters and descriptive residuals.
         Use an independently pinned query snapshot to paginate and select
         historical metadata without rereading the original evidence.
+        Materialize exact retained point details on demand, revalidate only the
+        selected source and reuse packages only with an independent pin.
         The collection and comparative views are not new verification or quality gates.
 
       Start from the source checkout after installing the automation

@@ -75,7 +75,7 @@ The signal sweep and approved execution demonstrations execute distinct
 marked sequences of the same sweep document. They prepare their own indexed
 references; neither requires a preceding tutorial or an existing sweep.
 The retained collection demo composes both procedures into a new workspace,
-then indexes and publishes their independent outcomes and creates compatible waveform and spectrum comparisons without executing them again. It also prepares a pinned SQLite query snapshot and demonstrates offline metadata pagination and exact point selection.
+then indexes and publishes their independent outcomes and creates compatible waveform and spectrum comparisons without executing them again. It also prepares a pinned SQLite query snapshot and demonstrates offline metadata pagination and exact point selection. It also materializes one validated observation on demand and verifies pinned cache reuse.
 
 Use `--show` only if a desktop browser is available. If absent, the launcher
 prints the full paths and quoted `xdg-open` commands. A browser error does

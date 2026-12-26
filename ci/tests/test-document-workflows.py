@@ -785,7 +785,8 @@ class CollectionWorkflowTests(unittest.TestCase):
         exec(compile(adapter.read_text(), str(adapter), 'exec'), ns)
         for mode, option in [('build', '--output-directory'), ('validate', '--source-root'),
                              ('query', '--parameter'), ('publish', '--include-source'), ('compare', '--point'),
-                             ('prepare_query', '--output-directory'), ('query_index', '--snapshot-sha256')]:
+                             ('prepare_query', '--output-directory'), ('query_index', '--snapshot-sha256'),
+                             ('detail', '--publication-sha256')]:
             prefix = 'documentation_collection_' + mode
             args = ["catalog path's; $(touch NEVER-CREATED)"]
             if mode != 'query_index':
@@ -1022,6 +1023,16 @@ class DemoNativeTests(unittest.TestCase):
             self.assertEqual(result['matched_points'], 3)
             self.assertEqual(len(result['points']), 1)
             self.assertEqual(result['source_validation'], 'collection-reconciled-at-preparation-only')
+            detail = json.loads((workspace / 'detail-fault-half-receipt.json').read_text())
+            reused = json.loads((workspace / 'detail-fault-half-reused.json').read_text())
+            self.assertEqual(detail['native_outcome'], 'failed')
+            self.assertEqual(detail['index_sha256'], receipt['index_sha256'])
+            self.assertEqual(detail['source_validation'], 'selected-source-reconciled-only')
+            self.assertFalse(detail['cache_hit'])
+            self.assertTrue(reused['cache_hit'])
+            self.assertEqual(detail['publication_manifest_sha256'], reused['publication_manifest_sha256'])
+            self.assertTrue((workspace / 'detail-fault-half.zip').is_file())
+            self.assertTrue((Path(detail['directory']) / 'index.html').is_file())
             for name in ('waveform-comparison', 'spectrum-comparison'):
                 self.assertTrue((workspace / (name + '.zip')).is_file())
                 data = json.loads((workspace / name / 'comparison.json').read_text())
@@ -1066,7 +1077,7 @@ class InstalledAdapterTests(unittest.TestCase):
             points = json.loads(run(sweep_command))['points']
             self.assertEqual([point['id'] for point in points], ['unit', 'half'])
             self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
-            for mode in ('build', 'validate', 'query', 'publish', 'compare', 'prepare_query', 'query_index'):
+            for mode in ('build', 'validate', 'query', 'publish', 'compare', 'prepare_query', 'query_index', 'detail'):
                 self.assertIn('documentation collection_' + mode, workflows)
             collection_command = [launcher, 'documentation', 'collection_build']
             preview = run([*collection_command, '--dry-run', 'catalog.json', '--',
@@ -1086,6 +1097,14 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertIn('bin/vigilia-collection" query-index', preview)
             self.assertNotIn('Running in dry_run', preview)
             self.assertIn('NOT live validation', run([*query_command, '--help']))
+            detail_command = [launcher, 'documentation', 'collection_detail']
+            preview = run([*detail_command, '--dry-run', 'collection', '--',
+                           '--source-root', str(root), '--index-sha256', 'a' * 64, '--source', 'first',
+                           '--point', 'half', '--cache-directory', str(root / 'not-created-cache')])
+            self.assertIn('bin/vigilia-collection" detail', preview)
+            self.assertFalse((root / 'not-created-cache').exists())
+            self.assertNotIn('Running in dry_run', preview)
+            self.assertIn('--publication-sha256', run([*detail_command, '--help']))
             for name in DEMO_NAMES:
                 self.assertIn('demo ' + name, workflows)
             demo_command = [launcher, 'demo', 'signal_sweep']

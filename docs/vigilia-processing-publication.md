@@ -1127,9 +1127,92 @@ sublinear end-to-end retrieval or an incremental refresh service.
 The maximum-cardinality SQL query tests use synthetic metadata to exercise
 pagination and exact matching without fabricating native evidence claims.
 
-D11d.2 will add evidence-validated on-demand detail publication, and D11d.3
-will connect the bounded query and detail operations to a read-only local
-browser interface. Neither depends on authorization to start applications.
+## Evidence-validated on-demand detail publication (D11d.2)
+
+The indexed query identifies retained points without reading original
+evidence. To inspect one point's numerical inputs, comparisons, native
+verdict and retained artifacts, use `vigilia-collection detail` or
+`automation-workflow documentation collection_detail`. This operation
+takes the **collection index** SHA-256 pin, not the SQLite snapshot pin.
+It needs the original evidence of the selected source. It independently
+reconciles the **whole selected sweep or approved request envelope**
+(including the request approval pin) with the exact source record in the
+pinned collection, both before and after preparation or retrieval. It
+does not read the other source directories or claim that they remain
+valid. Use `vigilia-collection validate` for full collection reconciliation.
+
+The operation accepts one exact source/point identity with a completed
+native pass or mismatch. It does not convert an error, timeout,
+interruption or not-run record into a completed comparison. It creates
+one ordinary, portable processing publication with a `detail.json`
+binding and a publication inventory. Native outcomes and consumed
+benchmark bytes are unchanged, including when a mismatch is published.
+No application, comparator or reference derivation is started.
+`--interactive` enables the existing browser-local views, and
+`--media-assets` explicitly includes eligible retained media.
+
+For example, use the workspace of a completed retained collection demo
+(see [the executable demo](demos/retained-collection.md)). Set `work` to
+its absolute path. Create a fresh dedicated cache directory outside
+evidence, indexes, query snapshots and publications:
+
+```bash
+mkdir "$work/exploration-detail-cache"
+index_pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["index_sha256"])' "$work/query-snapshot-receipt.json")
+automation-workflow documentation collection_detail "$work/collection" -- \
+    --source-root "$work" --index-sha256 "$index_pin" --source fault --point half \
+    --cache-directory "$work/exploration-detail-cache" --interactive \
+    > "$work/detail-receipt.json"
+publication_pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["publication_manifest_sha256"])' "$work/detail-receipt.json")
+detail_path=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["directory"])' "$work/detail-receipt.json")
+vigilia-validate-publication "$detail_path"
+xdg-open "$detail_path/index.html"
+```
+
+A newly generated entry reports `cache_hit: false`. Retain its manifest
+pin independently. Repeat the same operation with the same options and
+`--publication-sha256 "$publication_pin"` to retrieve it without
+rendering again. The resulting receipt reports `cache_hit: true`, with
+the same cache key, native run identity and publication manifest digest.
+For example:
+
+```bash
+automation-workflow documentation collection_detail "$work/collection" -- \
+    --source-root "$work" --index-sha256 "$index_pin" --source fault --point half \
+    --cache-directory "$work/exploration-detail-cache" --interactive \
+    --publication-sha256 "$publication_pin" > "$work/detail-reused.json"
+```
+
+The demo also creates, reuses, validates and packages an entry itself
+in its own `detail-cache`; the example above uses a separate directory.
+
+The cache key is a digest of a canonical binding that includes the
+collection index, source and native manifests, exact point and effective
+typed parameters, request pin where applicable, presentation options,
+renderer tool bytes and Python version. A different collection epoch,
+point, tool implementation or presentation mode therefore has a
+different key. It is not a digest of the publication bytes. The separate
+publication-manifest pin binds the publication inventory, including the
+binding and HTML. An existing entry without a separately retained pin,
+a changed entry (even with a regenerated manifest), a missing entry
+requested with a reuse pin, or a changed selected source is refused.
+No entry is silently replaced. An unsuccessful new preparation removes
+only its newly created output directory.
+
+Both pins are integrity anchors, not signatures or authorization. The
+local operator is responsible for retaining the pins independently, using
+a quiescent tree and protecting the cache directory. Cache management and
+eviction are manual; there is no automatic freshness upgrade, execution
+interface, server or claim of point-only evidence scanning. The same
+relative source catalog and pinned collection can be used after
+relocation. The ordinary publication validator checks the resulting
+portable files; it is not a replacement for live selected-source
+reconciliation.
+
+D11d.3 will connect bounded metadata queries and selected detail views
+to a read-only local browser interface. On-demand comparative views and
+cache resource policies remain follow-up work. Neither requires
+authorizing application execution.
 
 ## Scaling parameter-space exploration
 
@@ -1191,7 +1274,7 @@ Further work should distinguish three axes of scalability:
   is not evidence that the full parameter space was covered. Any sampling or
   selection policy must itself be recorded.
 * Presentation: D11c supplies bounded waveform/spectrum and selected numerical-column overlays for explicitly aligned retained observations. Broader distribution views and semantic units/alignment remain follow-up work.
-* Storage and rendering: D11d.1 supplies an independently pinned, indexed metadata snapshot. Extend it with evidence-validated lazy detail loading and a read-only local query service. Do not copy all heavy media
+* Storage and rendering: D11d.1 supplies an independently pinned, indexed metadata snapshot; D11d.2 supplies selected-source-validated lazy single-point detail loading. D11d.3 will add a bounded read-only local query service. Do not copy all heavy media
   into the overview or merge independent assertions into one synthetic report.
 
 Any future quantitative heatmap must distinguish verified passing points, verified mismatches,

@@ -80,15 +80,18 @@ collection overview links to independently published source details.
    query snapshot supports repeated exact point searches and pagination
    without rereading native evidence. It describes preparation-time metadata,
    not a new verification or live integrity check.
-5. Open waveform-comparison and spectrum-comparison. Overlay the three
+5. Inspect the on-demand fault-half detail receipt and its reuse receipt.
+   The same publication is reused only with an independent manifest pin,
+   after revalidating its selected source. Other sources are not checked.
+6. Open waveform-comparison and spectrum-comparison. Overlay the three
    half-amplitude runs using consumed expected and observed input values.
    Inspect descriptive residuals and toggle individual series. The
    waveform uses row ordinals; the spectrum uses exact frequency coordinates.
    Neither view computes a new verification verdict.
 
 The overview never combines independent assertions into a new native report
-or starts an application. Only explicitly included sources have detail
-publications. See docs/demos/retained-collection.md.'''),
+or starts an application. Only explicitly included sources have overview detail
+links; a separate on-demand cache can materialize one selected completed point. See docs/demos/retained-collection.md.'''),
     'approved_execution': (
         'Approved fresh execution of a reviewed parameter configuration',
         'Prepare the independent signal references, fingerprint the reviewed project '

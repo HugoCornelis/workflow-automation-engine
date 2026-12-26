@@ -1570,11 +1570,14 @@ exploration and smoke. D11c passed local acceptance at `a21bdf4`: 38
 focused processing tests, 21 workflow tests, installed integration,
 native collection demo, actual Chromium interaction, installation, manual
 generation, direct comparative exploration, and smoke. Intentional
-mismatches and refusal tests did not cause test failures. D11d.1 adds
-an independently pinned SQLite query snapshot and awaits local acceptance.
-D11d.2 (on-demand details) and D11d.3 (local read-only browser) remain
-planned. D12a and the demo target have passed local acceptance; D12b
-remains planned.
+mismatches and refusal tests did not cause test failures. D11d.1 passed local
+acceptance at `13106cc`: 40 focused processing tests, 21 configured workflow
+tests, installed integration, native collection demo, installation, manual
+generation, direct indexed query exploration and smoke. D11d.2 adds
+selected-source reconciliation and independently pinned single-point
+publication reuse; it awaits local acceptance. D11d.3 (local read-only
+browser) remains planned. D12a and the demo target have passed local
+acceptance; D12b remains planned.
 
 Each increment should be delivered as reviewable Git commits with targeted
 unit/native tests and local smoke acceptance. The regression and full profiles
@@ -1608,7 +1611,7 @@ Keep compatibility fixtures throughout the migration.
 | D11b | Retained experiment collections | Explicit relative catalog, independently reconciled source/point identities, approved request pins, bounded structured queries and selective portable detail publication. |
 | D11c | Comparative retained numerical evidence | Explicit bounded point selection, exact retained comparison inputs, checked coordinates and parameter variations, static and interactive overlays and descriptive residuals, unchanged native outcomes. |
 | D11d.1 | Indexed metadata retrieval | Separate pinned SQLite query snapshot, exact typed/identity filters and bounded pagination; historical metadata, never live verification. |
-| D11d.2 | Evidence-validated on-demand detail publication | Retrieve selected retained artifacts and publish without regenerating all source details; validate applicability and cache identity. |
+| D11d.2 | Evidence-validated on-demand detail publication | Reconcile the selected source envelope against the pinned index; render one completed native point or reuse an independently pinned publication inventory. No claim about other sources or new verdicts. |
 | D11d.3 | Read-only local interactive exploration | Connect indexed queries and selected detail/comparative views to a bounded local service. No application execution. |
 | D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
 | D12b | Authorized browser-triggered execution | Explicitly provisioned service, server-side authorization and validation, job admission and resource quotas, execution isolation; no arbitrary commands from published HTML. |
