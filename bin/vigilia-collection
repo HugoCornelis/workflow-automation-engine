@@ -946,6 +946,321 @@ def compare(directory, root, output, points, checkpoint, domain, y_column,
     return output
 
 
+# Local trusted-operator explorer. It never accepts a project, command,
+# evidence path or output path from HTTP. All retained identities and output
+# locations are bound by the launching CLI; no background execution broker.
+EXPLORER_MAX_FORM = 16 * 1024
+EXPLORER_MAX_PAGE = 8 * 1024 * 1024
+EXPLORER_MAX_PUBLICATION = 32 * 1024 * 1024
+EXPLORER_PAGE_SIZES = (10, 25, 50)
+EXPLORER_ERRORS = SWEEP['INVALID'] + (RecursionError, csv.Error, sqlite3.Error)
+
+
+def explorer_fields(encoded, allowed):
+    from urllib.parse import parse_qs
+    require(len(encoded) <= EXPLORER_MAX_FORM, 'request fields exceed byte limit')
+    fields = parse_qs(encoded, keep_blank_values=True, strict_parsing=True,
+                      max_num_fields=64, encoding='utf-8', errors='strict')
+    require(set(fields) <= set(allowed), 'unknown request field')
+    return fields
+
+
+def explorer_field(fields, name, default=''):
+    values = fields.get(name, [default])
+    require(len(values) == 1, 'repeated scalar request field')
+    return values[0]
+
+
+def explorer_page(title, body, base):
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'">
+<title>{escape(title)}</title><style>
+:root{{font:16px/1.5 system-ui,sans-serif;color:#142536;background:#f6f8fa}}body{{max-width:1280px;margin:2rem auto;padding:0 1.25rem}}h1{{line-height:1.15}}section,form.filters{{background:white;border:1px solid #d5dce3;padding:1rem;margin:1rem 0;border-radius:6px}}fieldset{{border:1px solid #d5dce3;margin:0.6rem 0}}label{{display:inline-flex;flex-direction:column;margin:0.3rem;gap:0.15rem;vertical-align:bottom}}input,select,button{{font:inherit;padding:0.35rem;border:1px solid #778899;border-radius:4px}}button{{background:#174e77;color:white;cursor:pointer}}a{{color:#174e77}}table{{width:100%;border-collapse:collapse;background:white}}th,td{{text-align:left;vertical-align:top;padding:0.65rem;border-bottom:1px solid #d5dce3}}thead{{background:#e8eef3}}code{{overflow-wrap:anywhere}}.scroll{{overflow-x:auto}}.passed{{color:#176037}}.failed,.error{{color:#a12727}}.note{{color:#43586a}}nav{{display:flex;gap:1rem;align-items:center}}@media(max-width:700px){{body{{margin:1rem auto}}}}
+</style></head><body><nav><a href="{base}">Collection explorer</a></nav><h1>{escape(title)}</h1>{body}</body></html>\n'''
+
+
+def explorer_input(label, name, value='', **attrs):
+    return ('<label>' + escape(label) + '<input name="' + escape(name) + '" value="' +
+            escape(value, quote=True) + '" ' + ' '.join(f'{k}="{escape(str(v), quote=True)}"' for k, v in attrs.items()) + '></label>')
+
+
+def explorer_select(label, name, choices, current):
+    return ('<label>' + escape(label) + '<select name="' + escape(name) + '">' + ''.join(
+        f'<option value="{escape(str(value), quote=True)}"' + (' selected' if str(value) == str(current) else '') +
+        f'>{escape(str(caption))}</option>' for value, caption in choices) + '</select></label>')
+
+
+class CollectionExplorer:
+    def __init__(self, directory, root, index_pin, snapshot, snapshot_pin, output, maximum):
+        require(type(maximum) is int and 1 <= maximum <= 64, 'max-publications must be in 1..64')
+        self.directory = EXECUTION['workspace_root'](directory)
+        self.root = EXECUTION['workspace_root'](root)
+        self.snapshot = EXECUTION['workspace_root'](snapshot)
+        self.index_pin, self.snapshot_pin = index_pin, snapshot_pin
+        index = pinned_collection(self.directory, index_pin)
+        self.sources = [entry['id'] for entry in index['sources']]
+        self.query(limit=1)
+        self.output = new_destination(output)
+        self.maximum = maximum
+        # Pins are retained independently of the files served, for this
+        # session only. A restart always takes a new empty destination.
+        self.details, self.publications = {}, {}
+
+    def query(self, **filters):
+        result = query_index(self.snapshot, self.snapshot_pin, **filters)
+        require(result['index_sha256'] == self.index_pin, 'query snapshot belongs to a different collection index')
+        return result
+
+    def page(self, encoded, base):
+        from urllib.parse import urlencode
+        names = ('source', 'outcome', 'search', 'point', 'run_id', 'parameter_set_id', 'offset', 'limit')
+        typed = tuple(f'{part}{i}' for i in range(1, 4) for part in ('name', 'kind', 'argument', 'unit'))
+        fields = explorer_fields(encoded, names + typed)
+        values = {name: explorer_field(fields, name) for name in names + typed}
+        require(all(len(value.encode('utf-8')) <= 4096 for value in values.values()), 'request value too long')
+        offset, limit = int(values['offset'] or 0), int(values['limit'] or 25)
+        require(0 <= offset <= MAX_SOURCES * SWEEP['MAX_RUNS'] and limit in EXPLORER_PAGE_SIZES, 'invalid page offset or size')
+        parameters = []
+        for i in range(1, 4):
+            row = tuple(values[f'{part}{i}'] for part in ('name', 'kind', 'argument', 'unit'))
+            if any(row):
+                require(row[0] and row[1], 'parameter name and type are required')
+                parameters.append(row)
+        result = self.query(source=values['source'] or None, outcome=values['outcome'] or None,
+                            search=values['search'], point=values['point'] or None, run_id=values['run_id'] or None,
+                            parameter_set_id=values['parameter_set_id'] or None, parameters=parameters,
+                            offset=offset, limit=limit)
+        out = ['<p class="note">Historical metadata from the pinned query snapshot; not live evidence validation or a quality gate. Detail requests revalidate only the selected source. Comparisons reconcile the entire collection. No application execution.</p>',
+               '<details><summary>Integrity identities and session limits</summary><p>Collection index: <code>',
+               escape(self.index_pin), '</code><br>Query snapshot: <code>', escape(self.snapshot_pin),
+               f'</code><br>Publications in this session: {len(self.publications)} / {self.maximum}. Up to 32 MiB retained per publication. Media assets are not served.</p></details>',
+               f'<form class="filters" method="get" action="{base}"><h2>Find retained observations</h2>',
+               explorer_input('Search', 'search', values['search'], maxlength=4096),
+               explorer_select('Source', 'source', [('', 'All sources')] + [(s, s) for s in self.sources], values['source']),
+               explorer_select('Outcome', 'outcome', [('', 'All outcomes')] + [(s, s) for s in OUTCOMES], values['outcome']),
+               explorer_input('Exact point (requires source)', 'point', values['point']),
+               explorer_input('Native run ID', 'run_id', values['run_id']),
+               explorer_input('Parameter-set ID', 'parameter_set_id', values['parameter_set_id']),
+               '<fieldset><legend>Exact typed parameter filters (AND)</legend>']
+        for i in range(1, 4):
+            out.extend((explorer_input(f'Parameter {i}', f'name{i}', values[f'name{i}']),
+                        explorer_select('Type', f'kind{i}', [('', 'Select type')] + [(s, s) for s in ('integer', 'number', 'boolean', 'enum', 'string')], values[f'kind{i}']),
+                        explorer_input('Argument', f'argument{i}', values[f'argument{i}']),
+                        explorer_input('Unit (empty if absent)', f'unit{i}', values[f'unit{i}']), '<br>'))
+        out.extend(('</fieldset>', explorer_select('Rows per page', 'limit', [(s, s) for s in EXPLORER_PAGE_SIZES], limit),
+                    '<button type="submit">Search</button> <a href="' + base + '">Reset</a></form>',
+                    f'<h2>Retained observations</h2><p id="matches">{result["matched_points"]} of {result["point_count"]} points match; offset {offset}, showing {len(result["points"])}.</p>'))
+        def page_link(new_offset, caption):
+            params = {name: value for name, value in values.items() if value and name != 'offset'}
+            params.update(offset=new_offset, limit=limit)
+            return f'<a href="{base}?{escape(urlencode(params), quote=True)}">{caption}</a>'
+        out.append('<nav>' + (page_link(max(0, offset-limit), 'Previous page') if offset else '') +
+                   (page_link(offset+limit, 'Next page') if offset+limit < result['matched_points'] else '') + '</nav>')
+        out.append('<div class="scroll"><table><thead><tr><th>Compare</th><th>Source / point</th><th>Original outcome</th><th>Effective parameters</th><th>Native identities</th><th>Details</th></tr></thead><tbody>')
+        for point in result['points']:
+            identity = escape(point['source'] + '/' + point['id'], quote=True)
+            complete = point['status'] in ('passed', 'failed')
+            params = '<br>'.join(escape(name) + ': <code>' + escape(item['type'] + ' ' + json.dumps(item['argument'], ensure_ascii=False)) + '</code> ' + escape(item['unit']) for name, item in point['effective'].items())
+            out.extend(('<tr><td>' + (f'<input type="checkbox" form="compare" name="observation" value="{identity}" aria-label="Compare {identity}">' if complete else '—') + '</td>',
+                        f'<th scope="row">{identity}</th><td class="{escape(point["status"])}">{escape(point["status"])}</td><td>{params or "No accepted inspection"}</td>',
+                        '<td>Run: <code>' + escape(point['run_id'] or '—') + '</code><br>Parameter set: <code>' + escape(point['parameter_set_id'] or '—') + '</code></td>',
+                        f'<td><form method="post" action="{base}detail"><button name="observation" value="{identity}">Open detail</button></form></td></tr>' if complete else '<td>Not available</td></tr>'))
+        out.extend(('</tbody></table></div>', f'<form id="compare" method="post" action="{base}compare"><section><h2>Compare selected observations</h2>',
+                    '<p>Choose 2–8 completed observations on this page. Specify exact recorded comparison fields; no interpolation or new verdict.</p>',
+                    explorer_input('Checkpoint', 'checkpoint', required='required'), explorer_input('Domain', 'domain', required='required'),
+                    explorer_input('Y column', 'y_column', required='required'),
+                    explorer_select('Alignment', 'alignment', [('', 'Choose alignment'), ('row', 'Row ordinal'), ('column', 'Coordinate column')], ''),
+                    explorer_input('X column (coordinate alignment)', 'x_column'),
+                    explorer_input('Additional match columns (comma-separated)', 'match_columns'),
+                    explorer_input('Allowed varied parameters (comma-separated)', 'vary'),
+                    explorer_input('X unit label', 'x_unit'), explorer_input('Y unit label', 'y_unit'),
+                    '<button type="submit">Publish comparison</button></section></form>'))
+        return explorer_page('Retained collection', ''.join(out), base)
+
+    def admit(self):
+        require(len(self.publications) < self.maximum, 'session publication limit reached; start a new session with a new output directory')
+
+    def register(self, path, pin, data_file):
+        manifest_path = path / PUBLICATION['MANIFEST']
+        raw = read_bounded(manifest_path, MAX_MANIFEST_BYTES)
+        require(digest(raw) == pin, 'publication manifest pin mismatch')
+        manifest = SWEEP['PROCESSING']['parse'](raw.decode('utf-8'))
+        files = {entry['path']: entry for entry in manifest['files']}
+        require(set(files) == {'index.html', data_file}, 'unsupported session publication files')
+        require(len(raw) + sum(entry['size'] for entry in files.values()) <= EXPLORER_MAX_PUBLICATION,
+                'publication exceeds session byte limit')
+        require(PUBLICATION['validate'](path) == manifest, 'publication validation failed')
+        self.publications[path.name] = (path, pin, files)
+
+    def select(self, fields):
+        pairs = [tuple(value.split('/')) for value in fields.get('observation', [])]
+        require(all(len(pair) == 2 and all(SWEEP['POINT'].fullmatch(value) for value in pair) for pair in pairs), 'invalid observation ID')
+        return pairs
+
+    def materialize(self, encoded):
+        fields = explorer_fields(encoded, ('observation',))
+        pairs = self.select(fields)
+        require(len(pairs) == 1, 'select one completed observation')
+        pair = pairs[0]
+        prior = self.details.get(pair)
+        if prior is None:
+            self.admit()
+        receipt = detail(self.directory, self.root, self.index_pin, *pair, self.output, True,
+                         publication_pin=prior['publication_manifest_sha256'] if prior else None)
+        path = Path(receipt['directory'])
+        if prior is None:
+            try:
+                self.register(path, receipt['publication_manifest_sha256'], DETAIL_FILE)
+            except BaseException:
+                shutil.rmtree(path)
+                raise
+        else:
+            require(receipt == dict(prior, cache_hit=True), 'unexpected session detail identity')
+        self.details[pair] = receipt
+        return path.name, 'Reused pinned publication' if receipt['cache_hit'] else 'Generated detail publication', receipt['publication_manifest_sha256']
+
+    def comparative(self, encoded):
+        import secrets
+        fields = explorer_fields(encoded, ('observation', 'checkpoint', 'domain', 'y_column', 'alignment',
+                                           'x_column', 'match_columns', 'vary', 'x_unit', 'y_unit'))
+        pairs = self.select(fields)
+        require(2 <= len(pairs) <= MAX_COMPARE_POINTS and len(set(pairs)) == len(pairs), 'choose 2..8 distinct observations')
+        self.admit()
+        get = lambda name: explorer_field(fields, name)
+        checkpoint, domain, y_column = (get(name) for name in ('checkpoint', 'domain', 'y_column'))
+        alignment, x_column = get('alignment'), get('x_column')
+        require(checkpoint and domain and y_column and ((alignment == 'row' and not x_column) or
+                (alignment == 'column' and x_column)), 'specify checkpoint, domain, y column and consistent alignment')
+        split = lambda name: [item.strip() for item in get(name).split(',') if item.strip()]
+        # The existing comparison contract reconciles the entire collection.
+        # Check the session's independently pinned epoch before and after.
+        pinned_collection(self.directory, self.index_pin)
+        path = self.output / ('comparison-' + secrets.token_hex(16))
+        compare(self.directory, self.root, path, pairs, checkpoint, domain, y_column,
+                x_column or None, split('match_columns'), split('vary'), get('x_unit'), get('y_unit'), True)
+        try:
+            _, data = load_json(path / 'comparison.json', EXPLORER_MAX_PUBLICATION)
+            require(data['collection_sha256'] == self.index_pin, 'comparison belongs to a different collection index')
+            pinned_collection(self.directory, self.index_pin)
+            pin = digest(read_bounded(path / PUBLICATION['MANIFEST'], MAX_MANIFEST_BYTES))
+            self.register(path, pin, 'comparison.json')
+        except BaseException:
+            shutil.rmtree(path)
+            raise
+        return path.name, 'Generated comparative publication', pin
+
+    def file(self, key, name):
+        require(key in self.publications, 'unknown session publication')
+        path, pin, files = self.publications[key]
+        require(path.is_dir() and not path.is_symlink() and
+                {p.name for p in path.iterdir()} == set(files) | {PUBLICATION['MANIFEST']}, 'publication inventory changed')
+        manifest = read_bounded(path / PUBLICATION['MANIFEST'], MAX_MANIFEST_BYTES)
+        require(digest(manifest) == pin, 'session publication manifest pin mismatch')
+        if name == PUBLICATION['MANIFEST']:
+            return manifest, 'application/json; charset=utf-8'
+        require(name in files, 'unknown session publication file')
+        entry = files[name]
+        content = read_bounded(path / name, EXPLORER_MAX_PUBLICATION)
+        require(len(content) == entry['size'] and digest(content) == entry['sha256'], 'session publication file changed')
+        return content, 'text/html; charset=utf-8' if name == 'index.html' else 'application/json; charset=utf-8'
+
+
+def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output, port=0, maximum=16):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import secrets
+    from urllib.parse import urlsplit
+
+    require(0 <= port <= 65535, 'invalid loopback port')
+    explorer = CollectionExplorer(directory, root, index_pin, snapshot, snapshot_pin, output, maximum)
+    base = '/' + secrets.token_urlsafe(32) + '/'
+
+    class Handler(BaseHTTPRequestHandler):
+        # Serial requests, short idle socket timeout, limited form size.
+        timeout = 5
+        def log_message(self, *args):
+            pass  # Never log the bearer URL or query values.
+
+        def respond(self, status, content, mime='text/html; charset=utf-8'):
+            if isinstance(content, str):
+                content = content.encode('utf-8')
+            if len(content) > EXPLORER_MAX_PUBLICATION:
+                status, content, mime = 413, b'Response exceeds session byte limit', 'text/plain; charset=utf-8'
+            self.send_response(status)
+            for name, value in (('Content-Type', mime), ('Content-Length', str(len(content))),
+                                ('Cache-Control', 'no-store'), ('Referrer-Policy', 'no-referrer'),
+                                ('X-Content-Type-Options', 'nosniff'), ('X-Frame-Options', 'DENY'),
+                                ('Cross-Origin-Resource-Policy', 'same-origin'),
+                                ('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")):
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(content)
+
+        def dispatch(self, post):
+            host = f'127.0.0.1:{self.server.server_port}'
+            origin = 'http://' + host
+            # A random bearer path plus strict Host and Origin checks block
+            # cross-site requests and DNS rebinding. Not user authentication.
+            if (self.headers.get_all('Host') != [host] or len(self.path) > EXPLORER_MAX_FORM
+                    or self.headers.get('Sec-Fetch-Site') == 'cross-site'
+                    or (post and self.headers.get_all('Origin') != [origin])
+                    or (not post and self.headers.get('Origin') not in (None, origin))):
+                self.respond(403, b'Local explorer request refused', 'text/plain')
+                return
+            url = urlsplit(self.path)
+            if url.scheme or url.netloc or url.fragment or not url.path.startswith(base):
+                self.respond(404, b'Not found', 'text/plain')
+                return
+            route = url.path[len(base):]
+            if not post and route == '':
+                page = explorer.page(url.query, base)
+                require(len(page.encode('utf-8')) <= EXPLORER_MAX_PAGE, 'query page exceeds response limit')
+                self.respond(200, page)
+            elif post and route in ('detail', 'compare') and not url.query:
+                require(not self.headers.get_all('Transfer-Encoding') and
+                        self.headers.get_all('Content-Type') == ['application/x-www-form-urlencoded'], 'unsupported form encoding')
+                lengths = self.headers.get_all('Content-Length') or []
+                require(len(lengths) == 1 and re.fullmatch(r'[0-9]{1,6}', lengths[0]), 'invalid form length')
+                length = int(lengths[0])
+                require(0 < length <= EXPLORER_MAX_FORM, 'form exceeds byte limit')
+                data = self.rfile.read(length)
+                require(len(data) == length, 'incomplete form body')
+                operation = explorer.materialize if route == 'detail' else explorer.comparative
+                key, title, pin = operation(data.decode('ascii'))
+                self.respond(200, explorer_page(title, f'<p>Publication manifest: <code>{escape(pin)}</code></p><p><a href="{base}publication/{key}/index.html">Open retained publication</a></p><p class="note">This package records validation at preparation or retrieval time, not an ongoing live check. No new verification was performed.</p>', base))
+            elif not post and route.startswith('publication/') and not url.query:
+                parts = route.split('/')
+                require(len(parts) == 3, 'unknown publication route')
+                content, mime = explorer.file(parts[1], parts[2])
+                self.respond(200, content, mime)
+            else:
+                self.respond(404, b'Not found', 'text/plain')
+
+        def handle_request(self, post):
+            try:
+                self.dispatch(post)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                pass
+            except EXPLORER_ERRORS + (UnicodeError,) as error:
+                self.respond(400, explorer_page('Request refused', '<p>' + escape(str(error)[:1024]) + '</p>', base))
+
+        def do_GET(self):
+            self.handle_request(False)
+
+        def do_POST(self):
+            self.handle_request(True)
+
+    # No externally configurable host, TLS proxy or multi-user execution.
+    with HTTPServer(('127.0.0.1', port), Handler) as server:
+        explorer.output.mkdir(mode=0o700)
+        print(f'Collection explorer: http://127.0.0.1:{server.server_port}{base}', flush=True)
+        print(f'Session publications retained in {explorer.output}; stop with Ctrl-C.', flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='operation', required=True)
@@ -957,7 +1272,8 @@ def main(argv=None):
             ('query-index', 'query pinned snapshot metadata without reading source evidence'),
             ('publish', 'publish an index with optional selected detail publications'),
             ('detail', 'publish or reuse one revalidated retained point on demand'),
-            ('compare', 'publish aligned retained numerical comparison inputs')):
+            ('compare', 'publish aligned retained numerical comparison inputs'),
+            ('serve', 'explore pinned retained metadata and publications on loopback')):
         command = commands.add_parser(operation, help=description, allow_abbrev=False)
         if operation == 'prepare-query':
             command.description = ('Reconcile original evidence before and after creating a new SQLite '
@@ -968,7 +1284,7 @@ def main(argv=None):
         command.add_argument('catalog' if operation == 'build' else 'directory', type=Path)
         if operation != 'query-index':
             command.add_argument('--source-root', type=Path, required=True, help='root of catalog-relative source paths')
-        if operation in ('build', 'publish', 'compare', 'prepare-query'):
+        if operation in ('build', 'publish', 'compare', 'prepare-query', 'serve'):
             command.add_argument('--output-directory', type=Path, required=True, help='new directory outside evidence and collections')
         if operation in ('query', 'query-index'):
             command.add_argument('--source', help='exact source ID')
@@ -999,6 +1315,13 @@ def main(argv=None):
             command.add_argument('--publication-sha256', help='independently retained publication manifest pin, required for reuse')
             command.add_argument('--interactive', action='store_true')
             command.add_argument('--media-assets', action='store_true')
+        if operation == 'serve':
+            command.description = 'Start a bounded read-only local explorer. No application execution. Stop with Ctrl-C.'
+            command.add_argument('--index-sha256', required=True, help='independently retained collection index byte pin')
+            command.add_argument('--query-snapshot', type=Path, required=True, help='prepared SQLite query snapshot directory')
+            command.add_argument('--snapshot-sha256', required=True, help='independently retained snapshot byte pin')
+            command.add_argument('--port', type=int, default=0, help='IPv4 loopback port (0 selects a free port)')
+            command.add_argument('--max-publications', type=int, default=16, help='maximum retained session publications (1..64)')
         if operation == 'compare':
             command.add_argument('--point', nargs=2, action='append', required=True, metavar=('SOURCE', 'POINT'))
             command.add_argument('--checkpoint', required=True)
@@ -1032,6 +1355,9 @@ def main(argv=None):
             receipt = detail(args.directory, args.source_root, args.index_sha256, args.source, args.point,
                              args.cache_directory, args.interactive, args.media_assets, args.publication_sha256)
             print(canonical(receipt).decode(), end='')
+        elif args.operation == 'serve':
+            serve_collection(args.directory, args.source_root, args.index_sha256, args.query_snapshot,
+                             args.snapshot_sha256, args.output_directory.absolute(), args.port, args.max_publications)
         elif args.operation == 'compare':
             output = compare(args.directory, args.source_root, args.output_directory.absolute(), args.point,
                              args.checkpoint, args.domain, args.y_column, args.x_column, args.match_column,

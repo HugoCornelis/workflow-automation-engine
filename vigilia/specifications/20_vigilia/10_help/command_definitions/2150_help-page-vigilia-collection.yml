@@ -5,13 +5,13 @@ command_tests:
     exit_code: 0
     read: |
       usage: vigilia-collection [-h]
-                                {build,validate,query,prepare-query,query-index,publish,detail,compare}
+                                {build,validate,query,prepare-query,query-index,publish,detail,compare,serve}
                                 ...
 
       Index and explore independent retained sweeps and approved execution requests.
 
       positional arguments:
-        {build,validate,query,prepare-query,query-index,publish,detail,compare}
+        {build,validate,query,prepare-query,query-index,publish,detail,compare,serve}
           build               build a new index from an explicit retained-source
                               catalog
           validate            reconcile the index with all original source evidence
@@ -26,6 +26,8 @@ command_tests:
           detail              publish or reuse one revalidated retained point on
                               demand
           compare             publish aligned retained numerical comparison inputs
+          serve               explore pinned retained metadata and publications on
+                              loopback
 
       options:
         -h, --help            show this help message and exit
