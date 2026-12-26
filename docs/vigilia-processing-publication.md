@@ -795,3 +795,69 @@ publications and native reports are not modified.
 
 See the [local execution contract](vigilia-processing-pipelines.md#520-d12a-approved-local-execution-requests)
 for staging, authorization and trust limitations.
+
+## Scaling parameter-space exploration
+
+The portable sweep overview currently renders all retained points in one HTML
+table, uses one exact discrete selector for each effective typed parameter,
+and eagerly generates a native detail page for each independently verified
+pass or mismatch. This is intentionally a small-sweep design. The execution
+plan limits a sweep to at most 64 points; increasing that bound alone does
+not solve the navigation, execution cost or evidence storage problems.
+
+The product of axis cardinalities is the number of configurations in an
+unconstrained Cartesian grid. For 20, 10, 15 and 5 values on four axes, that
+is 15,000 points. A computationally expensive application may require a
+bounded experimental design long before the browser reaches its limits.
+Prefer explicit named sets or bounded grids today. Review independent
+references for applicable configurations and keep each sweep's native reports
+and its aggregate identity intact.
+
+Future work should distinguish three axes of scalability:
+
+* Planning: constrained combinations, reviewed sampling/experimental designs,
+  incremental exploration, and bounded admission. A set of observed points
+  is not evidence that the full parameter space was covered. Any sampling or
+  selection policy must itself be recorded.
+* Presentation: searchable, sortable and paginated rows, faceted exact typed
+  filters, numeric range filters with declared units, two-axis heatmaps with
+  additional fixed/faceted dimensions, and comparative waveform/spectrum/
+  distribution plots for explicitly selected compatible observations.
+* Storage and rendering: a separate validated catalog index referencing each
+  native run and source manifest, batched or lazy detail loading, and
+  independent validation of referenced artifacts. Do not copy all heavy media
+  into the overview or merge independent assertions into one synthetic report.
+
+A heatmap must distinguish verified passing points, verified mismatches,
+execution errors, refused/not-run points and combinations never present in
+the catalog. Multiple observations at one projected coordinate must either
+remain individually inspectable or use an explicitly described aggregation;
+do not silently choose the nearest value or interpolate a verification
+verdict. A range filter restricts the observed points; it never creates
+a new configuration or changes original totals. Comparative plots need
+compatible domains, units and reference identities and must disclose any
+resampling rather than imply equivalence.
+
+Retain two complementary publication modes:
+
+* Portable, offline HTML and archives for bounded experiments, documentation,
+  reviews and evidence sharing, with a meaningful static fallback.
+* Locally served indexed collections for larger experiments (future), with
+  pagination and on-demand artifact retrieval. A collection relates sealed
+  sweeps and requests; it does not change their original outcomes, run IDs
+  or approval boundaries. The index must be independently reconcilable to the
+  source evidence and cannot substitute for validating it.
+
+A read-only index and larger-scale presentation are independent of
+browser-triggered execution. New configurations require an explicit D12
+authorization request, applicable independently prepared references, job and
+resource limits, and fresh native verification evidence. Do not raise the
+current sweep cap, add network capabilities to static HTML, or automatically
+expand an approved catalog merely to support a more capable viewer.
+
+The [demo target](demos/README.md) provides the small deterministic reference
+example for these invariants. It teaches the difference between selecting
+observed values, combining values that were never verified together, and
+explicitly starting a separate approved execution. Larger-scale indexing
+and comparative exploration are proposed follow-up work, not functionality
+of the current demo.

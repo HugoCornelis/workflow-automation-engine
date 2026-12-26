@@ -1391,6 +1391,24 @@ same native CLI, preserve exit statuses and provide help, completion and
 literal dry-run. A separately validated request's nested sweep can be
 published with D11. See the [signal tutorial exercise](tutorials/signal-processing-verification.md#optional-approved-local-execution-d12a).
 
+D12a passed the 30 focused evidence/processing/publication tests, 14 workflow
+tests, both native integration tests, the installed adapter test, eight
+tutorial inventories, installation and the smoke profile at `e4bfa21`.
+
+The [demo target](demos/README.md) introduces process knowledge, product
+knowledge and the verified publication lifecycle through reusable reviewed
+procedures, with the target documentation and operation help included by
+`automation-workflow builtin manual demo`. The signal sweep demonstration
+prepares its independent indexed references, runs passing and faulty
+sweeps and produces two read-only publications. A separate demo requests
+an approved point from a fresh workspace. All original native evidence
+remains independent.
+
+The [scaling roadmap](vigilia-processing-publication.md#scaling-parameter-space-exploration)
+identifies a future indexed collection and multidimensional exploration
+layer. It is not a request to increase the sweep execution cap or bypass
+reviewed reference applicability.
+
 D12b remains a separate future increment. Before a browser can request a
 new run, a service needs explicit operator provisioning, independent
 server-side catalog enforcement, origin/CSRF protection and authentication

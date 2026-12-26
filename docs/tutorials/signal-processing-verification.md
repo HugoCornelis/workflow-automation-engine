@@ -403,6 +403,15 @@ review its applicable reference using the same parameters.
 
 ## Optional: parameter sweep (D10c)
 
+For a self-contained demonstration that prepares both indexed references and
+publishes the passing and faulty sweeps, use the [signal sweep demo](../demos/signal-parameter-sweep.md):
+
+```bash
+automation-workflow demo signal_sweep -- --trusted --show
+```
+
+The following exercise remains useful for studying the commands individually.
+
 Continue in the disposable D10b exercise workspace after `verify_configuration
 unit 1 4` and `verify_configuration half 0.5 8` have independently derived and
 validated both reference configurations. The checked-in `sweep.json` declares

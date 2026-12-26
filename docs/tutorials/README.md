@@ -105,3 +105,10 @@ After completing the signal tutorial's optional D10a/D10b exercises,
 using independently prepared references. This separate optional exercise retains
 one native verification report per configuration; the four-stage tutorial
 launcher remains unchanged.
+
+For a self-contained introduction to the parameter sweep exploration, use
+the [demo target](../demos/README.md): `automation-workflow demo signal_sweep
+-- --trusted --show`. It performs the reference setup and both sweeps
+without requiring any preceding optional tutorial steps. The demo target
+also provides launchers for the existing three processing tutorials and
+the integrated engineering example.

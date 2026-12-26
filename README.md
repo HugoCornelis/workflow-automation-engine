@@ -177,6 +177,19 @@ Already comfortable with the introductory examples? Start with a short technical
 
 Launch the three processing exercises using the [named tutorial workflows](docs/tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow), with retained results, stage selection and optional browser opening.
 
+The [demonstration catalog](docs/demos/README.md) provides self-contained
+engineering and publication demonstrations through the automation configuration:
+
+```bash
+automation-workflow demo signal_sweep -- --trusted --show
+automation-workflow builtin manual demo
+```
+
+Review the corresponding procedure first. The sweep demonstration prepares
+its own indexed references, executes passing and intentionally failing sweeps
+and retains both validated interactive publications in a fresh workspace.
+
+
 Each tutorial links to reference material and existing implementations for deeper exploration. The marked local examples are continuously verified in the smoke and regression profiles; optional remote, container and live AI examples are not executed by those tutorials.
 
 ## AI-assisted engineering
