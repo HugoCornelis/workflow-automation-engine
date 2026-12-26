@@ -54,6 +54,13 @@ not the demo. Explore the resulting publications as follows:
 5. Open the fault publication. Both points have verified mismatches.
    Filtering does not alter source totals, verdicts or the quality gate.
 
+Reset the filters and choose Explore outcome matrix. Select application.amplitude
+and processing.histogram-bins as the axes: two cells contain recorded
+points and two have no accepted point. Search, exact facets with counts,
+inclusive numeric ranges, sorting and pagination restrict the retained view.
+Filtered-out points and mixed outcomes remain distinct from absent
+coordinates. No new application execution takes place.
+
 See docs/demos/signal-parameter-sweep.md for the executable procedure.
 The two completed publications and ZIP archives are retained in the
 workspace. With --show, only the passing publication opens automatically;
@@ -100,7 +107,7 @@ def _demo_help(name, command):
             'workspace. Review the procedure before authorizing it.\n\n'
             'Synopsis (use --dry-run before the separator to preview without execution):\n\n'
             '.. code-block:: bash\n\n'
-            f'    {command} -- --trusted\n\n'
+            f'    automation-workflow demo {name} -- --trusted\n\n'
             'Options after the separator:\n\n'
             + '\n'.join(f'* ``{key}``: {value}' for key, value in _demo_options(name).items()) + '\n')
 

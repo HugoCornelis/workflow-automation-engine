@@ -1305,6 +1305,28 @@ The [optional signal exercise](tutorials/signal-processing-verification.md#optio
 uses the two already retained sweeps. Browser-triggered execution, if desired,
 requires the distinct D12 authorized execution contract.
 
+#### D11a: bounded faceted exploration and outcome projection
+
+The optional sweep explorer adds case-insensitive row search, contextual
+exact typed facets, compatible numeric ranges, sorting and pagination.
+Numeric ranges use publisher-calculated decimal ranks, not JavaScript
+floating-point parsing; unit/type-incompatible values retain exact
+selection only. The table keeps all planned rows, including missing
+effective values, and the original source totals and verdicts are immutable.
+
+A two-axis outcome matrix projects accepted effective values, distinguishing
+absent accepted coordinates, filtered-out existing points, and individual
+recorded outcomes. Multiple points at the same coordinate stay separate;
+there is no synthetic verdict. The full table remains available without
+JavaScript. The matrix refuses projections above 256 cells until the user
+narrows the axes. Verified detail links are copied from the original table,
+not constructed from filter input.
+
+D11a does not change planning, parameter-set selection, approvals, execution
+or evidence validation. The 64-point sweep cap remains. A multi-sweep index,
+lazy detail retrieval and domain-compatible comparative numerical plots
+are separate future contracts. See the [bounded explorer guide](vigilia-processing-publication.md#bounded-retained-point-explorer-d11a).
+
 ### 5.20. D12a: approved local execution requests
 
 D11 is deliberately read-only. D12a adds a local operator interface, not a
@@ -1402,11 +1424,13 @@ procedures, with the target documentation and operation help included by
 prepares its independent indexed references, runs passing and faulty
 sweeps and produces two read-only publications. A separate demo requests
 an approved point from a fresh workspace. All original native evidence
-remains independent.
+remains independent. The demo increment at `af7c07d` passed 19 focused
+configuration tests, the installed adapter and native demo tests, installation,
+manual generation, direct demonstration exploration and the smoke profile.
 
 The [scaling roadmap](vigilia-processing-publication.md#scaling-parameter-space-exploration)
-identifies a future indexed collection and multidimensional exploration
-layer. It is not a request to increase the sweep execution cap or bypass
+distinguishes the bounded multidimensional D11a explorer from a future
+indexed collection and comparative data visualization layer. It is not a request to increase the sweep execution cap or bypass
 reviewed reference applicability.
 
 D12b remains a separate future increment. Before a browser can request a
@@ -1526,6 +1550,7 @@ Keep compatibility fixtures throughout the migration.
 | D10b | Explicit parameter overrides | Validate selected overrides against declarations and applicable references; fresh run identities and literal argv; no implicit change of benchmark. |
 | D10c | Parameter-space verification | Bounded explicit parameter sets and sweeps, independent run records, resource limits and reproducible aggregate evidence. |
 | D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |
+| D11a | Bounded sweep explorer | Contextual facets, exact numeric ranges, searchable sortable paginated retained rows, and sparse two-axis outcome matrix; no execution or evidence change. |
 | D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
 | D12b | Authorized browser-triggered execution | Explicitly provisioned service, server-side authorization and validation, job admission and resource quotas, execution isolation; no arbitrary commands from published HTML. |
 

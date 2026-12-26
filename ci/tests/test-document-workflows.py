@@ -829,7 +829,8 @@ class DemoWorkflowTests(unittest.TestCase):
             self.assertEqual(commands, ['python3 "$(git rev-parse --show-toplevel)/configured-workflows/'
                                         'demo-workflows.py" ' + name + ' ' + shlex.join(args)])
             self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
-            help_text = ns[op + '_help']('automation-workflow demo ' + name, ['manual'])
+            help_text = ns[op + '_help']('demo ' + name, ['manual'])
+            self.assertIn(f'automation-workflow demo {name} -- --trusted', help_text)
             completion = ns[op + '_completor'](op, [], {})
             self.assertEqual(completion['operation_path'], ['demo', name])
             self.assertIn('--trusted', help_text)
@@ -842,6 +843,7 @@ class DemoWorkflowTests(unittest.TestCase):
             self.assertIn(f'{number}. ', help_text)
         self.assertIn('No such', help_text)
         self.assertIn('quality gate', help_text)
+        self.assertIn('Explore outcome matrix', help_text)
 
     def test_declared_document_inventory_and_syntax(self):
         document = ROOT / 'docs/demos/signal-parameter-sweep.md'

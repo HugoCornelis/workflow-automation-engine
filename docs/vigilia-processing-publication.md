@@ -739,8 +739,8 @@ and raster media in each verified point's detail page. It does not accept
 specification selectors, reference substitutions, `--trusted`, or invocation
 parameter overrides. The input is the complete, independently validated
 aggregate and the page always includes every planned point. Default output is
-static; `--interactive` adds exact value and outcome filters and the existing
-detail-page presentation controls. It does not open a browser implicitly.
+static; `--interactive` adds the retained-point explorer described below
+and the existing detail-page presentation controls. It does not open a browser implicitly.
 The configured workflow supports help, completion and literal dry-run.
 
 Try selecting a typed application parameter and a typed processing parameter
@@ -748,7 +748,8 @@ together. The choices reflect the accepted inspections, not an arbitrary
 slider range; an unrecorded combination shows an explicit absence of a retained
 result. A point can have accepted values but be unexecuted or unverified.
 Inspect its distinct inspection and verification statuses. Only verified
-passes or mismatches have a processing detail link. Reset restores all rows.
+passes or mismatches have a processing detail link. Reset removes the filters;
+the table display settings are retained.
 The fixed original totals never change. Select a detail page to inspect its
 own run ID, processing artifacts and consumed benchmarks; use its back link
 to return to the overview.
@@ -765,7 +766,8 @@ Optional browser regression (using the browser environment described above):
 unset WV_PUBLICATION_CHROMIUM
 WV_PUBLICATION_BROWSER=1 "$HOME/.venvs/vigilia-browser/bin/python" \
     ci/tests/test-vigilia-processing.py \
-    SweepTests.test_sweep_publication_retained_values_and_static_fallback
+    SweepTests.test_sweep_publication_retained_values_and_static_fallback \
+    SweepTests.test_sweep_explorer_pagination_ranges_facets_and_sparse_matrix
 ```
 
 ## Approved local execution requests (D12a)
@@ -798,12 +800,48 @@ for staging, authorization and trust limitations.
 
 ## Scaling parameter-space exploration
 
-The portable sweep overview currently renders all retained points in one HTML
-table, uses one exact discrete selector for each effective typed parameter,
+### Bounded retained-point explorer (D11a)
+
+The portable overview still contains every retained point in its static HTML
 and eagerly generates a native detail page for each independently verified
-pass or mismatch. This is intentionally a small-sweep design. The execution
-plan limits a sweep to at most 64 points; increasing that bound alone does
-not solve the navigation, execution cost or evidence storage problems.
+pass or mismatch. With `--interactive`, the following tools make that bounded
+collection easier to explore:
+
+* Search across the point rows (including evidence identities), filter by
+  verification outcome and combine exact typed parameter facets. Each exact
+  choice reports the number of matches with the other filters applied,
+  excluding its own exact and range restrictions. Zero-count choices remain
+  selectable to expose absent combinations.
+* Use inclusive minimum and maximum filters for parameters with multiple
+  compatible numeric values of the same type and unit. Bounds come from the
+  retained values, not arbitrary new inputs. Numeric ordering uses exact
+  decimal ranks assigned at publication time; exact choices still distinguish
+  different recorded argument literals. No unit conversion is implied.
+* Sort by retained order, point ID, outcome or effective parameter. Missing
+  effective values stay last for parameter sorting. Navigate pages of
+  5, 10 (default), 25, 50 or all matching points. Reset filters leaves the
+  sort and page-size choices unchanged.
+* Open **Explore outcome matrix** and select two different effective
+  parameters for the axes. Axis choices are narrowed by their own exact and
+  range filters. Other filters affect point visibility, not whether an
+  accepted coordinate originally existed. Cells distinguish `No accepted
+  point`, filtered-out points, and each individual recorded outcome, including
+  not-run, error, timeout and interruption. Mixed outcomes at the same
+  coordinate remain individually identifiable. Only verified points have
+  links to their native processing detail pages. Points with missing accepted
+  coordinates remain in the table rather than being assigned fabricated
+  coordinates. If more than 256 cells would be displayed, narrow the axes
+  or choose another projection.
+
+The matrix is a categorical outcome projection, not a numerical heatmap,
+surface fit or aggregate verification verdict. Pagination limits the
+displayed rows, not the retained source or the size of the static document.
+All controls work locally without a service, and disabling JavaScript
+reveals the complete table in retained order with its existing links.
+
+The execution plan still limits a sweep to at most 64 points; increasing
+that bound alone does not solve navigation, execution cost or evidence
+storage problems.
 
 The product of axis cardinalities is the number of configurations in an
 unconstrained Cartesian grid. For 20, 10, 15 and 5 values on four axes, that
@@ -813,22 +851,21 @@ Prefer explicit named sets or bounded grids today. Review independent
 references for applicable configurations and keep each sweep's native reports
 and its aggregate identity intact.
 
-Future work should distinguish three axes of scalability:
+Further work should distinguish three axes of scalability:
 
 * Planning: constrained combinations, reviewed sampling/experimental designs,
   incremental exploration, and bounded admission. A set of observed points
   is not evidence that the full parameter space was covered. Any sampling or
   selection policy must itself be recorded.
-* Presentation: searchable, sortable and paginated rows, faceted exact typed
-  filters, numeric range filters with declared units, two-axis heatmaps with
-  additional fixed/faceted dimensions, and comparative waveform/spectrum/
-  distribution plots for explicitly selected compatible observations.
+* Presentation: build on the bounded D11a explorer with indexed collections
+  and comparative waveform/spectrum/distribution plots for explicitly
+  selected compatible observations.
 * Storage and rendering: a separate validated catalog index referencing each
   native run and source manifest, batched or lazy detail loading, and
   independent validation of referenced artifacts. Do not copy all heavy media
   into the overview or merge independent assertions into one synthetic report.
 
-A heatmap must distinguish verified passing points, verified mismatches,
+Any future quantitative heatmap must distinguish verified passing points, verified mismatches,
 execution errors, refused/not-run points and combinations never present in
 the catalog. Multiple observations at one projected coordinate must either
 remain individually inspectable or use an explicitly described aggregation;
@@ -858,6 +895,5 @@ expand an approved catalog merely to support a more capable viewer.
 The [demo target](demos/README.md) provides the small deterministic reference
 example for these invariants. It teaches the difference between selecting
 observed values, combining values that were never verified together, and
-explicitly starting a separate approved execution. Larger-scale indexing
-and comparative exploration are proposed follow-up work, not functionality
-of the current demo.
+explicitly starting a separate approved execution. The demo also illustrates the bounded two-axis outcome matrix. Larger-scale
+indexing and cross-point numerical overlays remain follow-up work.

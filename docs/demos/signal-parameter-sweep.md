@@ -194,6 +194,22 @@ vigilia-sweep validate sweep-fault
    totals or verdicts, and an integrity-valid failed report does not pass
    the quality gate.
 
+### Explore the parameter space (D11a)
+
+Reset the filters and open **Explore outcome matrix**. Set the horizontal
+parameter to `application.amplitude` and the vertical parameter to
+`processing.histogram-bins`. The two accepted coordinates show distinct
+points with links to their own evidence (two passes in the passing sweep,
+two mismatches in the fault sweep). The other two cells say **No accepted
+point**, not failed or passed. Select an outcome filter to see the difference
+between a filtered-out existing point and an absent coordinate.
+
+Try searching for `half`, sorting by amplitude, or limiting the amplitude
+range using the retained minimum and maximum choices. The facet counts
+describe the current selection, not the original verification totals. Larger
+retained sweeps use pagination and a bounded matrix; the full source table
+remains available without JavaScript.
+
 The ZIP files contain each publication's validated inventory. They are
 presentation packages, not replacements for the separate source evidence.
 Neither the HTML selectors nor the ZIP archive initiates application
