@@ -137,7 +137,7 @@ if ($data->{derive}) {
     my ($object, $error) = _resolve_conversion_object($test->{conversion});
     die $error if $error;
     $error = $object->run_reference($test->{conversion}->{input}, $data->{base},
-        Neurospaces::Tester::Processing::case_mirror($module, $test), $test->{conversion}->{provenance});
+        Neurospaces::Tester::Processing::case_mirror($module, $test), $test->{conversion}->{provenance}, $command);
     die $error if $error;
     print JSON::PP::encode_json({derived => 1});
     exit 0;
@@ -1114,6 +1114,162 @@ class ProvenanceTests(unittest.TestCase):
         self.record['steps'][0]['outputs']['source']['path'] = '../reference.raw'
         self.rewrite()
         self.invoke(self.f.report, succeeds=False)
+
+
+class ParameterSetTests(unittest.TestCase):
+    def configure(self, f, graph=True):
+        if graph:
+            c, _ = ParameterTests.configure(f)
+        else:
+            c = f.test['conversion']
+            c.pop('compare')
+            c['comparisons'] = [{'name': 'check', 'subject': 'normalized', 'program': 'cmp',
+                                 'args': ['{expected}', '{actual}']}]
+            c['parameters'] = {'processing': {'label': {'type': 'string', 'default': 'µV 测试'}}}
+            c['chain'][0]['args'].append({'parameter': 'processing.label'})
+        c['reference_identity'] = 'parameter-set'
+        return c
+
+    def validate(self, *args, expected=0):
+        p = run([ROOT / 'bin/vigilia-validate-processing', *args])
+        self.assertEqual(p.returncode, expected, p.stdout + p.stderr)
+        return p
+
+    def test_independent_graph_and_chain_reference_sets(self):
+        for graph in (True, False):
+            with self.subTest(graph=graph), tempfile.TemporaryDirectory() as work:
+                f = Fixture(Path(work)); c = self.configure(f, graph)
+                command, _ = ApplicationParameterTests.configure(f)
+                f.offline(derive=True, application=command)
+                self.assertFalse((f.base / 'app-argv').exists())
+                first, = (f.base / 'parameter-sets').iterdir()
+                ref, = first.rglob('processing-provenance.json')
+                data = json.loads(ref.read_text())
+                self.assertEqual(data['parameter_set_id'], first.name)
+                self.assertNotIn('application_execution', data)
+                self.assertEqual(data['reference_application_plan']['parameters']['application']['amplitude']['value'], 1.25)
+                self.validate(first, '--reference', ref.relative_to(first))
+                original = {p: p.read_bytes() for p in first.rglob('*') if p.is_file()}
+                # Re-derivation cannot overwrite an accepted indexed case.
+                with self.assertRaisesRegex(AssertionError, 'indexed reference case already exists'):
+                    f.offline(derive=True, application=command)
+                command['parameters']['application']['amplitude']['default'] = 2
+                f.offline(derive=True, application=command)
+                second, = set((f.base / 'parameter-sets').iterdir()) - {first}
+                self.assertNotEqual(first, second)
+                self.assertEqual(original, {p: p.read_bytes() for p in original})
+                f.offline(application=command)
+                self.assertEqual(f.journal()[0]['status'], 'passed')
+                self.validate(f.report, '--require-snapshots')
+                observed, = f.report.rglob('processing-provenance.json')
+                record = json.loads(observed.read_text())
+                self.assertEqual(record['parameter_set_id'], second.name)
+                self.assertEqual(record['declared_inputs']['parameter-reference']['retention'], 'snapshot')
+                self.assertTrue(all(f'/parameter-sets/{second.name}/' in step['inputs']['expected']['original_path']
+                                    for step in record['steps'] if step['kind'] == 'comparison'))
+                # A separately supplied reference for another configuration is
+                # not silently substituted for the exact consumed benchmark.
+                out = f.base / 'publication'
+                p = run([ROOT / 'bin/vigilia-publish-processing', '--report', f.report,
+                         '--reference-base', first, '--output-directory', out])
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                html = (out / 'index.html').read_text()
+                self.assertIn('Reference and observed parameter-set identities differ', html)
+                self.assertIn('Declared reference application parameters', html)
+                self.assertIn('Native assertion outcome: passed', html)
+                self.assertIn(first.name, html)
+                self.assertIn(second.name, html)
+                shutil.rmtree(first)
+                shutil.rmtree(second)
+                self.validate(f.report, '--require-snapshots')
+                # Independent validator rejects a forged observed ID.
+                record['parameter_set_id'] = first.name
+                observed.write_text(json.dumps(record))
+                self.validate(f.report, expected=1)
+
+    def test_no_fallback_to_legacy_or_other_parameter_set(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); c = self.configure(f)
+            c.pop('reference_identity')
+            f.offline(derive=True)
+            c['reference_identity'] = 'parameter-set'
+            f.offline(derive=True)
+            c['parameters']['processing']['count']['default'] = 5
+            f.marker.unlink(missing_ok=True)
+            ParameterTests._checker(f).check_outcome('error', 'parameter-set reference not found')
+            self.assertFalse(f.marker.exists())
+            self.assertFalse((f.report / 'timeline-actual').exists())
+
+    def test_modified_benchmark_and_reference_record_refused(self):
+        for fault in ('benchmark', 'identity', 'status', 'symlink'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                f = Fixture(Path(work)); self.configure(f, graph=False)
+                f.offline(derive=True)
+                base, = (f.base / 'parameter-sets').iterdir()
+                reference, = base.rglob('processing-provenance.json')
+                benchmark, = (base / 'benchmarks').rglob('*.txt')
+                if fault == 'benchmark':
+                    benchmark.write_text('mutated\n')
+                elif fault == 'symlink':
+                    target = benchmark.with_suffix('.copy')
+                    benchmark.rename(target)
+                    benchmark.symlink_to(target)
+                else:
+                    record = json.loads(reference.read_text())
+                    if fault == 'identity':
+                        record['parameter_set_id'] = '0' * 64
+                    else:
+                        record['status'] = 'error'
+                    reference.write_text(json.dumps(record))
+                f.marker.unlink(missing_ok=True)
+                ParameterTests._checker(f).check_outcome('error', {
+                    'benchmark': 'benchmark differs from reference record',
+                    'identity': 'reference identity or status mismatch',
+                    'status': 'reference identity or status mismatch',
+                    'symlink': 'symlink in parameter reference path'}[fault])
+                self.assertFalse(f.marker.exists())
+
+    def test_application_only_indexed_reference(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); c = self.configure(f, graph=False)
+            c.pop('parameters')
+            c['chain'][0]['args'].pop()
+            command, _ = ApplicationParameterTests.configure(f)
+            f.offline(derive=True, application=command)
+            base, = (f.base / 'parameter-sets').iterdir()
+            reference, = base.rglob('processing-provenance.json')
+            self.validate(base, '--reference', reference.relative_to(base))
+            f.offline(application=command)
+            self.assertEqual(f.journal()[0]['status'], 'passed')
+            self.validate(f.report, '--require-snapshots')
+
+    def test_same_id_with_changed_contract_refused(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); self.configure(f)
+            command, _ = ApplicationParameterTests.configure(f)
+            f.offline(derive=True, application=command)
+            command['arguments'][0] = '--different-option'
+            f.marker.unlink(missing_ok=True)
+            ParameterTests._checker(f).check_outcome('error', 'reference declaration or application argv differs',
+                                                    application=command)
+            self.assertFalse(f.marker.exists())
+
+    def test_indexed_mode_refuses_unsupported_contracts(self):
+        for fault in ('no-parameters', 'legacy', 'digest-only', 'reserved'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                f = Fixture(Path(work)); c = self.configure(f, graph=False)
+                if fault == 'no-parameters':
+                    c.pop('parameters')
+                    c['chain'][0]['args'].pop()
+                elif fault == 'legacy':
+                    c.pop('comparisons')
+                    c['compare'] = {'program': 'cmp', 'args': ['{expected}', '{actual}']}
+                else:
+                    c['provenance'] = ({'external_inputs': 'digest-only'} if fault == 'digest-only'
+                                       else {'inputs': {'parameter-reference': str(f.reference)}})
+                with self.assertRaisesRegex(AssertionError, 'parameter-set|indexed reference|reference_identity'):
+                    f.offline(derive=True)
+                self.assertFalse(f.marker.exists())
 
 
 class ApplicationParameterTests(unittest.TestCase):
@@ -2113,6 +2269,52 @@ class NativeTests(unittest.TestCase):
             self.assertEqual((xml.get('tests'), xml.get('failures'), xml.get('errors')), ('1', '0', '0'))
             self.assertEqual(next((example / 'report').rglob('total/reference.txt')).read_text(), '20\n')
             self.assertEqual(next((example / 'report').rglob('residual-total/reference.txt')).read_text(), '0\n')
+
+    def test_native_indexed_signal_references(self):
+        import csv
+        with tempfile.TemporaryDirectory() as work:
+            example = Path(work) / 'example'
+            shutil.copytree(ROOT / 'examples/signal-processing', example)
+            env = dict(os.environ, NEUROSPACES_HARNESS_OPTION_EMAIL='0',
+                       PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
+            env.pop('WV_SIGNAL_FAULT', None)
+            def invoke(*args, expected=0):
+                result = run([ROOT / 'bin/vigilia', *args], cwd=example, env=env)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                return result
+            spec = example / 'vigilia/specifications/signal.module.yml'
+            original = spec.read_text().replace('id: signal-characterization', 'id: signal-characterization\n          reference_identity: parameter-set')
+            identities = []
+            for label, amplitude in [('unit', 1), ('half', 0.5)]:
+                spec.write_text(original.replace('default: 1\n          minimum: 0', f'default: {amplitude}\n          minimum: 0', 1))
+                # Analytical reference, independent of application execution.
+                (example / 'reference.csv').write_text('build,sample\n' + ''.join(
+                    f'reference,{amplitude * x}\n' for x in (0, 1, 0, -1, 0, 1, 0, -1)))
+                inspected = example / f'inspect-{label}'
+                invoke('--show-parameters', '--reporting-directory', inspected)
+                case, = json.loads((inspected / 'processing-parameters.json').read_text())['cases']
+                identity = case['parameter_set_id']
+                identities.append(identity)
+                if label == 'half':
+                    missing = invoke('--console-type', 'linear', '--reporting-directory', 'missing', expected=1)
+                    self.assertIn('parameter-set reference not found', missing.stdout + missing.stderr)
+                invoke('--reporting-directory', f'derive-{label}', 'derive', '--output-directory', 'vigilia')
+                base = example / 'vigilia/parameter-sets' / identity
+                reference, = base.rglob('processing-provenance.json')
+                validation = run([ROOT / 'bin/vigilia-validate-processing', base, '--reference', reference.relative_to(base)])
+                self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+                spectrum, = (base / 'benchmarks').rglob('spectrum/reference.csv')
+                with spectrum.open() as stream:
+                    rows = list(csv.DictReader(stream))
+                self.assertAlmostEqual(float(rows[2]['amplitude']), amplitude, places=12)
+                report = example / f'report-{label}'
+                invoke('--console-type', 'linear', '--reporting-directory', report, '--output-xml-junit')
+                validation = run([ROOT / 'bin/vigilia-validate-processing', report, '--require-snapshots'])
+                self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+                observed, = report.rglob('processing-provenance.json')
+                self.assertEqual(json.loads(observed.read_text())['parameter_set_id'], identity)
+                self.assertEqual(json.loads((report / 'results.jsonl').read_text())['status'], 'passed')
+            self.assertNotEqual(*identities)
 
     def test_native_signal_processing_example(self):
         import csv

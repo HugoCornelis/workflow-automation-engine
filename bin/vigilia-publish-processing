@@ -676,7 +676,8 @@ def comparison_html(observed, reference, assets=None, interactive=False, profile
 
 
 def application_parameters_html(case):
-    execution = case.record.get('application_execution')
+    plan = case.record.get('reference_application_plan')
+    execution = case.record.get('application_execution') or plan
     if not execution:
         return ''
     rows = []
@@ -686,9 +687,10 @@ def application_parameters_html(case):
         rows.append('<tr>' + ''.join('<td>' + esc(value) + '</td>' for value in (
             'application.' + name, entry['type'], text_json(entry['value']),
             entry.get('unit', ''), entry.get('description', ''), text_json(constraints), slots)) + '</tr>')
-    return ('<details open><summary>Recorded typed application parameters</summary>'
-            '<p>Local Expect startup was recorded; this is not proof the application honored these values. '
-            'The reference derivation does not execute the application.</p><pre>'
+    return ('<details open><summary>' + ('Declared reference application parameters' if plan else 'Recorded typed application parameters')
+            + '</summary><p>' + ('Reference applicability declaration only; the application was not started.'
+                                 if plan else 'Local Expect startup was recorded; this is not proof the application honored these values. '
+                                 'The reference derivation does not execute the application.') + '</p><pre>'
             + esc(text_json(execution['argv'])) + '</pre>'
             '<div class="scroll"><table><tr><th>Parameter</th><th>Type</th><th>Value</th>'
             '<th>Unit</th><th>Description</th><th>Constraints</th><th>Binding</th></tr>'
@@ -798,6 +800,14 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
             out.append(comparison_html(obs, ref, assets, interactive, profile))
         else:
             out.append('<p class="missing">No linked observed processing record. This does not establish a pass, failure or skip.</p>')
+        for label, item in (('Reference', ref), ('Observed', obs)):
+            if item and item.record.get('parameter_set_id'):
+                out.append('<p>' + label + ' parameter-set identity: <code>' +
+                           esc(item.record['parameter_set_id']) + '</code></p>')
+        if ref and obs and ref.record.get('parameter_set_id') != obs.record.get('parameter_set_id'):
+            out.append('<p class="missing">Reference and observed parameter-set identities differ or one is absent. '
+                       'The separate reference is not applicable by this identity; exact consumed benchmarks '
+                       'and the native verdict remain unchanged.</p>')
         if ref and obs and ref.record.get('parameters') != obs.record.get('parameters'):
             out.append('<p class="missing">Reference and observed parameter records differ or one is absent. '
                        'The separate reference derivation does not establish applicability to the observed '

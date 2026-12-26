@@ -15091,6 +15091,17 @@ sub ex_ct_run
         case => $case, description => $command_test->{description} // '',
         has_actual => exists($command_test->{conversion}->{actual}) ? 1 : 0,
     };
+    if ($object->{parameter_indexed})
+    {
+        my $id = eval { Neurospaces::Tester::Processing::parameter_set_id($object->{parameters},
+            Neurospaces::Tester::Processing::application_plan($self->{execution_context}->get_command_definition())) };
+        if (!$id)
+        {
+            $self->{processing_selection_error} = 1;
+            return {error => "parameter-set inspection: $@"};
+        }
+        $self->{parameter_set_ids}->{$case} = $id;
+    }
     $self->{parameter_cases}->{$case} = $object->{parameters} if $object->{parameters};
     my $domains = Neurospaces::Tester::Processing::domains($object->chain(), $object->{comparison_plan} || []);
     $self->{processing_domains}->{$_} = 1 for @$domains;
@@ -15172,8 +15183,10 @@ sub ex_ct_run
 sub ex_terminate
 {
     my ($self) = @_;
-    my @cases = map { +{case => $_, parameters => $self->{parameter_cases}->{$_}} }
-        sort keys %{$self->{parameter_cases} || {}};
+    my %cases = (%{$self->{parameter_cases} || {}}, %{$self->{parameter_set_ids} || {}});
+    my @cases = map { +{case => $_, parameters => $self->{parameter_cases}->{$_} || {},
+        ($self->{parameter_set_ids}->{$_} ? (parameter_set_id => $self->{parameter_set_ids}->{$_}) : ())} }
+        sort keys %cases;
     my @commands = map { $self->{application_commands}->{$_} }
         sort keys %{$self->{application_commands} || {}};
     my $path = "$global_config->{reporting_directory}/processing-parameters.json";
@@ -17275,6 +17288,16 @@ sub _resolve_conversion_object
 
     local $SIG{'__DIE__'} = undef;
     return (undef, 'conversion must be a mapping') unless ref($conversion) eq 'HASH';
+    my $indexed = exists($conversion->{reference_identity});
+    if ($indexed)
+    {
+        return (undef, 'conversion.reference_identity must be parameter-set with inline graph/chain and explicit comparisons')
+            unless ($conversion->{reference_identity} // '') eq 'parameter-set'
+                && (ref($conversion->{graph}) eq 'ARRAY' || ref($conversion->{chain}) eq 'ARRAY')
+                && ref($conversion->{comparisons}) eq 'ARRAY' && @{$conversion->{comparisons}};
+        eval { Neurospaces::Tester::Processing::parameter_reference_policy($conversion->{provenance}); 1; }
+            or return (undef, "conversion: $@");
+    }
     my $parameters;
     my $bound = eval { ($conversion, $parameters) = Neurospaces::Tester::Processing::bind_parameters($conversion); 1; };
     return (undef, "conversion: $@") unless $bound;
@@ -17289,6 +17312,7 @@ sub _resolve_conversion_object
             my $plan = Neurospaces::Tester::Processing::graph_plan($conversion);
             my $obj = Heterarch::Test::Conversion::Graph->new({ type => 'graph', options => $options });
             $obj->{parameters} = $parameters if $parameters;
+            $obj->{parameter_indexed} = 1 if $indexed;
             $obj->{graph_plan} = $plan;
             $obj->{comparison_plan} = $plan->{comparisons};
             # Validate template keys without executing anything. Actual paths
@@ -17326,6 +17350,7 @@ sub _resolve_conversion_object
 	return (undef, "conversion: $@") if $@;
 
         $object->{parameters} = $parameters if $parameters;
+        $object->{parameter_indexed} = 1 if $indexed;
 	# build the chain now so a malformed chain fails here, not mid-run
 	eval { $object->{comparison_plan} = Neurospaces::Tester::Processing::comparison_plan($conversion, $object->chain()); 1; }
             or return (undef, "conversion: $@");
@@ -17365,7 +17390,7 @@ sub _resolve_conversion_object
 
 sub _derive_run_conversion
 {
-    my ($conversion, $input, $output_directory, $mirror) = @_;
+    my ($conversion, $input, $output_directory, $mirror, $command_definition) = @_;
 
     my ($object, $error) = _resolve_conversion_object($conversion);
 
@@ -17376,7 +17401,7 @@ sub _derive_run_conversion
 	return $error;
     }
 
-    return $object->run_reference($input, $output_directory, $mirror, $conversion->{provenance});
+    return $object->run_reference($input, $output_directory, $mirror, $conversion->{provenance}, $command_definition);
 }
 
 sub harness_command_template_selftest
@@ -17529,6 +17554,7 @@ sub harness_command_derive
 		     $conversion->{input},
 		     $output_base,
 		     $mirror,
+		     $command_definition,
 		    );
 
 		if ($error)
@@ -17730,7 +17756,7 @@ sub _program_path
 
 sub run_reference
 {
-    my ($self, $input, $base, $mirror, $policy) = @_;
+    my ($self, $input, $base, $mirror, $policy, $command_definition) = @_;
     local $Neurospaces::Tester::Processing::ACTIVE;
     local $SIG{'__DIE__'} = undef;
     my $result;
@@ -17738,9 +17764,25 @@ sub run_reference
         $mirror //= '';
         Neurospaces::Tester::Processing::validate_mirror($mirror);
         my $prefix = 'derived-and-generated' . (length($mirror) ? "/$mirror" : '');
+        my ($parameter_id, $application);
+        if ($self->{parameter_indexed})
+        {
+            die "indexed references require a specification case\n" unless length($mirror) && $command_definition;
+            $application = Neurospaces::Tester::Processing::application_plan($command_definition);
+            $parameter_id = Neurospaces::Tester::Processing::parameter_set_id($self->{parameters}, $application);
+            Neurospaces::Tester::Processing::parameter_reference_policy($policy);
+            for my $tree ($prefix, "benchmarks/$mirror")
+            {
+                my $candidate = Neurospaces::Tester::Processing::parameter_reference_path($base, "parameter-sets/$parameter_id/$tree");
+                die "indexed reference case already exists: $candidate; derive into a fresh output base\n" if -e $candidate;
+            }
+            $base = Neurospaces::Tester::Processing::parameter_reference_base($base, $parameter_id);
+        }
+
         Neurospaces::Tester::Processing::provenance_begin(base => $base,
             path => "$prefix/processing-provenance.json", mode => 'reference',
             case => $mirror, policy => $policy, parameters => $self->{parameters},
+            parameter_set_id => $parameter_id, reference_application_plan => $application,
             source_directory => $global_config->{tests_directory},
             protected_paths => [$input, ($self->{graph_plan} ? map { $_->{input} } values %{$self->{graph_plan}->{sources}} : ())]);
         $result = $self->run($input, $base, $mirror);
@@ -18612,7 +18654,9 @@ sub harness_command_timelines_document
 
 		if ($object and not $resolve_error)
 		{
-		    my $chain_error = $object->run_reference($conversion->{input}, $expected_work, $mirror, $conversion->{provenance});
+		    return "timeline-documentation: indexed references require vigilia-publish-processing"
+                        if $object->{parameter_indexed};
+                    my $chain_error = $object->run_reference($conversion->{input}, $expected_work, $mirror, $conversion->{provenance});
 
 		    if (not $chain_error and $render and not $render->{observed_only})
 		    {
@@ -19006,6 +19050,9 @@ sub _conversion_checkpoints
                 my ($status, $text) = Neurospaces::Tester::Processing::provenance_step('comparison', $name,
                     \@command, { expected => $ctx{expected}, actual => $ctx{actual}, tolerance => $ctx{tolerance_file} },
                     ($artifact ? { $name => $ctx{output} } : {}), sub {
+                        Neurospaces::Tester::Processing::require_captured_fingerprint(
+                            $Neurospaces::Tester::Processing::ACTIVE->{record}{steps}[-1]{inputs}{expected},
+                            $point->{expected_fingerprint}) if $point->{expected_fingerprint};
                         my ($diagnostic, $wait) = _conversion_run_captured(@command);
                         # Preserve the comparator verdict even when its declared
                         # output is subsequently found missing or invalid.
@@ -19158,6 +19205,19 @@ sub _ct_conversion_verify
     my ($compare, $subject, $subject_paths, $expected);
     my $legacy_cpu = 0;
     my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
+    my ($parameter_id, $reference, $reference_path, $reference_fingerprint);
+    my $policy = $conversion->{provenance};
+    if ($object->{parameter_indexed})
+    {
+        $parameter_id = Neurospaces::Tester::Processing::parameter_set_id($object->{parameters},
+            $execution_context->{application_execution});
+        ($reference, $reference_path, $reference_fingerprint) =
+            Neurospaces::Tester::Processing::read_parameter_reference($benchmarks_base, $parameter_id, $mirror);
+        Neurospaces::Tester::Processing::require_parameter_contract($reference, $object->{parameters},
+            $execution_context->{application_execution});
+        $policy = Neurospaces::Tester::Processing::parameter_reference_policy($policy);
+        $policy = {%$policy, inputs => {%{$policy->{inputs} || {}}, 'parameter-reference' => $reference_path}};
+    }
     if (@$plan)
     {
         my %stages = map { $_->{name} => $_ } @{$object->chain()};
@@ -19165,8 +19225,12 @@ sub _ct_conversion_verify
         {
             Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $point->{output}) if $point->{output};
             my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $stages{$point->{subject}});
-            $point->{expected_path} = "$benchmarks_base/$paths->{benchmark_path}";
+            $point->{expected_path} = $parameter_id
+                ? Neurospaces::Tester::Processing::parameter_reference_path($benchmarks_base, "parameter-sets/$parameter_id/$paths->{benchmark_path}")
+                : "$benchmarks_base/$paths->{benchmark_path}";
             return $fail->("committed benchmark not found: $point->{expected_path}") unless -f $point->{expected_path};
+            $point->{expected_fingerprint} = Neurospaces::Tester::Processing::parameter_benchmark_fingerprint(
+                $reference, $point->{subject}, $paths->{benchmark_path}, $point->{expected_path}) if $parameter_id;
         }
     }
     else
@@ -19221,10 +19285,14 @@ sub _ct_conversion_verify
     mkdir($workdir) or return $fail->("cannot create actual work directory '$workdir': $!");
     Neurospaces::Tester::Processing::provenance_begin(base => $workdir,
         path => 'processing-provenance.json', mode => 'observed', case => $mirror,
-        policy => $conversion->{provenance}, parameters => $object->{parameters},
+        policy => $policy, parameters => $object->{parameters}, parameter_set_id => $parameter_id,
         application_execution => $execution_context->{application_execution},
         run_id => ($global_result_recorder ? $global_result_recorder->run_id() : undef),
         assertion_id => ($global_result_recorder ? $global_result_recorder->identity_for($command_test)->{id} : undef));
+
+    Neurospaces::Tester::Processing::require_captured_fingerprint(
+        $Neurospaces::Tester::Processing::ACTIVE->{record}{declared_inputs}{'parameter-reference'}, $reference_fingerprint)
+        if $parameter_id;
 
     # fetch the actual artifact(s): a declared 'fetch' list, else the default
     # <base>.trace (chain input) + <base>.log sibling.

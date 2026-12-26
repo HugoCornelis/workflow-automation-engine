@@ -11,6 +11,7 @@ use Scalar::Util qw(isdual);
 use File::Temp qw(tempfile);
 use Cwd ();
 use Digest::SHA ();
+use Encode ();
 use File::Copy ();
 use File::Path ();
 use File::Spec ();
@@ -220,6 +221,106 @@ sub bind_parameters {
         die "parameter bindings in compare.args require explicit comparisons\n" if grep { ref($_) } @{$copy{compare}{args}};
     }
     return (\%copy, {processing => \%parameters});
+}
+
+# D10a: hash the actual, typed argument representation, not JSON numeric
+# formatting, metadata, or the order of the declaration mapping. The case
+# identity remains a separate path component.
+sub parameter_set_id {
+    my ($processing, $application) = @_;
+    my %namespaces = (%{$processing || {}}, %{$application ? $application->{parameters} : {}});
+    my $sha = Digest::SHA->new(256);
+    $sha->add("vigilia-parameter-set-v1\n");
+    my $count = 0;
+    for my $namespace (sort keys %namespaces) {
+        for my $name (sort keys %{$namespaces{$namespace}}) {
+            my $entry = $namespaces{$namespace}{$name};
+            for my $field ($namespace, $name, $entry->{type}, $entry->{argument}) {
+                my $bytes = Encode::encode('UTF-8', $field);
+                $sha->add(length($bytes) . ':' . $bytes);
+            }
+            ++$count;
+        }
+    }
+    die "parameter-set reference identity requires typed parameters\n" unless $count;
+    return $sha->hexdigest;
+}
+
+sub parameter_reference_base {
+    my ($base, $id) = @_;
+    die "invalid parameter-set identity\n" unless defined($id) && $id =~ /\A[0-9a-f]{64}\z/;
+    return "$base/parameter-sets/$id";
+}
+
+# Do not follow symbolic links within an indexed reference tree, even when
+# they lead to another parameter set with identical bytes.
+sub parameter_reference_path {
+    my ($base, $relative) = @_;
+    die "unsafe parameter reference path\n" unless relative_path($relative);
+    for my $component (split m{/}, $relative) {
+        $base .= "/$component";
+        die "symlink in parameter reference path: $base\n" if -l $base;
+    }
+    return $base;
+}
+
+sub parameter_reference_policy {
+    my ($policy) = @_;
+    $policy //= {};
+    die "indexed reference requires snapshot provenance and reserves input parameter-reference\n"
+        unless ref($policy) eq 'HASH' && ($policy->{external_inputs} // 'snapshot') eq 'snapshot'
+            && (!exists($policy->{inputs}) || (ref($policy->{inputs}) eq 'HASH'
+                && !exists($policy->{inputs}{'parameter-reference'})));
+    return $policy;
+}
+
+sub read_parameter_reference {
+    my ($base, $id, $case) = @_;
+    my $path = parameter_reference_path($base, "parameter-sets/$id/derived-and-generated/$case/processing-provenance.json");
+    die "parameter-set reference not found: $path\n" unless -f $path;
+    open my $fh, '<:raw', $path or die "cannot read parameter-set reference: $!\n";
+    my $bytes = do { local $/; <$fh> };
+    close $fh or die "cannot close parameter-set reference: $!\n";
+    my $record = JSON::PP->new->utf8->decode($bytes);
+    die "parameter-set reference identity or status mismatch\n"
+        unless ref($record) eq 'HASH' && ($record->{schema_version} // 0) == 1
+            && ($record->{mode} // '') eq 'reference' && ($record->{status} // '') eq 'completed'
+            && !$record->{integrity_error} && !exists($record->{application_execution})
+            && ($record->{case} // '') eq $case && ($record->{parameter_set_id} // '') eq $id
+            && parameter_set_id($record->{parameters}, $record->{reference_application_plan}) eq $id
+            && ref($record->{steps}) eq 'ARRAY';
+    return ($record, $path, {sha256 => Digest::SHA::sha256_hex($bytes), size => length($bytes)});
+}
+
+# Parameter identity excludes descriptive metadata and static argument slots.
+# The applicability record is deliberately stricter: a changed declaration or
+# application argv requires review even if the effective-value ID is unchanged.
+sub require_parameter_contract {
+    my ($reference, $processing, $application) = @_;
+    my $plan = $application ? {map { $_ => $application->{$_} } qw(schema_version argv parameters)} : undef;
+    my $json = JSON::PP->new->canonical->allow_nonref;
+    die "parameter-set reference declaration or application argv differs\n"
+        unless $json->encode($reference->{parameters}) eq $json->encode($processing)
+            && $json->encode($reference->{reference_application_plan}) eq $json->encode($plan);
+}
+
+sub parameter_benchmark_fingerprint {
+    my ($record, $subject, $relative, $path) = @_;
+    my @steps = grep { $_->{kind} eq 'benchmark' && $_->{name} eq $subject && $_->{status} eq 'passed' } @{$record->{steps}};
+    my @outputs = @steps == 1 ? values %{$steps[0]{outputs} || {}} : ();
+    die "unrecorded parameter-set benchmark: $relative\n"
+        unless @outputs == 1 && ($outputs[0]{path} // '') eq $relative
+            && ($outputs[0]{sha256} // '') =~ /\A[0-9a-f]{64}\z/ && defined($outputs[0]{size});
+    die "parameter-set benchmark differs from reference record: $path\n"
+        unless -f $path && _same_content($outputs[0], _fingerprint($path));
+    return {sha256 => $outputs[0]{sha256}, size => $outputs[0]{size}};
+}
+
+# Check the bytes actually captured by provenance_step before comparator launch.
+sub require_captured_fingerprint {
+    my ($entry, $fingerprint) = @_;
+    die "parameter-set reference input changed before execution\n"
+        unless $entry && _same_content($entry, $fingerprint);
 }
 
 sub relative_path {
@@ -597,6 +698,9 @@ sub provenance_begin {
             run_id => $args{run_id}, assertion_id => $args{assertion_id},
             ($reference_source ? (source_revision => $reference_source) : ()),
             ($args{parameters} ? (parameters => $args{parameters}) : ()),
+            ($args{parameter_set_id} ? (parameter_set_id => $args{parameter_set_id}) : ()),
+            ($args{reference_application_plan} && $args{mode} eq 'reference'
+                ? (reference_application_plan => $args{reference_application_plan}) : ()),
             ($args{application_execution} && $args{mode} eq 'observed'
                 ? (application_execution => $args{application_execution}) : ()),
             external_inputs => $retention, status => 'running',
