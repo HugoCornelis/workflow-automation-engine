@@ -76,8 +76,9 @@ def outside_evidence(path):
         require(not any((parent / marker).exists() or (parent / marker).is_symlink()
                         for marker in ('execution-manifest.json', 'execution-incomplete.json')),
                 f'publication output must be outside execution evidence: {parent}')
-        require(not ((parent / 'collection-index.json').exists() or (parent / 'collection-index.json').is_symlink()),
-                f'publication output must be outside a collection index: {parent}')
+        require(not any((parent / marker).exists() or (parent / marker).is_symlink()
+                        for marker in ('collection-index.json', 'collection-query.sqlite3')),
+                f'publication output must be outside a collection index or query snapshot: {parent}')
         # A sweep is also immutable evidence. Load the shared distinction
         # between input plans and aggregate evidence only if relevant.
         if any((parent / marker).exists() or (parent / marker).is_symlink()

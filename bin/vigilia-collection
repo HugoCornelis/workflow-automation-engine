@@ -2,6 +2,10 @@
 """Index and explore independent retained sweeps and approved execution requests."""
 
 import argparse
+import contextlib
+import os
+import sqlite3
+import stat
 import csv
 from decimal import Decimal, localcontext
 import io
@@ -191,16 +195,25 @@ def validate(directory, root):
     return expected, digest(content)
 
 
-def query(index, source=None, outcome=None, parameters=(), search='', offset=0, limit=50):
+def query_constraints(outcome, parameters, offset, limit):
     require(type(offset) is int and offset >= 0 and type(limit) is int and 1 <= limit <= 256,
             'query requires nonnegative offset and limit in 1..256')
-    require(source is None or any(s['id'] == source for s in index['sources']), 'unknown collection source')
     require(outcome is None or outcome in OUTCOMES, 'unknown outcome')
     require(all(SWEEP['PARAMETER'].fullmatch(name) and SWEEP['literal'](argument)
                 and SWEEP['literal'](unit) and kind in ('integer', 'number', 'boolean', 'enum', 'string')
                 for name, kind, argument, unit in parameters), 'invalid typed query parameter')
     require(len(parameters) <= 32 and len({p[0] for p in parameters}) == len(parameters),
             'duplicate or excessive typed query parameters')
+
+def point_record(source, point):
+    return dict(point, source=source['id'], source_kind=source['kind'],
+                module=source['module'], sweep_manifest_sha256=source['sweep_manifest_sha256'],
+                request_id=source['request']['request_id'] if source['request'] else None)
+
+
+def query(index, source=None, outcome=None, parameters=(), search='', offset=0, limit=50):
+    query_constraints(outcome, parameters, offset, limit)
+    require(source is None or any(s['id'] == source for s in index['sources']), 'unknown collection source')
     rows = []
     for record in index['sources']:
         if source is not None and record['id'] != source:
@@ -211,13 +224,182 @@ def query(index, source=None, outcome=None, parameters=(), search='', offset=0, 
             if any(point['effective'].get(name) != {'type': kind, 'argument': argument, 'unit': unit}
                    for name, kind, argument, unit in parameters):
                 continue
-            item = dict(point, source=record['id'], source_kind=record['kind'],
-                        module=record['module'], sweep_manifest_sha256=record['sweep_manifest_sha256'],
-                        request_id=record['request']['request_id'] if record['request'] else None)
+            item = point_record(record, point)
             if search.casefold() in json.dumps(item, ensure_ascii=False).casefold():
                 rows.append(item)
     return {'matched_points': len(rows), 'offset': offset, 'limit': limit,
             'points': rows[offset:offset + limit]}
+
+
+# The SQLite file is a derived, immutable query snapshot, not evidence. Its
+# independently retained byte pin establishes which snapshot was queried,
+# not who created it or whether the source evidence is still present.
+QUERY_DB = 'collection-query.sqlite3'
+QUERY_DB_MAX_BYTES = 128 * 1024 * 1024
+QUERY_APPLICATION_ID = 0x56435149
+QUERY_SCHEMA_VERSION = 1
+QUERY_VALIDATION = 'collection-reconciled-at-preparation-only'
+
+
+def query_db_digest(path):
+    # Stream the byte pin; do not load a potentially large SQLite file into
+    # Python memory. A quiescent operator-controlled tree is required, as
+    # for the native evidence reconciliation.
+    count = 0
+    checksum = hashlib.sha256()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= QUERY_DB_MAX_BYTES,
+                'missing, unsafe or oversized query database')
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            count += len(chunk)
+            require(count <= QUERY_DB_MAX_BYTES, 'query database exceeds byte limit')
+            checksum.update(chunk)
+        require(count == info.st_size, 'query database changed while hashing')
+    return checksum.hexdigest()
+
+
+def write_query_db(path, index, index_hash):
+    # Use SQLite from the Python standard library (including on Python 3.10).
+    # All source/point identities are retained; all parameter lookups compare
+    # the exact typed argument strings, not SQLite-coerced numbers.
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.execute('PRAGMA page_size=4096')
+        db.execute(f'PRAGMA max_page_count={QUERY_DB_MAX_BYTES // 4096}')
+        db.execute(f'PRAGMA application_id={QUERY_APPLICATION_ID}')
+        db.execute(f'PRAGMA user_version={QUERY_SCHEMA_VERSION}')
+        db.execute('PRAGMA foreign_keys=ON')
+        with db:
+            db.executescript("""
+                CREATE TABLE metadata (
+                    index_sha256 TEXT NOT NULL, source_count INTEGER NOT NULL,
+                    point_count INTEGER NOT NULL
+                );
+                CREATE TABLE sources (id TEXT PRIMARY KEY NOT NULL);
+                CREATE TABLE points (
+                    ordinal INTEGER PRIMARY KEY,
+                    source TEXT NOT NULL REFERENCES sources(id),
+                    point TEXT NOT NULL, outcome TEXT NOT NULL,
+                    run_id TEXT, parameter_set_id TEXT,
+                    record TEXT NOT NULL, search_text TEXT NOT NULL,
+                    UNIQUE(source, point)
+                );
+                CREATE TABLE parameters (
+                    ordinal INTEGER NOT NULL REFERENCES points(ordinal),
+                    name TEXT NOT NULL, kind TEXT NOT NULL,
+                    argument TEXT NOT NULL, unit TEXT NOT NULL,
+                    PRIMARY KEY(ordinal, name)
+                );
+                CREATE INDEX points_source_order ON points(source, ordinal);
+                CREATE INDEX points_outcome_order ON points(outcome, ordinal);
+                CREATE INDEX points_run ON points(run_id);
+                CREATE INDEX points_parameter_set ON points(parameter_set_id, ordinal);
+                CREATE INDEX parameters_value ON parameters(name, kind, argument, unit, ordinal);
+            """)
+            ordinal = 0
+            for source in index['sources']:
+                db.execute('INSERT INTO sources VALUES (?)', (source['id'],))
+                for point in source['points']:
+                    item = point_record(source, point)
+                    record = canonical(item).decode('utf-8')
+                    search_text = json.dumps(item, ensure_ascii=False).casefold()
+                    db.execute('INSERT INTO points VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                               (ordinal, source['id'], point['id'], point['status'], point['run_id'],
+                                point['parameter_set_id'], record, search_text))
+                    db.executemany('INSERT INTO parameters VALUES (?, ?, ?, ?, ?)',
+                                   [(ordinal, name, value['type'], value['argument'], value['unit'])
+                                    for name, value in point['effective'].items()])
+                    ordinal += 1
+            db.execute('INSERT INTO metadata VALUES (?, ?, ?)', (index_hash, len(index['sources']), ordinal))
+        require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)],
+                'query database integrity check failed')
+    return ordinal
+
+
+def prepare_query(directory, root, output):
+    output = new_destination(output)
+    index, index_hash = validate(directory, root)
+    output.mkdir(mode=0o700)
+    try:
+        path = output / QUERY_DB
+        point_count = write_query_db(path, index, index_hash)
+        # Reconcile again before issuing the pin. A changed input is not a
+        # successful cache preparation. No bytes are added to the collection.
+        require(validate(directory, root) == (index, index_hash), 'collection changed while preparing query snapshot')
+        require({p.name for p in output.iterdir()} == {QUERY_DB}, 'unexpected query database sidecar')
+        pin = query_db_digest(path)
+        path.chmod(0o400)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return {'schema_version': QUERY_SCHEMA_VERSION, 'kind': 'vigilia-collection-query-snapshot',
+            'index_sha256': index_hash, 'snapshot_sha256': pin, 'source_count': len(index['sources']),
+            'point_count': point_count, 'source_validation': QUERY_VALIDATION}
+
+
+def query_index(directory, pin, source=None, outcome=None, parameters=(), search='', offset=0, limit=50,
+                point=None, run_id=None, parameter_set_id=None):
+    query_constraints(outcome, parameters, offset, limit)
+    require(source is None or SWEEP['POINT'].fullmatch(source), 'invalid source ID')
+    require(point is None or (source is not None and SWEEP['POINT'].fullmatch(point)),
+            'exact point selection requires source ID and valid point ID')
+    require(run_id is None or SWEEP['literal'](run_id), 'invalid run ID')
+    require(parameter_set_id is None or EXECUTION['SHA256'].fullmatch(parameter_set_id),
+            'invalid parameter-set ID')
+    require(isinstance(search, str) and len(search.encode('utf-8')) <= 4096, 'search text too large')
+    require(isinstance(pin, str) and EXECUTION['SHA256'].fullmatch(pin),
+            'query requires an independently retained SHA-256 snapshot pin')
+    require(directory.is_dir() and not directory.is_symlink()
+            and {p.name for p in directory.iterdir()} == {QUERY_DB}, 'invalid query snapshot directory')
+    path = directory / QUERY_DB
+    require(query_db_digest(path) == pin, 'query snapshot pin mismatch')
+    # No live source root, no writes, and no SQLite journal/WAL interaction.
+    # Parameters are data in bound queries; no user-supplied SQL.
+    uri = path.absolute().as_uri() + '?mode=ro&immutable=1'
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute('PRAGMA query_only=ON')
+        db.execute('PRAGMA trusted_schema=OFF')
+        require(db.execute('PRAGMA application_id').fetchone()[0] == QUERY_APPLICATION_ID
+                and db.execute('PRAGMA user_version').fetchone()[0] == QUERY_SCHEMA_VERSION,
+                'unsupported query snapshot format')
+        metadata = db.execute('SELECT index_sha256, source_count, point_count FROM metadata LIMIT 2').fetchall()
+        require(len(metadata) == 1, 'invalid query snapshot metadata')
+        index_hash, source_count, point_count = metadata[0]
+        require(isinstance(index_hash, str) and EXECUTION['SHA256'].fullmatch(index_hash)
+                and type(source_count) is int and 1 <= source_count <= MAX_SOURCES
+                and type(point_count) is int and 1 <= point_count <= MAX_SOURCES * SWEEP['MAX_RUNS'],
+                'invalid query snapshot identity or counts')
+        if source is not None:
+            require(db.execute('SELECT 1 FROM sources WHERE id=?', (source,)).fetchone() is not None,
+                    'unknown collection source')
+        if point is not None:
+            require(db.execute('SELECT 1 FROM points WHERE source=? AND point=?', (source, point)).fetchone() is not None,
+                    'unknown retained point')
+        clauses, bindings = [], []
+        for column, value in (('source', source), ('outcome', outcome), ('point', point),
+                              ('run_id', run_id), ('parameter_set_id', parameter_set_id)):
+            if value is not None:
+                clauses.append(column + '=?')
+                bindings.append(value)
+        for name, kind, argument, unit in parameters:
+            clauses.append('ordinal IN (SELECT ordinal FROM parameters WHERE name=? AND kind=? AND argument=? AND unit=?)')
+            bindings.extend((name, kind, argument, unit))
+        if search:
+            clauses.append('instr(search_text, ?) > 0')
+            bindings.append(search.casefold())
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        matched = db.execute('SELECT count(*) FROM points' + where, bindings).fetchone()[0]
+        # Bound SQLite's integer offset even if the caller supplied a huge
+        # Python integer. Preserve the requested offset in the response.
+        rows = db.execute('SELECT record FROM points' + where + ' ORDER BY ordinal LIMIT ? OFFSET ?',
+                          [*bindings, limit, min(offset, matched)]).fetchall()
+        records = [SWEEP['PROCESSING']['parse'](row[0]) for row in rows]
+    require(query_db_digest(path) == pin and {p.name for p in directory.iterdir()} == {QUERY_DB},
+            'query snapshot changed during retrieval')
+    return {'schema_version': QUERY_SCHEMA_VERSION, 'kind': 'vigilia-collection-query-result',
+            'snapshot_sha256': pin, 'index_sha256': index_hash, 'source_validation': QUERY_VALIDATION,
+            'source_count': source_count, 'point_count': point_count,
+            'matched_points': matched, 'offset': offset, 'limit': limit, 'points': records}
 
 
 # Fixed CSP-hashed script: browser-local selection of rows, not query
@@ -614,14 +796,23 @@ def main(argv=None):
             ('build', 'build a new index from an explicit retained-source catalog'),
             ('validate', 'reconcile the index with all original source evidence'),
             ('query', 'list a bounded selection of exact retained point records'),
+            ('prepare-query', 'reconcile a collection and create a pinned query snapshot'),
+            ('query-index', 'query pinned snapshot metadata without reading source evidence'),
             ('publish', 'publish an index with optional selected detail publications'),
             ('compare', 'publish aligned retained numerical comparison inputs')):
         command = commands.add_parser(operation, help=description, allow_abbrev=False)
+        if operation == 'prepare-query':
+            command.description = ('Reconcile original evidence before and after creating a new SQLite '
+                                   'metadata snapshot. Retain the emitted JSON pin independently.')
+        elif operation == 'query-index':
+            command.description = ('Read pinned preparation-time metadata only. This is not live source '
+                                   'validation, a new verdict, or execution authorization.')
         command.add_argument('catalog' if operation == 'build' else 'directory', type=Path)
-        command.add_argument('--source-root', type=Path, required=True, help='root of catalog-relative source paths')
-        if operation in ('build', 'publish', 'compare'):
+        if operation != 'query-index':
+            command.add_argument('--source-root', type=Path, required=True, help='root of catalog-relative source paths')
+        if operation in ('build', 'publish', 'compare', 'prepare-query'):
             command.add_argument('--output-directory', type=Path, required=True, help='new directory outside evidence and collections')
-        if operation == 'query':
+        if operation in ('query', 'query-index'):
             command.add_argument('--source', help='exact source ID')
             command.add_argument('--outcome', choices=OUTCOMES)
             command.add_argument('--parameter', action='append', nargs=4, default=[],
@@ -630,6 +821,11 @@ def main(argv=None):
             command.add_argument('--search', default='', help='case-insensitive substring in point record')
             command.add_argument('--offset', type=int, default=0)
             command.add_argument('--limit', type=int, default=50, help='maximum rows (1..256)')
+        if operation == 'query-index':
+            command.add_argument('--snapshot-sha256', required=True, help='independently retained snapshot byte pin')
+            command.add_argument('--point', help='exact point ID (requires --source)')
+            command.add_argument('--run-id', help='exact native run ID')
+            command.add_argument('--parameter-set-id', help='exact effective parameter-set identity')
         if operation == 'publish':
             command.add_argument('--include-source', action='append', default=[], metavar='ID',
                                  help='include this source’s sweep publication (repeat, maximum 8)')
@@ -653,6 +849,13 @@ def main(argv=None):
         if args.operation == 'build':
             index = build(args.catalog, args.source_root, args.output_directory.absolute())
             print(f'Collection indexed: {len(index["sources"])} independent sources; {args.output_directory / INDEX}')
+        elif args.operation == 'prepare-query':
+            receipt = prepare_query(args.directory, args.source_root, args.output_directory.absolute())
+            print(canonical(receipt).decode(), end='')
+        elif args.operation == 'query-index':
+            result = query_index(args.directory, args.snapshot_sha256, args.source, args.outcome, args.parameter,
+                                 args.search, args.offset, args.limit, args.point, args.run_id, args.parameter_set_id)
+            print(canonical(result).decode(), end='')
         elif args.operation == 'publish':
             output = publish(args.directory, args.source_root, args.output_directory.absolute(),
                              args.include_source, args.interactive, args.media_assets)
@@ -670,7 +873,7 @@ def main(argv=None):
             else:
                 print(f'Collection index reconciled (unsigned): {len(index["sources"])} independent sources; SHA-256 {index_hash}')
         return 0
-    except SWEEP['INVALID'] + (RecursionError, csv.Error) as error:
+    except SWEEP['INVALID'] + (RecursionError, csv.Error, sqlite3.Error) as error:
         print(f'Vigilia collection: {error}', file=sys.stderr)
         return 1
 
