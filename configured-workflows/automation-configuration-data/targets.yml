@@ -43,6 +43,8 @@ targets:
         A matching parameter-set identity does not imply a matching native run
         or verdict. Compare exact retained numerical inputs using explicit
         coordinates, compatible typed parameters and descriptive residuals.
+        Use an independently pinned query snapshot to paginate and select
+        historical metadata without rereading the original evidence.
         The collection and comparative views are not new verification or quality gates.
 
       Start from the source checkout after installing the automation

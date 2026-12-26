@@ -1469,7 +1469,7 @@ manual generation, direct demonstration exploration and the smoke profile.
 
 The [scaling roadmap](vigilia-processing-publication.md#scaling-parameter-space-exploration)
 distinguishes the bounded multidimensional D11a explorer and D11b
-collection index and D11c comparative publication from future D11d on-demand retrieval and broader domain-specific visualization. It is not a request to increase the sweep execution cap or bypass
+collection index and D11c comparative publication from D11d indexed metadata retrieval, on-demand detail publication and broader domain-specific visualization. It is not a request to increase the sweep execution cap or bypass
 reviewed reference applicability.
 
 D12b remains a separate future increment. Before a browser can request a
@@ -1566,10 +1566,15 @@ the smoke profile.
 D11b passed local acceptance at `a52c0c3`: 36 focused processing tests,
 21 configured workflow tests, installed adapter integration, two Chromium
 tests, native collection demo, installation, manual generation, direct
-exploration and smoke. D11c adds an explicit comparative publication and
-is awaiting local native, browser and smoke acceptance. D12a and the demo
-target have already passed local acceptance; D12b remains planned. D11d
-remains planned for indexed on-demand retrieval and larger collections.
+exploration and smoke. D11c passed local acceptance at `a21bdf4`: 38
+focused processing tests, 21 workflow tests, installed integration,
+native collection demo, actual Chromium interaction, installation, manual
+generation, direct comparative exploration, and smoke. Intentional
+mismatches and refusal tests did not cause test failures. D11d.1 adds
+an independently pinned SQLite query snapshot and awaits local acceptance.
+D11d.2 (on-demand details) and D11d.3 (local read-only browser) remain
+planned. D12a and the demo target have passed local acceptance; D12b
+remains planned.
 
 Each increment should be delivered as reviewable Git commits with targeted
 unit/native tests and local smoke acceptance. The regression and full profiles
@@ -1602,7 +1607,9 @@ Keep compatibility fixtures throughout the migration.
 | D11a | Bounded sweep explorer | Contextual facets, exact numeric ranges, searchable sortable paginated retained rows, and sparse two-axis outcome matrix; no execution or evidence change. |
 | D11b | Retained experiment collections | Explicit relative catalog, independently reconciled source/point identities, approved request pins, bounded structured queries and selective portable detail publication. |
 | D11c | Comparative retained numerical evidence | Explicit bounded point selection, exact retained comparison inputs, checked coordinates and parameter variations, static and interactive overlays and descriptive residuals, unchanged native outcomes. |
-| D11d | Indexed on-demand exploration | Bounded query/detail retrieval and lazy artifact presentation at larger scale; explicit cache and validation/invalidation policies, no implicit aggregation or new verification. |
+| D11d.1 | Indexed metadata retrieval | Separate pinned SQLite query snapshot, exact typed/identity filters and bounded pagination; historical metadata, never live verification. |
+| D11d.2 | Evidence-validated on-demand detail publication | Retrieve selected retained artifacts and publish without regenerating all source details; validate applicability and cache identity. |
+| D11d.3 | Read-only local interactive exploration | Connect indexed queries and selected detail/comparative views to a bounded local service. No application execution. |
 | D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
 | D12b | Authorized browser-triggered execution | Explicitly provisioned service, server-side authorization and validation, job admission and resource quotas, execution isolation; no arbitrary commands from published HTML. |
 

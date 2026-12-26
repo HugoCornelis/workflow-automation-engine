@@ -76,7 +76,10 @@ collection overview links to independently published source details.
 2. Filter by source and outcome; follow the matching native detail links.
 3. Compare the half-amplitude points: the same parameter-set identity,
    but different native run IDs and independently recorded verdicts.
-4. Inspect the JSON query results and validated ZIP package.
+4. Inspect the JSON query results and validated ZIP package. The pinned
+   query snapshot supports repeated exact point searches and pagination
+   without rereading native evidence. It describes preparation-time metadata,
+   not a new verification or live integrity check.
 5. Open waveform-comparison and spectrum-comparison. Overlay the three
    half-amplitude runs using consumed expected and observed input values.
    Inspect descriptive residuals and toggle individual series. The

@@ -784,21 +784,28 @@ class CollectionWorkflowTests(unittest.TestCase):
               '_completor_generic_expander': lambda data: data}
         exec(compile(adapter.read_text(), str(adapter), 'exec'), ns)
         for mode, option in [('build', '--output-directory'), ('validate', '--source-root'),
-                             ('query', '--parameter'), ('publish', '--include-source'), ('compare', '--point')]:
+                             ('query', '--parameter'), ('publish', '--include-source'), ('compare', '--point'),
+                             ('prepare_query', '--output-directory'), ('query_index', '--snapshot-sha256')]:
             prefix = 'documentation_collection_' + mode
-            args = ["catalog path's; $(touch NEVER-CREATED)", '--source-root', "other path's",
-                    option, 'value' if mode != 'validate' else 'root']
+            args = ["catalog path's; $(touch NEVER-CREATED)"]
+            if mode != 'query_index':
+                args += ['--source-root', "other path's"]
+            args += [option, 'value' if mode != 'validate' else 'root']
             ns[prefix](args)
             commands, options = scheduled.pop()
             self.assertEqual(commands, ['python3 "$(git rev-parse --show-toplevel)/bin/vigilia-collection" '
-                                        + mode + ' ' + shlex.join(args)])
+                                        + mode.replace('_', '-') + ' ' + shlex.join(args)])
             self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
             help_text = ns[prefix + '_help'](prefix, [])
             completion = ns[prefix + '_completor'](prefix, [], {})
             self.assertEqual(completion['operation_path'], ['documentation', 'collection_' + mode])
             self.assertIn(option, help_text)
             self.assertIn(option, completion['option_descriptions'])
-            self.assertIn('--source-root', completion['option_descriptions'])
+            if mode == 'query_index':
+                self.assertNotIn('--source-root', completion['option_descriptions'])
+                self.assertIn('NOT live validation', help_text)
+            else:
+                self.assertIn('--source-root', completion['option_descriptions'])
         self.assertIn(adapter.name, (ROOT / 'configured-workflows/automation-configuration-data/workflow_filenames.yml').read_text())
 
 DEMO_ADAPTER = ROOT / 'configured-workflows/automation-commands-demos.py'
@@ -1007,6 +1014,14 @@ class DemoNativeTests(unittest.TestCase):
             self.assertEqual([source['exit_code'] for source in index['sources']], [0, 1, 0])
             self.assertTrue((workspace / 'collection-publication.zip').is_file())
             self.assertTrue((workspace / 'collection-publication/sources/approved-half/index.html').is_file())
+            receipt = json.loads((workspace / 'query-snapshot-receipt.json').read_text())
+            self.assertEqual(receipt['point_count'], 5)
+            self.assertTrue((workspace / 'query-snapshot/collection-query.sqlite3').is_file())
+            result = json.loads((workspace / 'snapshot-half-page.json').read_text())
+            self.assertEqual(result['snapshot_sha256'], receipt['snapshot_sha256'])
+            self.assertEqual(result['matched_points'], 3)
+            self.assertEqual(len(result['points']), 1)
+            self.assertEqual(result['source_validation'], 'collection-reconciled-at-preparation-only')
             for name in ('waveform-comparison', 'spectrum-comparison'):
                 self.assertTrue((workspace / (name + '.zip')).is_file())
                 data = json.loads((workspace / name / 'comparison.json').read_text())
@@ -1051,7 +1066,7 @@ class InstalledAdapterTests(unittest.TestCase):
             points = json.loads(run(sweep_command))['points']
             self.assertEqual([point['id'] for point in points], ['unit', 'half'])
             self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
-            for mode in ('build', 'validate', 'query', 'publish', 'compare'):
+            for mode in ('build', 'validate', 'query', 'publish', 'compare', 'prepare_query', 'query_index'):
                 self.assertIn('documentation collection_' + mode, workflows)
             collection_command = [launcher, 'documentation', 'collection_build']
             preview = run([*collection_command, '--dry-run', 'catalog.json', '--',
@@ -1060,6 +1075,17 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertNotIn('Running in dry_run', preview)
             self.assertFalse((root / 'not-created-collection').exists())
             self.assertIn('--source-root', run([*collection_command, '--help']))
+            prepare_command = [launcher, 'documentation', 'collection_prepare_query']
+            query_command = [launcher, 'documentation', 'collection_query_index']
+            preview = run([*prepare_command, '--dry-run', 'collection', '--',
+                           '--source-root', str(root), '--output-directory', str(root / 'not-created-query')])
+            self.assertIn('bin/vigilia-collection" prepare-query', preview)
+            self.assertFalse((root / 'not-created-query').exists())
+            preview = run([*query_command, '--dry-run', 'snapshot', '--',
+                           '--snapshot-sha256', 'a' * 64, '--source', 'first', '--point', 'half'])
+            self.assertIn('bin/vigilia-collection" query-index', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            self.assertIn('NOT live validation', run([*query_command, '--help']))
             for name in DEMO_NAMES:
                 self.assertIn('demo ' + name, workflows)
             demo_command = [launcher, 'demo', 'signal_sweep']

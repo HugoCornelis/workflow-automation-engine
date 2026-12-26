@@ -13,6 +13,14 @@ _collection_options = {
               '--parameter': 'NAME TYPE ARGUMENT UNIT; exact typed value, repeat for AND; empty unit if absent',
               '--search': 'Case-insensitive point record search', '--offset': 'Nonnegative offset',
               '--limit': 'Maximum rows 1..256 (default 50)'},
+    'prepare_query': {'--source-root': _collection_root, '--output-directory': _collection_output},
+    'query_index': {'--snapshot-sha256': 'Independently retained query snapshot SHA-256 pin (required)',
+                    '--source': 'Exact source ID', '--point': 'Exact point ID (requires --source)',
+                    '--run-id': 'Exact native run ID', '--parameter-set-id': 'Exact effective parameter-set identity',
+                    '--outcome': 'Exact recorded verification outcome',
+                    '--parameter': 'NAME TYPE ARGUMENT UNIT; exact typed value, repeat for AND; empty unit if absent',
+                    '--search': 'Case-insensitive point record search', '--offset': 'Nonnegative offset',
+                    '--limit': 'Maximum rows 1..256 (default 50)'},
     'compare': {'--source-root': _collection_root, '--output-directory': _collection_output,
                 '--point': 'SOURCE POINT; repeat for 2..8 distinct exact retained points',
                 '--checkpoint': 'Exact completed comparison checkpoint name',
@@ -34,20 +42,23 @@ _collection_descriptions = {
     'build': 'Validate explicitly declared sweeps and approved requests and create a new canonical collection index.',
     'validate': 'Reconcile the entire index against independently validated original evidence and approval pins.',
     'query': 'Read a bounded selection of exact retained point records; no application execution.',
+    'prepare_query': 'Reconcile the collection against original evidence and materialize a new pinned SQLite metadata snapshot. Retain the printed JSON pin independently.',
+    'query_index': 'Read a bounded page of pinned metadata without reading source evidence. Results describe the reconciled snapshot at preparation time, NOT live validation or execution authorization.',
     'compare': 'Compare exact consumed benchmark and observed numerical inputs across retained points; display descriptive residuals without computing a verdict.',
     'publish': 'Publish a portable collection overview and optional explicitly selected source details.',
 }
 
 
 def _collection_schedule(operation, argv):
-    command = 'python3 "$(git rev-parse --show-toplevel)/bin/vigilia-collection" ' + operation
+    command = 'python3 "$(git rev-parse --show-toplevel)/bin/vigilia-collection" ' + operation.replace('_', '-')
     if argv:
         command += ' ' + shlex.join(str(arg) for arg in argv)
     execute_command_array([command], {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
 
 
 def _collection_help(operation):
-    argument = 'CATALOG.json' if operation == 'build' else 'COLLECTION_DIRECTORY'
+    argument = ('CATALOG.json' if operation == 'build' else
+                'QUERY_SNAPSHOT_DIRECTORY' if operation == 'query_index' else 'COLLECTION_DIRECTORY')
     return (f'{_collection_descriptions[operation]}\n\n'
             'Sources retain their separate native outcomes. A collection is neither a merged report '
             'nor a quality gate. Run from the source checkout.\n\n'
@@ -120,3 +131,27 @@ def documentation_collection_compare_help(command, argv):
 
 def documentation_collection_compare_completor(command, argv, analysis):
     return _collection_complete('compare', argv, analysis)
+
+
+def documentation_collection_prepare_query(argv):
+    _collection_schedule('prepare_query', argv)
+
+
+def documentation_collection_prepare_query_help(command, argv):
+    return _collection_help('prepare_query')
+
+
+def documentation_collection_prepare_query_completor(command, argv, analysis):
+    return _collection_complete('prepare_query', argv, analysis)
+
+
+def documentation_collection_query_index(argv):
+    _collection_schedule('query_index', argv)
+
+
+def documentation_collection_query_index_help(command, argv):
+    return _collection_help('query_index')
+
+
+def documentation_collection_query_index_completor(command, argv, analysis):
+    return _collection_complete('query_index', argv, analysis)

@@ -1049,6 +1049,88 @@ comparative distributions, explicit alignment and derived presentation
 policies, and on-demand selection of very large datasets. Those additions
 must preserve applicability and evidence boundaries.
 
+## Indexed metadata retrieval (D11d.1)
+
+A live `vigilia-collection query` still reconciles the complete collection
+against the original source evidence on every invocation. Repeated browsing
+need not repeat that potentially expensive artifact scan. Prepare an
+independent, pinned SQLite **query snapshot** from an already built
+collection:
+
+```bash
+vigilia-collection prepare-query collection --source-root "$work" \
+    --output-directory "$work/query-snapshot" > "$work/query-snapshot-receipt.json"
+pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["snapshot_sha256"])' \
+    "$work/query-snapshot-receipt.json")
+vigilia-collection query-index "$work/query-snapshot" --snapshot-sha256 "$pin" \
+    --outcome passed --parameter application.amplitude number 0.5 '' --limit 10
+```
+
+Here `collection` is the canonical collection directory (use an explicit
+path if necessary) and `$work` is its source root. The receipt is kept
+outside the snapshot directory. Retain the pin independently in real
+operational use; the adjacent receipt in the demo is for convenience only.
+
+The corresponding workflow operations are:
+
+```bash
+automation-workflow documentation collection_prepare_query "$work/collection" -- \
+    --source-root "$work" --output-directory "$work/another-query-snapshot"
+automation-workflow documentation collection_query_index "$work/query-snapshot" -- \
+    --snapshot-sha256 "$pin" --source fault --point half
+```
+
+Preparation validates the original collection before and after creating a
+new, separately stored database. It records the collection index digest,
+snapshot byte digest, source count and point count in the printed JSON
+receipt. Existing directories are refused; the operation never amends the
+collection or evidence. The SQLite database is a derived metadata artifact,
+not a new native report, manifest, or publication. It needs no additional
+Python package, database server or application execution.
+
+Querying the snapshot uses indexes for exact source, outcome, native run
+ID, effective parameter-set ID and exact typed parameter matching. Use
+`--source ID --point ID` to retrieve one exact retained point, or use
+`--run-id ID` and `--parameter-set-id SHA256` for independent identity
+queries. `--search` is a case-folded substring search, not a full-text
+index. Repeated typed parameters are ANDed; they compare the recorded
+literal argument, type and unit without numeric coercion. Results retain
+the original collection's source/point order across pages; `--offset`
+and `--limit` select a page of at most 256 records, with the original match
+count. Missing exact source/point identities are refused. A query with
+no matching filter values is valid and returns zero results.
+
+**Freshness and trust boundaries.** Every response explicitly carries
+`source_validation: collection-reconciled-at-preparation-only`, the
+collection index digest and the snapshot digest. The source tree need not
+even be present for a query. This means the result is historical metadata:
+it does not assert that original evidence remains available or unmodified.
+The byte pin is checked before and after reads; wrong pins, changed bytes,
+unexpected files (including journals), symlinks at the snapshot or DB
+path and unsupported database formats are refused. The local operator
+must retain the pin independently and use a quiescent tree. A pin is not
+a digital signature or a proof that a database was produced by Vigilia.
+
+When original evidence changes or a newer collection is required, build
+a new independently reconciled collection and prepare a new snapshot,
+retaining its new pin. There is no automatic refresh, implicit trust
+upgrade, or use of the cache to authorize execution or validate original
+evidence. Continue to use the live `validate`, `query`, `publish` and
+`compare` operations for their existing evidence-backed contracts.
+
+D11d.1 supports the current collection limits (up to 64 sources with up to
+64 points each, subject to the 32 MiB canonical index limit). The derived
+database has a separate 128 MiB byte limit. Each CLI query still streams
+the bounded database twice to verify its byte pin; it avoids rescanning
+potentially much larger native evidence trees, but does not yet provide
+sublinear end-to-end retrieval or an incremental refresh service.
+The maximum-cardinality SQL query tests use synthetic metadata to exercise
+pagination and exact matching without fabricating native evidence claims.
+
+D11d.2 will add evidence-validated on-demand detail publication, and D11d.3
+will connect the bounded query and detail operations to a read-only local
+browser interface. Neither depends on authorization to start applications.
+
 ## Scaling parameter-space exploration
 
 ### Bounded retained-point explorer (D11a)
@@ -1109,9 +1191,7 @@ Further work should distinguish three axes of scalability:
   is not evidence that the full parameter space was covered. Any sampling or
   selection policy must itself be recorded.
 * Presentation: D11c supplies bounded waveform/spectrum and selected numerical-column overlays for explicitly aligned retained observations. Broader distribution views and semantic units/alignment remain follow-up work.
-* Storage and rendering: extend the D11b validated catalog index with
-  batched or lazy detail loading and an efficiently reconciled local query
-  service for larger collections. Do not copy all heavy media
+* Storage and rendering: D11d.1 supplies an independently pinned, indexed metadata snapshot. Extend it with evidence-validated lazy detail loading and a read-only local query service. Do not copy all heavy media
   into the overview or merge independent assertions into one synthetic report.
 
 Any future quantitative heatmap must distinguish verified passing points, verified mismatches,

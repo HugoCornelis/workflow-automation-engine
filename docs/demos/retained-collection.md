@@ -72,6 +72,27 @@ assert {p['source'] for p in half} == {'passing', 'fault', 'approved-half'}
 assert len({p['parameter_set_id'] for p in half}) == 1
 assert len({p['run_id'] for p in passed + failed}) == 5
 PYTHON
+# Reconcile once for repeated offline metadata queries. Store the emitted
+# pin outside the derived snapshot directory (in production, independently).
+vigilia-collection prepare-query collection --source-root "$work" \
+    --output-directory query-snapshot > query-snapshot-receipt.json
+snapshot_pin=$(python3 -c 'import json; print(json.load(open("query-snapshot-receipt.json"))["snapshot_sha256"])')
+vigilia-collection query-index query-snapshot --snapshot-sha256 "$snapshot_pin" \
+    --parameter application.amplitude number 0.5 '' --limit 1 --offset 1 > snapshot-half-page.json
+vigilia-collection query-index query-snapshot --snapshot-sha256 "$snapshot_pin" \
+    --source fault --point half > snapshot-fault-half.json
+python3 - <<'PYTHON'
+import json
+from pathlib import Path
+def data(name):
+    return json.loads(Path(name + '.json').read_text())
+page = data('snapshot-half-page')
+assert page['source_validation'] == 'collection-reconciled-at-preparation-only'
+assert page['matched_points'] == 3 and page['points'] == data('half-amplitude-points')['points'][1:2]
+fault = data('snapshot-fault-half')
+assert len(fault['points']) == 1 and fault['points'][0]['status'] == 'failed'
+assert fault['index_sha256'] == data('half-amplitude-points')['index_sha256']
+PYTHON
 vigilia-collection publish collection --source-root "$work" --output-directory collection-publication \
     --interactive --include-source passing --include-source fault --include-source approved-half
 vigilia-validate-publication collection-publication --package collection-publication.zip
@@ -117,6 +138,11 @@ vigilia-collection validate collection --source-root "$work"
 4. Open `passing-points.json`, `failed-points.json` and
    `half-amplitude-points.json` to see the same indexed selection as structured
    data. Queries are bounded; absence of a match does not imply failure.
+   The independently pinned SQLite snapshot in `query-snapshot/` also
+   supports repeated queries without reopening any source artifact.
+   `snapshot-half-page.json` contains one page of the three matching
+   points; `snapshot-fault-half.json` selects one exact source/point.
+   These describe metadata *at preparation time*, not a fresh validation.
 5. The collection publication includes three independently generated sweep
    publications. A larger collection can publish the overview alone and
    explicitly include only the selected source detail pages in a new
