@@ -305,3 +305,97 @@ controls still change only presentation. No new run is initiated by a web
 page. This exercise needs no change to the installed tutorial command; the
 targeted native regression is `NativeTests.test_native_indexed_signal_references`
 in `ci/tests/test-vigilia-processing.py --native`.
+
+## Optional: invocation overrides (D10b)
+
+This alternative to the D10a exercise changes the application amplitude and
+histogram bin count **without editing their default values**. It uses a fresh
+copy of the example and enables indexed references once. The existing named
+four-stage workflow continues to use its original unit-amplitude example.
+
+From the repository root:
+
+```bash
+repository=$(git rev-parse --show-toplevel)
+export PATH="$repository/bin:$PATH"
+export NEUROSPACES_HARNESS_OPTION_EMAIL=0
+unset WV_SIGNAL_FAULT
+work=$(mktemp -d "$HOME/vigilia-signal-overrides.XXXXXXXX")
+cp -a "$repository/examples/signal-processing" "$work/signal"
+cd "$work/signal"
+spec=vigilia/specifications/signal.module.yml
+python3 - "$spec" <<'PYTHON'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace('id: signal-characterization',
+    'id: signal-characterization\n          reference_identity: parameter-set', 1))
+PYTHON
+sha256sum "$spec" > "$work/spec.sha256"
+```
+
+The independent raw reference must be appropriate to the application
+amplitude. The following function creates that analytical reference and uses
+the same CLI overrides for inspection, derivation and verification.
+
+```bash
+verify_configuration() (
+    set -e
+    label=$1
+    amplitude=$2
+    bins=$3
+    python3 - "$amplitude" <<'PYTHON'
+import sys
+from pathlib import Path
+amplitude = float(sys.argv[1])
+Path('reference.csv').write_text('build,sample\n' + ''.join(
+    f'reference,{amplitude * x}\n' for x in (0, 1, 0, -1, 0, 1, 0, -1)))
+PYTHON
+    parameters=(--module signal.module.yml
+        --parameter "application.amplitude=$amplitude"
+        --parameter "processing.histogram-bins=$bins")
+    vigilia "${parameters[@]}" --reporting-directory "inspect-$label" --show-parameters
+    id=$(python3 - "$label" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+case, = json.loads(Path(f'inspect-{sys.argv[1]}/processing-parameters.json').read_text())['cases']
+print(case['parameter_set_id'])
+PYTHON
+    )
+    vigilia "${parameters[@]}" --reporting-directory "derive-$label" derive --output-directory vigilia
+    base="vigilia/parameter-sets/$id"
+    vigilia-validate-processing "$base" --require-snapshots \
+        --reference derived-and-generated/signal.module/signal-characterization/processing-provenance.json
+    vigilia "${parameters[@]}" --console-type linear --reporting-directory "report-$label" --output-xml-junit
+    vigilia-validate-run-metadata "report-$label/run.json"
+    vigilia-validate-processing "report-$label" --require-snapshots
+    vigilia-evidence seal "report-$label"
+    vigilia-evidence verify "report-$label"
+    vigilia-publish-processing --reference-base "$base" --report "report-$label" \
+        --interactive --output-directory "publication-$label"
+    vigilia-validate-publication "publication-$label"
+    sha256sum -c "$work/spec.sha256"
+)
+verify_configuration unit 1 4
+verify_configuration half 0.5 8
+```
+
+Compare the two `processing-parameters.json` inspections and the
+`parameter_overrides` object in each report's `run.json`. Both publication
+pages disclose the accepted invocation arguments. The source specification's
+hash remains unchanged across both runs. The reference samples are generated
+independently; reusing the observed application output as a reference would
+not verify the intended waveform.
+
+Try a new value with no matching reference (use a new reporting directory):
+
+```bash
+vigilia --module signal.module.yml --parameter application.amplitude=0.75 \
+    --reporting-directory missing-reference
+```
+
+This is expected to return a nonzero status before starting the tested
+application. Do not remove the earlier report directories to retry; choose
+fresh output names. To actually verify the new value, first prepare and
+review its applicable reference using the same parameters.

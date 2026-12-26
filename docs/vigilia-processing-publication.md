@@ -679,3 +679,15 @@ claim an application was run. A different separately supplied reference
 identity is explicitly disclosed, including when artifact bytes happen to
 match. There is no multi-set selector or execution button yet. See the
 [parameter-indexed reference contract](vigilia-processing-pipelines.md#516-d10a-parameter-indexed-reference-identity).
+
+## Invocation parameter overrides (D10b)
+
+The processing publisher reads the accepted invocation plan in the native
+`run.json` after validating the native processing report. For its selected
+case it displays the canonical explicitly overridden arguments, alongside the
+effective application and processing records and the parameter-set identity.
+This disclosure is read-only and does not change the execution status or
+reference selection. Use the existing publication workflows with the new
+report directory and the appropriate indexed reference base; no additional
+publication option is necessary. Values may be sensitive, so review them
+before distributing the publication. See the [invocation override contract](vigilia-processing-pipelines.md#517-d10b-explicit-invocation-time-parameter-overrides).

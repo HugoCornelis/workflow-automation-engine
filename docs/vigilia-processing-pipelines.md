@@ -992,6 +992,108 @@ D10b will add authorized invocation-time overrides; D10c will bound and record
 multiple such runs. No browser execution or arbitrary parameter sweep is
 available in D10a.
 
+### 5.17. D10b: explicit invocation-time parameter overrides
+
+The repeatable global option `--parameter namespace.NAME=VALUE` applies
+to a run-local copy of the selected declaration. It does not edit the
+specification, the committed reference, or earlier reports. Use
+`application.NAME` or `processing.NAME`; presentation settings remain a
+separate publication profile. Split at the first equals sign. Values are
+literal UTF-8 argument data, not YAML, JSON, shell expressions, paths to
+specifications or template expressions. Quote shell arguments as usual;
+`--parameter 'application.label=a=b'` retains the second equals sign,
+and `--parameter application.label=` supplies an empty string. Numeric
+values use the existing finite numeric syntax and constraints, boolean
+values use true/false (also 0/1), and enum values must be declared choices.
+The original default must itself be valid. Unknown, duplicate or unbound
+parameters and unsupported targets are refused.
+
+D10b intentionally requires exactly one explicit `--module`, containing
+one enabled direct local command and one enabled assertion with an explicit
+`conversion.id`, `reference_identity: parameter-set` and actual acquisition.
+It supports both application and processing overrides, including cases with
+only one typed namespace. It rejects class commands, recycling, command
+users, harnessing, preparation/reparation, tracing, extra tag/context/regex
+selection, module merges, custom output formats and specification dumps.
+The exact module path is relative to the configured specification directory.
+Do not place secrets in arguments. Specifications and project configuration
+remain trusted executable engineering knowledge; this is not a sandbox.
+
+Each override invocation requires a new explicit `--reporting-directory`
+whose parent already exists. The directory is reserved atomically and the
+normal run-tests cleanup is bypassed. Subsequent invocations cannot erase
+or reuse this report; choose a fresh name even after a refused invocation.
+
+For example, after opting the signal example into indexed references:
+
+```bash
+vigilia --module signal.module.yml \
+    --parameter application.amplitude=0.5 \
+    --parameter processing.histogram-bins=8 \
+    --reporting-directory inspect-half --show-parameters
+```
+
+This inspection resolves the effective values and parameter-set identity
+without a tested application or processing execution. It does not require a
+matching reference. First independently prepare the raw half-amplitude
+reference; then derive into a candidate output base or, for the disposable
+example, into its `vigilia` tree:
+
+```bash
+vigilia --module signal.module.yml \
+    --parameter application.amplitude=0.5 \
+    --parameter processing.histogram-bins=8 \
+    --reporting-directory derive-half derive --output-directory vigilia
+```
+
+The global options must precede `derive`. Override derivation accepts an
+explicit output directory and specification mode only (not the explicit
+single-conversion mode). Review the independently derived reference and
+validate the full indexed reference tree before using it. Derivation still
+does not run the application to generate its benchmark.
+
+```bash
+vigilia --module signal.module.yml \
+    --parameter application.amplitude=0.5 \
+    --parameter processing.histogram-bins=8 \
+    --reporting-directory report-half --output-xml-junit
+```
+
+Unlike D10a's default-value verification, an override runtime invocation
+checks applicability **before** entering the test execution context. It
+requires the matching completed reference journal, identical recorded
+effective declarations/planned application arguments and matching benchmark
+fingerprints. These checks are repeated at the native processing boundary;
+a changed reference or wrong comparator input cannot earn verification
+credit. A preflight refusal is a nonzero invocation/infrastructure outcome,
+not a fabricated failed assertion. Trusted configuration loading and its
+environment initialization retain their existing semantics and can have
+side effects before this boundary. It is not a general authorization layer.
+
+The accepted canonical override arguments, case and parameter-set ID are
+written in `parameter_overrides` in the native `run.json`. The selection
+scope is explicitly filtered (module and parameter_overrides), preventing
+a changed-configuration run from being interpreted as an unfiltered
+coverage run. The ordinary run identity, assertion journal, typed
+application execution, processing provenance and exact benchmark snapshots
+remain authoritative evidence. Inspection and derive retain their accepted
+plan in `parameter-overrides.json` in their own reporting directory, without
+claiming a runtime result. The run metadata validator checks the invocation
+plan/selection and available native application records; the processing
+validator cross-checks the case, identity and every override argument
+against the observed typed records. A successful override run must have
+its single linked passing processing record. The publication displays the
+accepted override arguments for the selected case, with no change to the
+read-only browser controls. An invocation plan alone does not establish
+that the application ran or honored any value.
+
+The previous default-only path is unchanged. The new
+[invocation override exercise](tutorials/signal-processing-verification.md#optional-invocation-overrides-d10b)
+demonstrates the same specification with different effective configurations.
+Multiple commands/cases, parameter sweeps, automatic reference adoption,
+parallel execution and browser-initiated runtime execution remain outside
+D10b.
+
 ## 6. Implementation roadmap D0–D12
 
 This is the next high-priority development cycle. The initial documentation and
@@ -1054,7 +1156,9 @@ smoke). Their marked Markdown remains the executable source of truth. See the
 [tutorial launcher guide](tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow) and
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
-D9a–D9c passed the targeted parameter, native, publication and workflow tests
+D10a passed the 32 targeted parameter/publication/domain tests, both native
+signal integration tests, the eight tutorial inventory checks, installation
+and the smoke profile at `e837364`. D9a–D9c passed the targeted parameter, native, publication and workflow tests
 and smoke profiles on the user's checkout. The full Vigilia suite before
 D9c passed 299 assertions, and the locator correction at `b532cd0` passed
 all three opt-in Chromium tests. Browser validation remains separate from
