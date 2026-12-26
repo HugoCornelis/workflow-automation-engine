@@ -1,0 +1,19 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-validate-processing --help
+command_tests:
+  - description: Help page of vigilia-validate-processing
+    exit_code: 0
+    read: |
+      usage: vigilia-validate-processing REPORT [--require-snapshots]
+             vigilia-validate-processing BASE --reference PATH [--require-snapshots]
+
+      Validate retained processing artifacts and native assertion links.
+
+      positional arguments:
+        REPORT               native report directory or reference output base
+
+      options:
+        -h, --help           show this help message and exit
+        --reference PATH     reference provenance path relative to the output base
+        --require-snapshots  refuse digest-only external input records
+description: Help page of vigilia-validate-processing

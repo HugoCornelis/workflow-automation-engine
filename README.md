@@ -171,6 +171,25 @@ Already comfortable with the introductory examples? Start with a short technical
 - **[Executable technical documentation](docs/document-workflows.md)** — Embed named and tagged executable workflows in conventional documentation.
 - **[AI-assisted engineering](docs/tutorials/ai-assisted-engineering.md)** — Develop and query process and product knowledge, and independently verify proposed changes.
 - **[Integrated engineering example](docs/tutorials/integrated-engineering-example.md)** — Build a small C application, verify behavior, diagnose a regression and seal recovered evidence.
+- **[CPU scheduling verification](docs/tutorials/cpu-scheduling-verification.md)** — Normalize synthetic scheduler gaps, separate quantization from tolerance, and publish expected and observed timelines.
+- **[Signal-processing verification](docs/tutorials/signal-processing-verification.md)** — Verify waveform and spectrum, statistical and histogram representations; inspect residuals in an interactive dossier.
+- **[Statistical verification](docs/tutorials/statistical-verification.md)** — Filter volatile metadata, characterize latency distributions and publish statistical comparison diagnostics.
+
+Launch the three processing exercises using the [named tutorial workflows](docs/tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow), with retained results, stage selection and optional browser opening.
+
+The [demonstration catalog](docs/demos/README.md) provides self-contained
+engineering and publication demonstrations through the automation configuration:
+
+```bash
+automation-workflow demo signal_sweep -- --trusted --show
+automation-workflow demo retained_collection -- --trusted --show
+automation-workflow builtin manual demo
+```
+
+Review the corresponding procedure first. The sweep demonstration prepares
+its own indexed references, executes passing and intentionally failing sweeps
+and retains both validated interactive publications in a fresh workspace.
+
 
 Each tutorial links to reference material and existing implementations for deeper exploration. The marked local examples are continuously verified in the smoke and regression profiles; optional remote, container and live AI examples are not executed by those tutorials.
 
@@ -200,7 +219,7 @@ See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.m
 | Executable documents | [Tagged document workflows](docs/document-workflows.md) |
 | Workflow configuration | [Builtin manual](workflow-engine-manual-builtin.pdf), [example configuration](vigilia/specifications/workflow-configurations/feature-testing/README.md), [native colour coding](docs/workflow-native-colour.md) |
 | Vigilia specifications | [Module formats](docs/vigilia-test-module-file-formats.md), [tag queries](docs/tag-query.md), [specification manuals](docs/vigilia-specification-manuals.md), [test library](vigilia/specifications/) |
-| Derivation and comparison | [Current conversion interface](CONVERSIONS.md), [processing architecture and roadmap](docs/vigilia-processing-pipelines.md), [CPU timeline example](docs/cpu_trace_2_timeline.md) |
+| Derivation and comparison | [Current conversion interface](CONVERSIONS.md), [processing architecture and roadmap](docs/vigilia-processing-pipelines.md), [processing provenance](CONVERSIONS.md#processing-provenance-and-retention-d6), [reusable processing utilities](docs/vigilia-processing-utilities.md), [retained artifact publication, multimedia and interactive views](docs/vigilia-processing-publication.md), [CPU timeline example](docs/cpu_trace_2_timeline.md) |
 | Reports and evidence | [Independent report tools](docs/vigilia-report-tools.md), [JUnit and native results](docs/vigilia-junit.md), [run metadata](docs/vigilia-run-metadata.md), [requirements traceability](docs/vigilia-requirements-trace.md), [evidence integrity](docs/vigilia-evidence-integrity.md), [assurance policy](docs/vigilia-assurance-policy.md) |
 | CI/CD | [CI profiles and local validation](ci/README.md), [architecture](docs/ci-cd-architecture.md), [artifact retrieval and report analysis](ci/ARTIFACTS.md), [execution metadata](ci/EXECUTION.md) |
 | Containers | [Vigilia Docker preparation](docs/vigilia-docker-preparation.md) |

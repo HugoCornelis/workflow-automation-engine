@@ -1,0 +1,15 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-process residual --help
+command_tests:
+  - description: Help page of vigilia-process residual
+    exit_code: 0
+    read: |
+      usage: vigilia-process residual [options]
+
+      Extract the aligned numeric residual from a comparison JSON file.
+
+      options:
+        -h, --help       show this help message and exit
+        --input INPUT    input artifact file
+        --output OUTPUT  output artifact file
+description: Help page of vigilia-process residual

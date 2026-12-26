@@ -1,0 +1,17 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-process plot --help
+command_tests:
+  - description: Help page of vigilia-process plot
+    exit_code: 0
+    read: |
+      usage: vigilia-process plot [options]
+
+      Render a numeric CSV column as an SVG line plot.
+
+      options:
+        -h, --help           show this help message and exit
+        --input INPUT        input artifact file
+        --output OUTPUT      output artifact file
+        --column COLUMN      numeric column name
+        --x-column X_COLUMN  horizontal coordinate (default: row index)
+description: Help page of vigilia-process plot

@@ -42,6 +42,15 @@ SHA-256 inventory verification detects changes *relative to the supplied
 manifest*. Someone who can rewrite the report can also recompute an unsigned
 manifest. It is not proof of authenticity, authorization, or trusted execution.
 In addition, hashes do not independently attest to container or host integrity.
+For reports with processing provenance, sealing and verification also invoke
+`vigilia-validate-processing`. This checks recorded input/output hashes,
+processing indexes and native assertion links before accepting the report's
+complete SHA-256 inventory. A valid failed comparison can be sealed; a
+corrupt or incomplete processing record is refused. Historical reports with
+no processing provenance remain supported. Use `--require-snapshots` on the
+standalone processing validator if external digest-only inputs are unacceptable.
+See the [processing contract](../CONVERSIONS.md#processing-provenance-and-retention-d6).
+
 The sealing tool does not prevent concurrent writers; reports must be quiescent.
 
 ## Optional Ed25519 detached digital signatures

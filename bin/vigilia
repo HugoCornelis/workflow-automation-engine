@@ -28,6 +28,9 @@ use Neurospaces::Tester::JUnit;
 use Neurospaces::Tester::DockerProvenance ();
 use Neurospaces::Tester::DockerBuild ();
 use Neurospaces::Tester::ModuleSelection ();
+use Neurospaces::Tester::Processing ();
+
+our $global_processing_case_collisions = {};
 use Time::HiRes ();
 
 use POSIX qw( strftime );
@@ -60,11 +63,13 @@ my $option_output_concise = 'manual'; # possible are: 'manual', 'extended'
 my $option_output_content_line_limit = 10;
 my $option_output_figures;
 my $option_output_html;
+my $option_html_output_directory;
 my $option_output_latex;
 my $option_output_levels = [];
 my $option_output_logo = "/usr/local/neurospaces/images/images/ns-main-logo-dark2.jpg";
 my $option_output_pdf;
 my $option_output_xml_junit;
+my $option_parameters = [];
 
 # the following option is not yet available from the command line interface
 
@@ -83,8 +88,10 @@ my $option_reporting_directory;
 my $option_select_context_path = '.*';
 my $option_show_command_descriptions;
 my $option_show_command_tests;
+my $option_show_domains;
 my $option_show_images;
 my $option_show_modules;
+my $option_show_parameters;
 my $option_tags = [];
 my $option_tag_query;
 my $global_tag_query_ast;
@@ -146,6 +153,7 @@ options:
     --dump-file-structured-yaml  Dump test specifications to well structured yaml files and directories (by default in '$default_specification_dump_directory').
     --email                      Allow to send emails, the default is taken from \$ENV{NEUROSPACES_HARNESS_OPTION_EMAIL}.
     --help                       Print usage information.
+    --html-output-directory      Override the HTML specification manual directory.
     --images-clean               Remove the images and containers that are referenced by the specifications (also enable --show-images for this to work).
     --input-command-tests        Merge the given file or directory as command tests to be executed (can be given several times).
     --input-commands             Merge the given file or directory as commands to be tested (can be given several times).
@@ -161,6 +169,7 @@ options:
     --output-logo                The logo to use in PDF output.
     --output-pdf                 Generate PDF output.
     --output-xml-junit           Generate JUnit XML from the structured result journal.
+    --parameter                  Override a typed parameter (namespace.name=value; repeatable).
     --randomize-order            Randomize the order of the tests before executing them (require List::Util to be installed).
     --regex-selector             Defines a regex to run specific tests.
     --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).
@@ -170,8 +179,10 @@ options:
     --select-context-path        Select only the matching context paths (default is '$option_select_context_path').
     --show-command-descriptions  Show tests that would be run using the current configuration.
     --show-command-tests         Show all the command definitions that would be run during test execution, including the input to those commands.
+    --show-domains               Show the processing domains of selected test specifications.
     --show-images                Show the docker images and containers that are referenced by the test harnesses.
     --show-modules               Show the selected test modules and their descriptions.
+    --show-parameters            Show typed parameters of selected test specifications.
     --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
     --tag-query                  Boolean tag expression: NOT, AND, OR and parentheses (cannot be combined with --tags).
     --timeout-multiplier         Multiply all timeout values with this constant.
@@ -204,6 +215,7 @@ options:
 					    "dump-file-structured-yaml!" => \$option_dump_file_structured_yaml,
 					    "email" => \$option_email,
 					    "help!" => \$option_help,
+                                            "html-output-directory=s" => \$option_html_output_directory,
 					    "images-clean!" => \$option_images_clean,
 					    "input-command-tests=s" => $option_input_command_tests,
 					    "input-commands=s" => $option_input_commands,
@@ -219,6 +231,7 @@ options:
 					    "output-logo=s" => \$option_output_logo,
 					    "output-pdf" => \$option_output_pdf,
 					    "output-xml-junit!" => \$option_output_xml_junit,
+					    "parameter=s" => $option_parameters,
 					    "randomize-order=s" => \$option_random_order,
 					    "regex-selector=s" => \$option_regex_selector,
                                             "module=s" => $option_module_paths,
@@ -228,8 +241,10 @@ options:
 					    "select-context-path=s" => \$option_select_context_path,
 					    "show-command-descriptions!" => \$option_show_command_descriptions,
 					    "show-command-tests!" => \$option_show_command_tests,
+					    "show-domains!" => \$option_show_domains,
 					    "show-images!" => \$option_show_images,
 					    "show-modules!" => \$option_show_modules,
+					    "show-parameters!" => \$option_show_parameters,
 					    "tags=s" => $option_tags,
 					    "tag-query=s" => \$option_tag_query,
 					    "timeout-multiplier=s" => \$option_timeout_multiplier,
@@ -303,23 +318,35 @@ my $global_console_window_configuration
                                  "line_number" => 9,
                                  "prompt" => "   Activity: ",
                                 },
+             "message_started_at" => {
+                                    "formatter" => "cw_note",
+                                    "length" => $global_console_width,
+                                    "line_number" => 10,
+                                    "prompt" => " Started at: ",
+                                   },
+             "message_finished_at" => {
+                                     "formatter" => "cw_note",
+                                     "length" => $global_console_width,
+                                     "line_number" => 11,
+                                     "prompt" => "Finished at: ",
+                                    },
 	     "message_warning" => {
 				   "formatter" => "cw_note",
 				   "length" => $global_console_width,
-				   "line_number" => 10,
+				   "line_number" => 12,
 				   "prompt" => "    Warning: ",
 				  },
 	     "message_error" => {
 				 "formatter" => "cw_note",
 				 "length" => $global_console_width,
-				 "line_number" => 11,
-				 "prompt" => " Last Error: ",
+				 "line_number" => 13,
+				 "prompt" => " Last Issue: ",
 				},
 	     "end" => {
 		       "enabled" => "yes",
 		       "formatter" => "cw_note",
 		       "length" => $global_console_width,
-		       "line_number" => 12,
+		       "line_number" => 14,
 		       "prompt" => "   Finished: ",
 		      },
 	    }, "Heterarch::Test::Reporting::ConsoleWindow");
@@ -438,7 +465,8 @@ sub command_line_dispatch
 	    print "\n$synopsis\n\n$description\n\n$usage\n";
 	}
 
-	exit 0;
+	# Explicit help succeeds; a rejected option vector is a usage error.
+	exit($option_result ? 0 : 2);
     }
 
     my $harness_command_definition = $command_configuration->{known_commands}->{$harness_command};
@@ -455,7 +483,7 @@ sub command_line_dispatch
 
     my $reporting_directory = $global_config->{reporting_directory};
 
-    if ($harness_command eq 'run-tests')
+    if ($harness_command eq 'run-tests' && !@$option_parameters)
     {
 	`rm -fr '$reporting_directory'`;
     }
@@ -677,6 +705,32 @@ sub parse_options
 	die "$0: *** Error --console-type should specify one of " . (join ", ", sort keys %$Heterarch::Test::Reporting::console_types) . ".";
     }
 
+    if (@$option_parameters)
+    {
+        die "$0: --parameter requires one exact --module and a fresh explicit --reporting-directory\n"
+            unless @$option_module_paths == 1 && defined($option_reporting_directory) && length($option_reporting_directory);
+        die "$0: --parameter cannot be combined with additional selection, merge, trace, cleanup or dump options\n"
+            if @$option_tags || defined($option_tag_query) || $option_select_context_path ne '.*'
+                || defined($option_random_order) || @$option_input_modules || @$option_input_commands
+                || @$option_input_command_tests || defined($option_trace) || $option_images_clean
+                || $option_dump_json || $option_dump_perl || $option_dump_yaml
+                || $option_dump_file_structured_json || $option_dump_file_structured_yaml;
+        die "$0: --parameter supports only execution, --show-parameters and specification derive\n"
+            if defined($option_output) || $option_output_html || $option_output_latex || $option_output_pdf
+                || $option_output_figures || $option_show_command_descriptions || $option_show_command_tests
+                || $option_show_images || $option_show_modules || $option_show_domains || @$option_output_levels;
+        Neurospaces::Tester::Processing::parse_parameter_overrides($option_parameters);
+    }
+
+    die "$0: --show-domains and --show-parameters are mutually exclusive\n"
+        if $option_show_domains && $option_show_parameters;
+    if (($option_show_domains || $option_show_parameters) && (defined($option_output) || $option_output_html || $option_output_latex
+        || $option_output_pdf || $option_output_figures || $option_show_command_descriptions
+        || $option_show_command_tests || $option_show_images || $option_show_modules || $option_images_clean))
+    {
+        die "$0: " . ($option_show_domains ? "--show-domains" : "--show-parameters") . " cannot be combined with other output or image cleanup options\n";
+    }
+
     if (not defined $option_output)
     {
 	if ($option_output_html)
@@ -709,6 +763,16 @@ sub parse_options
 
 	    $option_output = "Heterarch::Test::Output::Formatter::YAML::CommandTests";
 	}
+        elsif ($option_show_parameters)
+        {
+            $global_test_report->{output_format} = 'yaml_exit';
+            $option_output = "Heterarch::Test::Output::Formatter::Parameters";
+        }
+        elsif ($option_show_domains)
+        {
+            $global_test_report->{output_format} = 'yaml_exit';
+            $option_output = "Heterarch::Test::Output::Formatter::Domains";
+        }
 	elsif ($option_show_images)
 	{
 	    $global_test_report->{output_format} = 'yaml_exit';
@@ -767,6 +831,7 @@ sub parse_options
 	   dump_file_structured_yaml => $option_dump_file_structured_yaml,
 	   email => $option_email,
 	   help => $option_help,
+           html_output_directory => $option_html_output_directory,
 	   images_clean => $option_images_clean,
 	   input_commands => $option_input_commands,
 	   input_modules => $option_input_modules,
@@ -789,8 +854,10 @@ sub parse_options
 	   select_context_path => $option_select_context_path,
 	   show_command_descriptions => $option_show_command_descriptions,
 	   show_command_tests => $option_show_command_tests,
+	   show_domains => $option_show_domains,
 	   show_images => $option_show_images,
 	   show_modules => $option_show_modules,
+	   show_parameters => $option_show_parameters,
 	   tags => $option_tags,
            tag_query => $option_tag_query,
 	   timeout_multiplier => $option_timeout_multiplier,
@@ -2380,11 +2447,28 @@ sub harness_command_run_tests
         $reporter->{result_recorder} = $global_result_recorder;
     }
 
+    die "$0: --parameter does not accept positional module selectors\n" if @$option_parameters && @$arguments;
     my $test_library = load_test_library($arguments, $reporter);
 
     # randomize test module order if requested
 
     my $module_definitions = $test_library->{test_modules};
+    if (@$option_parameters)
+    {
+        die "$0: cannot apply parameter overrides to a module with loader errors\n" if $global_error_count;
+        my $record = apply_invocation_parameters($module_definitions, $option_parameters,
+            !$option_show_parameters, $global_config->{tests_directory}, $option_module_paths->[0]);
+        if ($global_result_recorder)
+        {
+            $global_result_recorder->set_parameter_overrides($record);
+        }
+        else
+        {
+            Neurospaces::Tester::Processing::write_index("$global_config->{reporting_directory}/parameter-overrides.json", $record);
+        }
+    }
+
+    $global_processing_case_collisions = Neurospaces::Tester::Processing::case_collisions($module_definitions);
 
     if (defined $option_random_order)
     {
@@ -2410,7 +2494,7 @@ sub harness_command_run_tests
         push @filters, 'tags' if @$option_tags;
         push @filters, 'tag_query' if defined $option_tag_query;
         push @filters, 'context_path' if $option_select_context_path ne '.*';
-        $global_result_recorder->set_selection_scope(\@filters);
+        $global_result_recorder->set_selection_scope(\@filters) unless @$option_parameters;
     }
 
     # Register identities from definition order before any selection or
@@ -2776,6 +2860,13 @@ sub application_initialize_configuration_and_environment
 
     my $harness_command = shift;
 
+    die "$0: --parameter is only supported by run-tests or specification derive\n"
+        if @$option_parameters && $harness_command ne 'run-tests' && $harness_command ne 'derive';
+    die "$0: --show-parameters is an inspection option of run-tests\n"
+        if $option_show_parameters && $harness_command ne 'run-tests' && $harness_command ne 'help';
+    die "$0: --show-domains is an inspection option of run-tests\n"
+        if $option_show_domains && $harness_command ne 'run-tests' && $harness_command ne 'help';
+
     if ($harness_command eq 'images-build')
     {
         die "$0: images-build cannot be combined with test output, cleanup, context-path, or randomization options\n"
@@ -2988,14 +3079,24 @@ sub initialize_config
 	$global_config->{html_output_directory} = "./vigilia/html";
     }
 
+    if (defined $option_html_output_directory)
+    {
+        die "$0: --html-output-directory requires a nonempty directory\n"
+            unless length $option_html_output_directory;
+        $global_config->{html_output_directory} = $option_html_output_directory;
+    }
+
     if (not exists $global_config->{reporting_directory})
     {
 	$global_config->{reporting_directory} = "./report_$global_config->{package}->{name}";
-
-	if ($option_reporting_directory)
-	{
-	    $global_config->{reporting_directory} = $option_reporting_directory;
-	}
+    }
+    # An explicit CLI destination takes precedence over a trusted project's
+    # default. Publication/inspection must not overwrite an existing report.
+    if (defined $option_reporting_directory)
+    {
+        die "$0: --reporting-directory requires a nonempty directory\n"
+            unless length $option_reporting_directory;
+        $global_config->{reporting_directory} = $option_reporting_directory;
     }
 
     # Image-only preparation is not a test run. Keep its reports separate,
@@ -3007,7 +3108,18 @@ sub initialize_config
 
     my $reporting_directory = "$global_config->{reporting_directory}";
 
-    my $error = Utilities::create_directories($reporting_directory);
+    # Reserve override-run output atomically; never reuse or remove a
+    # previous report. Require its parent to exist (no implicit tree creation).
+    my $error;
+    if (@$option_parameters)
+    {
+        die "$0: --parameter reporting directory must be new: $reporting_directory ($!)\n"
+            unless mkdir($reporting_directory);
+    }
+    else
+    {
+        $error = Utilities::create_directories($reporting_directory);
+    }
 
     if ($error)
     {
@@ -3122,6 +3234,8 @@ sub initialize_globals
 	   global => {
 		      config => $global_config,
 		      error_count => $global_error_count,
+                      failure_count => 0,
+                      execution_error_count => $global_error_count,
 		      status => 'initializing',
 		      test_counters => {
 					current => {
@@ -3361,7 +3475,9 @@ sub report_exit
 
     report_send_by_email($image_reporter);
 
-    # if there were errors
+    # The legacy error count remains the non-success aggregate used for gating.
+    my $outcomes = Heterarch::Test::Reporting::format_outcome_counts(
+        $global_error_count, $global_test_report->{global}->{failure_count});
 
     if ($global_error_count)
     {
@@ -3371,7 +3487,7 @@ sub report_exit
 
         my $summary = $image_reporter
             ? "$0: $global_error_count error(s)\n"
-            : "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $global_error_count error(s)\n";
+            : "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $outcomes\n";
         report_completion_output($image_reporter, $summary . "$0: exit_code $exit_code\n\n");
 
 	exit $exit_code;
@@ -3383,7 +3499,8 @@ sub report_exit
     {
 	# exit, possibly success
 
-	report_completion_output($image_reporter, "$0: $global_error_count error(s)\n\n");
+	my $summary = $image_reporter ? "$global_error_count error(s)" : $outcomes;
+        report_completion_output($image_reporter, "$0: $summary\n\n");
 
 	exit $exit_code;
     }
@@ -3465,8 +3582,10 @@ sub report_send_by_email
 
 	my $default_answer_prompt = $global_error_count ? "Y/n" : "y/N";
 
-	print $global_fd_output "\n---\n  These tests generated $global_error_count error(s)";
-	print $global_fd_output ( $global_error_count ? "  Because errors were found, you should really consider sending an email to inform the developer of this software package\n" : "" );
+	my $outcomes = Heterarch::Test::Reporting::format_outcome_counts(
+            $global_error_count, $global_test_report->{global}->{failure_count});
+        print $global_fd_output "\n---\n  These tests generated $outcomes";
+	print $global_fd_output ( $global_error_count ? "  Because failures or errors were found, you should really consider sending an email to inform the developer of this software package\n" : "" );
 	print $global_fd_output "\n  Ok to send an email to hugo.cornelis\@gmail.com for this test report,\n  this email will not reveal your identity to the recipient ?  [$default_answer_prompt]";
 
 	my $answer = readline(*STDIN);
@@ -3631,6 +3750,14 @@ sub cd_construct_command_line
 
     my $command_prefix = shift;
 
+    if (Neurospaces::Tester::Processing::has_application_parameters($command_definition))
+    {
+        die "application parameters do not support harness prefixes\n"
+            if ref($command_prefix) eq 'ARRAY' && @$command_prefix;
+        return Neurospaces::Tester::Processing::application_command_line(
+            Neurospaces::Tester::Processing::application_plan($command_definition));
+    }
+
     # if we have a command_prefix
 
     if (defined $command_prefix
@@ -3757,12 +3884,7 @@ sub cd_run
 
 	$command_test->rebless();
 
-	my $not_started = $command_test->ct_run_complete($execution_context, $executor);
-
-	# Conversion verification is a runtime operation, not a publication
-	# operation. Excluded/disabled tests must not fetch or compare artifacts.
-	main::ct_conversion_verify($command_test, $execution_context)
-	    if !$not_started && $executor->ex_supports_runtime_assertions();
+	$command_test->ct_run_complete($execution_context, $executor);
     }
 
     # repair the command test environment
@@ -3863,11 +3985,10 @@ sub close_pending
 	#t neurospaces uses readline, not sure needs investigation,
 	#t perhaps.
 
-	$global_exp->hard_close();
-
-	$global_exp = undef;
-
-	$global_running_command_definition = undef;
+	my $pending = $global_exp;
+        $global_exp = undef;
+        $global_running_command_definition = undef;
+        $pending->hard_close();
     }
 }
 
@@ -4041,7 +4162,17 @@ sub spawn_new
 
     # apply the execution prefix from the harnessing clauses
 
-    my $command_line = $execution_context->ec_construct_command_line($command_definition);
+    my $plan = $execution_context->{application_plan};
+    my $command_line;
+    if ($plan)
+    {
+        $command_line = Neurospaces::Tester::Processing::application_command_line($plan);
+        $execution_context->{last_command_line} = $command_line;
+    }
+    else
+    {
+        $command_line = $execution_context->ec_construct_command_line($command_definition);
+    }
 
     if (defined $option_debugging
 	and $option_debugging eq 'spawn_new')
@@ -4065,7 +4196,8 @@ sub spawn_new
 
 	# remember to spawn a new command
 
-	my $spawn_new = !$global_exp || !$command_definition->{recycle};
+	my $spawn_new = !$global_exp || !$command_definition->{recycle}
+            || ($global_running_command_definition && $global_running_command_definition->{typed_application});
 
 	# if the command can be executed
 
@@ -4145,6 +4277,13 @@ sub spawn_new
 		    # set the running_command_definition
 
 		    $global_running_command_definition = $command_line;
+                    if ($plan)
+                    {
+                        $global_running_command_definition->{typed_application} = 1;
+                        $execution_context->{application_execution} = {
+                            %$plan, transport => 'local-expect', status => 'spawned',
+                        };
+                    }
 
 		    $reporter->report_message("message_command", "Executing '$command_line->{original_command}'");
 
@@ -4156,6 +4295,12 @@ sub spawn_new
 
 		    $global_previous_command_side_effects = 0;
 		}
+                elsif ($plan)
+                {
+                    eval { $global_exp->hard_close(); };
+                    $global_exp = undef;
+                    $execution_context->{application_start_error} = "cannot execute $command";
+                }
 		else
 		{
 		    my $module_definition = $execution_context->get_module_definition();
@@ -4678,21 +4823,38 @@ sub ct_run_complete
 
     # run the test executor which will run the command_test
 
-    my $execution_result = $executor->ex_ct_run($command_test);
+    my $application_error = $executor->ex_supports_runtime_assertions()
+        && $execution_context->{application_start_error};
+    my $execution_result = $application_error
+        ? { error => $application_error, application_error => 1 }
+        : $executor->ex_ct_run($command_test);
 
     $execution_result ||= {};
 
     # Runtime assertions apply only to executors that run the command.
 
-    if ($executor->ex_supports_runtime_assertions())
+    if ($executor->ex_supports_runtime_assertions() && !$application_error)
     {
 	$execution_result
 	    = $command_test->check_exit_code($executor, $execution_result);
+
+        # A required derived-artifact comparison is part of this assertion.
+        # Do not acquire artifacts after a failed direct assertion, or during
+        # inspection. Record the combined result before releasing the context.
+        if (!$execution_result->{error} && exists $command_test->{conversion})
+        {
+            my $conversion_result = main::ct_conversion_verify($command_test, $execution_context);
+            $execution_result = { %$execution_result, %$conversion_result };
+        }
     }
 
     # process errors
 
     my $error = $execution_result->{error};
+    my $status = $error
+        ? ((!$executor->ex_supports_runtime_assertions() || $execution_result->{read_error}
+            || $execution_result->{processing_error} || $execution_result->{application_error}) ? 'error' : 'failed')
+        : 'passed';
 
     if ($error)
     {
@@ -4741,16 +4903,16 @@ sub ct_run_complete
 		  seen => $before_match,
 		  subdescription => $command_definition_description,
                   junit_assertion_failure => 1,
+                  outcome => $status,
 		 },
 		);
     }
 
-    # The complete command-test result is known only after optional exit_code
-    # checking.  Capture it before ec_end() removes the execution context;
-    # reparation errors remain separate infrastructure events.
+    # The complete command-test result is known only after exit status
+    # checking and any required derived-artifact comparison. Capture it before
+    # ec_end() removes the execution context; reparation errors remain separate infrastructure events.
     if ($global_result_recorder && $executor->ex_supports_runtime_assertions())
     {
-        my $status = $error ? ($execution_result->{read_error} ? 'error' : 'failed') : 'passed';
         my $properties = {
             status => $status,
             description => $command_test->{description} // '',
@@ -4758,6 +4920,10 @@ sub ct_run_complete
             duration => Time::HiRes::time() - $result_started,
             ($error ? (error => "$error") : ()),
         };
+        $properties->{application_execution} = $execution_context->{application_execution}
+            if $execution_context->{application_execution};
+        $properties->{processing_provenance} = $execution_result->{processing_provenance}
+            if defined $execution_result->{processing_provenance};
         for my $field (qw(expected_exit_code actual_exit_code exit_signal))
         {
             $properties->{$field} = $execution_result->{$field}
@@ -6434,14 +6600,14 @@ sub is_selected_by_tag
 
     if ($global_test_report->{output_format} eq 'executor')
     {
-        my $error_count = $reporter->get_error_count();
+        my $outcomes = $reporter->outcome_counts();
 
         $reporter->report_message_info("message_info",
             "Element $element_definition->{description} is not selected by tag ("
             . (defined $option_tag_query ? $option_tag_query : join ", ", @$option_tags)
             . " is the active tag filter).\nTotal of "
             . "$global_test_report->{global}->{test_counters}->{current}->{command_test}"
-            . " test(s) (encountered $error_count error(s) so far)");
+            . " test(s) (encountered $outcomes so far)");
     }
 
     $global_test_report->{not_selected_by_tag}->{elements}->{$element_name} = 'not_selected_by_tag';
@@ -6825,10 +6991,10 @@ sub ec_end
 	}
 	else
 	{
-	    my $error_count = $reporter->get_error_count();
+	    my $outcomes = $reporter->outcome_counts();
 
 	    $reporter->report_message_end($message_level, "End of tests of $description
-Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $error_count error(s) so far)");
+Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $outcomes so far)");
 	}
     }
 
@@ -7237,10 +7403,10 @@ sub is_disabled
 	{
 	    my $reporter = $self->{reporter};
 
-	    my $error_count = $reporter->get_error_count();
+	    my $outcomes = $reporter->outcome_counts();
 
 	    $reporter->report_message_info("message_info", "Tests of $description are disabled ($disabled)
-Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $error_count error(s) so far)");
+Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $outcomes so far)");
 	}
 
 	return 1;
@@ -9270,7 +9436,31 @@ sub ex_cd_start
 
     my $command_definition = $execution_context->get_command_definition();
 
-    $command_definition->cd_start($self);
+    delete @{$execution_context}{qw(application_plan application_execution application_start_error)};
+    if (Neurospaces::Tester::Processing::has_application_parameters($command_definition))
+    {
+        local $SIG{'__DIE__'} = undef;
+        $execution_context->{last_command_line} = {};
+        my $ok = eval {
+            my $plan = Neurospaces::Tester::Processing::application_plan($command_definition);
+            die "application parameters require local execution without an active harness or --trace\n"
+                if $execution_context->harness_current() || $option_trace;
+            $execution_context->{application_plan} = $plan;
+            $command_definition->cd_start($self);
+            1;
+        };
+        unless ($ok && $execution_context->{application_execution})
+        {
+            $execution_context->{application_start_error} ||= $@ || 'application startup did not complete';
+            eval { Heterarch::Test::CommandDefinition::Interactive::close_pending(); };
+            $self->{expect_object} = undef;
+            return;
+        }
+    }
+    else
+    {
+        $command_definition->cd_start($self);
+    }
 
     # process the command_definition specific clauses
 
@@ -9311,13 +9501,10 @@ sub ex_terminate
 
     my $reporter = $execution_context->{reporter};
 
-    my $error_count = $reporter->get_error_count();
-
-    $reporter->report_message("message_info", "
-Total of $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s) (encountered $error_count error(s) in total)
- Started at: $global_test_report->{global}->{time_start},
-Finished at: $global_test_report->{global}->{time_end}.
-");
+    $reporter->report_run_summary(
+        $global_test_report->{global}->{test_counters}->{current}->{command_test},
+        $global_test_report->{global}->{time_start},
+        $global_test_report->{global}->{time_end});
     # $reporter->report_message("message_info", "$report_text\n");
 
     #! this could be an error message
@@ -11695,7 +11882,9 @@ sub _output_html_command_definition_command_arguments
 
 	my $arguments = $command_line->{arguments} || [];
 
-	$command_string = join ' ', grep { defined $_ and $_ ne '' } ($command, @$arguments);
+	$command_string = Neurospaces::Tester::Processing::has_application_parameters($command_definition)
+            ? $command_line->{original_command}
+            : join(' ', grep { defined $_ and $_ ne '' } ($command, @$arguments));
     };
 
     if (!$command_string)
@@ -13015,7 +13204,8 @@ sub _output_latex_command_definition_command_arguments
 
     my $command = $command_line->{command};
 
-    my $command_string = join ' ', $command, @$arguments;
+    my $command_string = Neurospaces::Tester::Processing::has_application_parameters($command_definition)
+        ? $command_line->{original_command} : join(' ', $command, @$arguments);
 
     if ($cd_1)
     {
@@ -14575,7 +14765,8 @@ sub ex_cd_start
 
 	my $command = $command_line->{command};
 
-	my $command_string = $command . ' ' . join ' ', @ { $arguments || [] };
+	my $command_string = Neurospaces::Tester::Processing::has_application_parameters($command_definition)
+            ? $command_line->{original_command} : $command . ' ' . join(' ', @{$arguments || []});
 
 	my $context_path = $execution_context->get_context_path();
 
@@ -14913,6 +15104,152 @@ sub ex_terminate
 	{
 	    system $command_list;
 	}
+    }
+}
+
+
+package Heterarch::Test::Output::Formatter::Domains;
+
+# Traverse the same selected assertions as the other specification inspectors.
+# Resolving a conversion only constructs its declarative stage definitions.
+our @ISA = ("Heterarch::Test::Output::Summarizer");
+
+# Unlike the runtime executor, never start a command definition.
+sub ex_cd_start {}
+
+sub ex_ct_run
+{
+    my ($self, $command_test) = @_;
+    return {} unless exists $command_test->{conversion};
+    my ($object, $error) = main::_resolve_conversion_object($command_test->{conversion});
+    if ($error)
+    {
+        $self->{processing_selection_error} = 1;
+        return { error => "processing " . ($self->isa("Heterarch::Test::Output::Formatter::Parameters") ? "parameter" : "domain") . " inspection: $error" };
+    }
+    local $SIG{'__DIE__'} = undef;
+    my $case = eval { Neurospaces::Tester::Processing::case_mirror(
+        $self->{execution_context}->get_module_definition(), $command_test) };
+    if (!defined($case) || $global_processing_case_collisions->{$case} || exists $self->{processing_cases}->{$case})
+    {
+        $self->{processing_selection_error} = 1;
+        return { error => "processing case inspection: " . ($@ || "ambiguous case '$case'") };
+    }
+    $self->{processing_cases}->{$case} = {
+        case => $case, description => $command_test->{description} // '',
+        has_actual => exists($command_test->{conversion}->{actual}) ? 1 : 0,
+    };
+    if ($object->{parameter_indexed})
+    {
+        my $id = eval { Neurospaces::Tester::Processing::parameter_set_id($object->{parameters},
+            Neurospaces::Tester::Processing::application_plan($self->{execution_context}->get_command_definition())) };
+        if (!$id)
+        {
+            $self->{processing_selection_error} = 1;
+            return {error => "parameter-set inspection: $@"};
+        }
+        $self->{parameter_set_ids}->{$case} = $id;
+    }
+    $self->{parameter_cases}->{$case} = $object->{parameters} if $object->{parameters};
+    my $domains = Neurospaces::Tester::Processing::domains($object->chain(), $object->{comparison_plan} || []);
+    $self->{processing_domains}->{$_} = 1 for @$domains;
+    if (my $graph = $object->{graph_plan})
+    {
+        $self->{processing_domains}->{$graph->{source_domain}} = 1;
+        $self->{processing_domains}->{$_->{produces}} = 1 for values %{$graph->{sources}};
+    }
+    return {};
+}
+
+sub ex_terminate
+{
+    my ($self) = @_;
+    my @domains = sort keys %{$self->{processing_domains} || {}};
+    $global_test_report->{processing_domains} = \@domains;
+    my @cases = map { $self->{processing_cases}->{$_} } sort keys %{$self->{processing_cases} || {}};
+    $global_test_report->{processing_cases} = \@cases;
+    if (defined $global_config->{reporting_directory})
+    {
+        my $path = "$global_config->{reporting_directory}/processing-selection.json";
+        if (!$self->{processing_selection_error})
+        {
+            # Keep the native YAML report composed of ordinary Perl scalars.
+            # JSON::PP booleans are blessed scalar references, which YAML::PP's
+            # Core schema cannot represent. Preserve the JSON schema on a copy.
+            my @json_cases = map {
+                +{ %$_, has_actual => $_->{has_actual} ? JSON::PP::true : JSON::PP::false }
+            } @cases;
+            Neurospaces::Tester::Processing::write_index($path, {
+                schema_version => 1, cases => \@json_cases, domains => \@domains,
+            });
+        }
+        elsif (-e $path || -l $path)
+        {
+            unlink($path) or die "cannot invalidate previous processing selection: $!\n";
+        }
+    }
+    $self->{execution_context}->{reporter}->report_message_info_no_rulers(
+        'message_info', "Processing domains:\n" . (@domains ? join("\n", @domains) : '(none)'));
+}
+
+
+package Heterarch::Test::Output::Formatter::Parameters;
+
+# Same selection and refusal boundary as domain discovery. Do not copy
+# typed JSON booleans to the native YAML report.
+our @ISA = ("Heterarch::Test::Output::Formatter::Domains");
+
+sub ex_ct_run
+{
+    my ($self, $command_test) = @_;
+    my $context = $self->{execution_context};
+    my $command = $context->get_command_definition();
+    if (Neurospaces::Tester::Processing::has_application_parameters($command))
+    {
+        local $SIG{'__DIE__'} = undef;
+        my $plan = eval { Neurospaces::Tester::Processing::application_plan($command) };
+        unless ($plan)
+        {
+            $self->{processing_selection_error} = 1;
+            return {error => "application parameter inspection: $@"};
+        }
+        my $module = $context->get_module_definition();
+        my $ordinal = 0;
+        for my $candidate (@{$module->{command_definitions} || []})
+        {
+            ++$ordinal;
+            last if $candidate == $command;
+        }
+        my $path = $command->{command_definition_path} // sprintf('command-%04d', $ordinal);
+        $self->{application_commands}->{$module->{name}."\0".$path} = {
+            module => $module->{name}, command_definition_path => $path, %$plan,
+        };
+    }
+    return $self->SUPER::ex_ct_run($command_test);
+}
+
+sub ex_terminate
+{
+    my ($self) = @_;
+    my %cases = (%{$self->{parameter_cases} || {}}, %{$self->{parameter_set_ids} || {}});
+    my @cases = map { +{case => $_, parameters => $self->{parameter_cases}->{$_} || {},
+        ($self->{parameter_set_ids}->{$_} ? (parameter_set_id => $self->{parameter_set_ids}->{$_}) : ())} }
+        sort keys %cases;
+    my @commands = map { $self->{application_commands}->{$_} }
+        sort keys %{$self->{application_commands} || {}};
+    my $path = "$global_config->{reporting_directory}/processing-parameters.json";
+    if (!$self->{processing_selection_error})
+    {
+        Neurospaces::Tester::Processing::write_index($path, {schema_version => 1, cases => \@cases, commands => \@commands});
+        my $json = JSON::PP->new->canonical->ascii->pretty;
+        $self->{execution_context}->{reporter}->report_message_info_no_rulers(
+            'message_info', "Processing parameters:\n" . (@cases ? $json->encode(\@cases) : '(none)'));
+        $self->{execution_context}->{reporter}->report_message_info_no_rulers(
+            'message_info', "Application parameters:\n" . (@commands ? $json->encode(\@commands) : '(none)'));
+    }
+    elsif (-e $path || -l $path)
+    {
+        unlink($path) or die "cannot invalidate previous parameter inspection: $!\n";
     }
 }
 
@@ -15266,6 +15603,46 @@ sub get_error_count
 }
 
 
+# get_error_count remains the historical aggregate diagnostic count.
+sub get_failure_count
+{
+    my ($self) = @_;
+    return $self->{failure_count} || 0;
+}
+
+sub format_outcome_counts
+{
+    my ($total, $failures) = @_;
+    $failures ||= 0;
+    my $errors = $total - $failures;
+    return "$failures failure(s), $errors error(s)";
+}
+
+sub outcome_counts
+{
+    my ($self) = @_;
+    return format_outcome_counts($self->get_error_count(), $self->get_failure_count());
+}
+
+# Keep the structured completion summary separate from ordinary activity
+# messages, whose single-line preview deliberately flattens newlines.
+sub report_run_summary
+{
+    my ($self, $tests, $started_at, $finished_at) = @_;
+    my $outcomes = $self->outcome_counts();
+    $self->report_message("message_info", "
+Total of $tests test(s) (encountered $outcomes in total)
+ Started at: $started_at,
+Finished at: $finished_at.
+");
+}
+
+sub outcome_label
+{
+    my ($arguments) = @_;
+    return ($arguments->{outcome} // '') eq 'failed' ? 'Failure' : 'Error';
+}
+
 sub new
 {
     my $package = shift;
@@ -15280,6 +15657,7 @@ sub new
     bless $self, $package;
 
     $self->{error_count} = 0;
+    $self->{failure_count} = 0;
 
     return $self;
 }
@@ -15419,22 +15797,23 @@ sub _differences_report
 
 	{
 	    my $error_count = $self->get_error_count();
+            my $label = outcome_label($arguments);
 
 	    my $processed_expected = [ split "\n", $expected, ];
 
-	    $processed_expected = join "\n*** Error $error_count: expected: ", "", @$processed_expected, "\n";
+	    $processed_expected = join "\n*** $label $error_count: expected: ", "", @$processed_expected, "\n";
 
 	    $differences_report->{processed_expected} = $processed_expected;
 
 	    my $processed_seen = [ split "\n", $seen, ];
 
-	    $processed_seen = join "\n*** Error $error_count: seen: ", "", @$processed_seen, "\n";
+	    $processed_seen = join "\n*** $label $error_count: seen: ", "", @$processed_seen, "\n";
 
 	    $differences_report->{processed_seen} = $processed_seen;
 
 	    my $processed_diff = [ split "\n", $diff, ];
 
-	    $processed_diff = join "\n*** Error $error_count: diff: ", "", @$processed_diff, "\n";
+	    $processed_diff = join "\n*** $label $error_count: diff: ", "", @$processed_diff, "\n";
 
 	    $differences_report->{processed_diff} = $processed_diff;
 	}
@@ -15486,6 +15865,7 @@ sub _global_error_add
     my $subdescription = $error_report->{subdescription};
 
     $self->{error_count}++;
+    $self->{failure_count}++ if ($error_report->{outcome} // '') eq 'failed';
 
     my $error_count = $self->{error_count};
 
@@ -15494,11 +15874,14 @@ sub _global_error_add
     # fill in the error report
 
     $global_test_report->{global}->{error_count} = $error_count;
+    $global_test_report->{global}->{failure_count} = $self->get_failure_count();
+    $global_test_report->{global}->{execution_error_count} = $error_count - $self->get_failure_count();
 
     my $error_report_brief
 	= {
 	   context_path => $context_path,
 	   error => $error,
+           outcome => $error_report->{outcome} // 'error',
 	   (defined $subdescription) ? ($subdescription => { description => $description, }, ) : (description => $description),
 	  };
 
@@ -15531,6 +15914,7 @@ sub _report_error_add
     use Clone 'clone';
 
     my $error_report = clone($arguments);
+    $error_report->{outcome} = ($arguments->{outcome} // '') eq 'failed' ? 'failed' : 'error';
 
     if (defined $option_debugging
 	and $option_debugging eq 'errors')
@@ -15616,6 +16000,7 @@ sub _report_error_summary
 		    "060_command_prefix" => $error_report->{command_prefix},
 		   },
 	   error => $error_report->{error},
+           outcome => $error_report->{outcome},
 	   report_error_directory => $report_error_directory,
 	  };
 
@@ -16065,11 +16450,12 @@ sub report_error_add
 
     my $error_count = $self->{error_count};
 
-    print $fd_output "*** Error $error_count: $error ($description, package $package_name, $module_name, error_count $global_error_count)\n";
+    my $label = Heterarch::Test::Reporting::outcome_label($arguments);
+    print $fd_output "*** $label $error_count: $error ($description, package $package_name, $module_name, non_success_count $global_error_count)\n";
 
     my $context_path = $arguments->{context_path};
 
-    print $fd_output "*** Error $error_count: $context_path\n";
+    print $fd_output "*** $label $error_count: $context_path\n";
 
     _error_report_differences($fd_output, $error_report);
 
@@ -16291,6 +16677,7 @@ sub report_error_add
     my $arguments = shift;
 
     $self->{error_count}++;
+    $self->{failure_count}++ if ($arguments->{outcome} // '') eq 'failed';
 
     if ($self->{result_recorder} && !$arguments->{junit_assertion_failure})
     {
@@ -16457,6 +16844,13 @@ sub report_test_completed
 }
 
 
+sub report_run_summary
+{
+    my ($self, @summary) = @_;
+    $_->report_run_summary(@summary) for @{$self->{reporters}};
+}
+
+
 sub report_progress
 {
     my $self = shift;
@@ -16523,7 +16917,8 @@ sub report_error_add
 
     my $error_count = $self->{error_count};
 
-    my $message = "Error $error_count: $error ($description, package $package_name, $module_name, error_count $global_error_count)";
+    my $label = Heterarch::Test::Reporting::outcome_label($arguments);
+    my $message = "$label $error_count: $error ($description, package $package_name, $module_name, non_success_count $global_error_count)";
 
     $self->message("message_error", { message => $message, }, );
     $self->_report_test_counts();
@@ -16543,14 +16938,30 @@ sub message
     $self->SUPER::message($type, $arguments);
 }
 
+sub report_run_summary
+{
+    my ($self, $tests, $started_at, $finished_at) = @_;
+    # Other console layouts retain their original presentation.
+    return $self->SUPER::report_run_summary($tests, $started_at, $finished_at)
+        unless exists $self->{configuration}->{message_started_at}
+            && exists $self->{configuration}->{message_finished_at};
+
+    my $outcomes = $self->outcome_counts();
+    $self->message('message_activity', {
+        message => "Total of $tests test(s) (encountered $outcomes in total)",
+    });
+    $self->message('message_started_at', { message => $started_at });
+    $self->message('message_finished_at', { message => $finished_at });
+}
+
 sub _report_test_counts
 {
     my ($self) = @_;
     return unless exists $self->{configuration}->{message_activity};
     my $executed = $self->{completed_runtime_tests} // 0;
-    my $errors = $self->get_error_count();
+    my $outcomes = $self->outcome_counts();
     $self->SUPER::message('message_info', {
-        message => "$executed test(s) executed; $errors error(s) encountered",
+        message => "$executed test(s) executed; $outcomes encountered",
     });
 }
 
@@ -16861,12 +17272,12 @@ my %option_derive_options;
 
 $global_command_line_configuration->{command_configuration}->{known_commands}->{"derive"}
     = {
-       description => "Run a specification's conversion chain to derive timelines / benchmarks from a result.",
+       description => "Run a specification's conversion chain to derive artifacts and reference benchmarks.",
        executor => "main::harness_command_derive",
        capture_stdout => 0,
        help => {
 		synopsis => "$0 derive --conversion-type <type> --input <file> --output-directory <dir> [--mirror <path>] [--option k=v]...\n       $0 derive --output-directory <dir> [selection]   # walk specifications' conversion: blocks",
-		usage => "Runs the external conversion chain named by a conversion 'type'.\n"
+		usage => "Runs the external processing chain named by a conversion 'type'.\n"
 		    . "Explicit mode converts one --input (placed under --mirror); otherwise every\n"
 		    . "selected command_test carrying a 'conversion:' block is converted, mirrored\n"
 		    . "by its specification path.  Output goes under\n"
@@ -16886,7 +17297,7 @@ my $option_template_selftest_help;
 
 $global_command_line_configuration->{command_configuration}->{known_commands}->{"template-selftest"}
     = {
-       description => "Self-test the declarative-chain string interpolation (timeline phase G0).",
+       description => "Self-test the declarative processing-chain string interpolation.",
        executor => "main::harness_command_template_selftest",
        capture_stdout => 0,
        help => {
@@ -16916,17 +17327,67 @@ our $global_conversion_chains
     = {
       };
 
-# Resolve a conversion block to a runnable object, in precedence order: an inline
-# declarative chain, a named declarative chain (shadows a Perl package of the same
-# type), else the built-in Perl package.  Returns ($object, $error_string).
+# Resolve a conversion block to a runnable object: an explicit graph, an
+# inline declarative chain, a named declarative chain (shadows a Perl package
+# of the same type), else the built-in package. Returns ($object, $error_string).
 sub _resolve_conversion_object
 {
     my ($conversion) = @_;
 
+    local $SIG{'__DIE__'} = undef;
+    return (undef, 'conversion must be a mapping') unless ref($conversion) eq 'HASH';
+    my $indexed = exists($conversion->{reference_identity});
+    if ($indexed)
+    {
+        return (undef, 'conversion.reference_identity must be parameter-set with inline graph/chain and explicit comparisons')
+            unless ($conversion->{reference_identity} // '') eq 'parameter-set'
+                && (ref($conversion->{graph}) eq 'ARRAY' || ref($conversion->{chain}) eq 'ARRAY')
+                && ref($conversion->{comparisons}) eq 'ARRAY' && @{$conversion->{comparisons}};
+        eval { Neurospaces::Tester::Processing::parameter_reference_policy($conversion->{provenance}); 1; }
+            or return (undef, "conversion: $@");
+    }
+    my $parameters;
+    my $bound = eval { ($conversion, $parameters) = Neurospaces::Tester::Processing::bind_parameters($conversion); 1; };
+    return (undef, "conversion: $@") unless $bound;
     my $type = defined $conversion->{type} ? $conversion->{type} : '';
     my $options = $conversion->{options} || {};
+    return (undef, 'conversion.options must be a mapping')
+        if exists($conversion->{options}) && ref($conversion->{options}) ne 'HASH';
+
+    if (exists $conversion->{graph})
+    {
+        my $object = eval {
+            my $plan = Neurospaces::Tester::Processing::graph_plan($conversion);
+            my $obj = Heterarch::Test::Conversion::Graph->new({ type => 'graph', options => $options });
+            $obj->{parameters} = $parameters if $parameters;
+            $obj->{parameter_indexed} = 1 if $indexed;
+            $obj->{graph_plan} = $plan;
+            $obj->{comparison_plan} = $plan->{comparisons};
+            # Validate template keys without executing anything. Actual paths
+            # will be supplied by the runner after dependency resolution.
+            for my $node (@{$plan->{nodes}})
+            {
+                my %ctx = (stem => 'stem', mirror => 'mirror', stage => $node->{name}, type => 'graph');
+                $ctx{"opt.$_"} = $options->{$_} for keys %$options;
+                $ctx{"input.$_"} = 'input' for keys %{$node->{inputs}};
+                $ctx{"output." . $_->{name}} = 'output' for @{$node->{outputs}};
+                Heterarch::Test::Template::expand_args($node->{args}, \%ctx);
+            }
+            for my $point (@{$plan->{comparisons}})
+            {
+                my %ctx = (expected => 'expected', actual => 'actual', tolerance_file => 'tolerance',
+                    ($point->{output} ? (output => 'output') : ()));
+                Heterarch::Test::Template::expand_args($point->{args}, \%ctx);
+            }
+            $obj;
+        };
+        return (undef, "conversion: $@") if $@;
+        return ($object, undef);
+    }
 
     # 1. inline declarative chain
+    return (undef, 'conversion.chain must be a list')
+        if exists($conversion->{chain}) && ref($conversion->{chain}) ne 'ARRAY';
     if (ref $conversion->{chain} eq 'ARRAY')
     {
 	my $object = eval {
@@ -16936,8 +17397,11 @@ sub _resolve_conversion_object
 
 	return (undef, "conversion: $@") if $@;
 
+        $object->{parameters} = $parameters if $parameters;
+        $object->{parameter_indexed} = 1 if $indexed;
 	# build the chain now so a malformed chain fails here, not mid-run
-	eval { $object->chain(); 1; } or return (undef, "conversion: $@");
+	eval { $object->{comparison_plan} = Neurospaces::Tester::Processing::comparison_plan($conversion, $object->chain()); 1; }
+            or return (undef, "conversion: $@");
 
 	return ($object, undef);
     }
@@ -16952,7 +17416,8 @@ sub _resolve_conversion_object
 
 	return (undef, "conversion: $@") if $@;
 
-	eval { $object->chain(); 1; } or return (undef, "conversion: $@");
+	eval { $object->{comparison_plan} = Neurospaces::Tester::Processing::comparison_plan($conversion, $object->chain()); 1; }
+            or return (undef, "conversion: $@");
 
 	return ($object, undef);
     }
@@ -16965,12 +17430,41 @@ sub _resolve_conversion_object
 	return (undef, "derive: unknown conversion type '$type'");
     }
 
-    return ($package->new({ type => $type, options => $options, }), undef);
+    my $object = $package->new({ type => $type, options => $options, });
+    eval { $object->{comparison_plan} = Neurospaces::Tester::Processing::comparison_plan($conversion, $object->chain()); 1; }
+        or return (undef, "conversion: $@");
+    return ($object, undef);
+}
+
+sub apply_invocation_parameters
+{
+    my ($modules, $assignments, $runtime, $specifications, $selected_module) = @_;
+    my $target = Neurospaces::Tester::Processing::parameter_override_target($modules,
+        Neurospaces::Tester::Processing::parse_parameter_overrides($assignments));
+    die "$0: selected module identity disagrees with parameter override target\n"
+        if defined($selected_module) && ($target->{module}{name} // '') ne $selected_module;
+    my ($object, $error) = _resolve_conversion_object($target->{effective_conversion});
+    die "$0: parameter override: $error\n" if $error;
+    my $case = Neurospaces::Tester::Processing::case_mirror($target->{module}, $target->{test});
+    my $application = Neurospaces::Tester::Processing::application_plan($target->{effective_command});
+    my $id = Neurospaces::Tester::Processing::parameter_set_id($object->{parameters}, $application);
+    if ($runtime)
+    {
+        Neurospaces::Tester::Processing::indexed_reference_preflight(File::Basename::dirname($specifications),
+            $case, Neurospaces::Tester::Processing::artifact_stem($target->{effective_conversion}{input}),
+            $object->{parameters}, $application, $object->chain(), $object->{comparison_plan});
+    }
+    # Keep the original assertion/command objects and recorder identities.
+    $target->{command}{parameters} = $target->{effective_command}{parameters}
+        if exists($target->{effective_command}{parameters});
+    $target->{test}{conversion} = $target->{effective_conversion};
+    return {schema_version => 1, case => $case, parameter_set_id => $id,
+        arguments => $target->{arguments}};
 }
 
 sub _derive_run_conversion
 {
-    my ($conversion, $input, $output_directory, $mirror) = @_;
+    my ($conversion, $input, $output_directory, $mirror, $command_definition) = @_;
 
     my ($object, $error) = _resolve_conversion_object($conversion);
 
@@ -16981,7 +17475,7 @@ sub _derive_run_conversion
 	return $error;
     }
 
-    return $object->run($input, $output_directory, $mirror);
+    return $object->run_reference($input, $output_directory, $mirror, $conversion->{provenance}, $command_definition);
 }
 
 sub harness_command_template_selftest
@@ -17063,6 +17557,14 @@ sub harness_command_derive
     my $arguments = shift;
     my $reporter = shift;
 
+    if (@$option_parameters)
+    {
+        die "$0: --parameter derive requires --output-directory, an exact module and no explicit/positional conversion options\n"
+            unless defined($option_derive_output_directory) && length($option_derive_output_directory)
+                && !defined($option_derive_conversion_type) && !defined($option_derive_input)
+                && !defined($option_derive_mirror) && !keys(%option_derive_options) && !@$arguments;
+    }
+
     # --- explicit single-conversion mode --------------------------------
     if (defined $option_derive_conversion_type or defined $option_derive_input)
     {
@@ -17113,18 +17615,18 @@ sub harness_command_derive
 	die "$0: *** Test Library Error: $library_error";
     }
 
+    if (@$option_parameters)
+    {
+        die "$0: cannot apply parameter overrides to a module with loader errors\n" if $global_error_count;
+        my $record = apply_invocation_parameters($test_library->{test_modules}, $option_parameters,
+            0, $global_config->{tests_directory}, $option_module_paths->[0]);
+        Neurospaces::Tester::Processing::write_index("$global_config->{reporting_directory}/parameter-overrides.json", $record);
+    }
     my $count = 0;
+    Neurospaces::Tester::Processing::validate_cases($test_library->{test_modules} || []);
 
     foreach my $module_definition (@{ $test_library->{test_modules} || [] })
     {
-	# mirror the specification path: the module name (its summary path with
-	# the trailing /summary.yml removed) plus the command_test name.
-	my $module_mirror = $module_definition->{name} // '';
-
-	$module_mirror =~ s{/summary\.ya?ml$}{};
-
-	$module_mirror =~ s{\.ya?ml$}{};
-
 	foreach my $command_definition (@{ $module_definition->{command_definitions} || [] })
 	{
 	    foreach my $command_test (@{ $command_definition->{command_tests} || [] })
@@ -17133,14 +17635,7 @@ sub harness_command_derive
 
 		next if not $conversion;
 
-		my $test_name = $command_test->{name}
-		    // $command_test->{context_path}
-		    // "unnamed";
-
-		my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
-
-		# keep the mirror hierarchy (slashes) but neutralise other odd chars
-		$mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
+                my $mirror = Neurospaces::Tester::Processing::case_mirror($module_definition, $command_test);
 
 		my $error = _derive_run_conversion
 		    (
@@ -17148,6 +17643,7 @@ sub harness_command_derive
 		     $conversion->{input},
 		     $output_base,
 		     $mirror,
+		     $command_definition,
 		    );
 
 		if ($error)
@@ -17170,7 +17666,7 @@ sub harness_command_derive
 
 package Heterarch::Test::Template;
 
-# Flat string interpolation for declarative conversion chains (timeline phase G0).
+# Flat string interpolation for declarative processing chains.
 #
 # Placeholders:  {name}  or  {name:default}, where <name> is a context key, which
 # may be dotted (e.g. opt.quantise_ms).  {{ and }} are literal braces.  An unknown
@@ -17347,6 +17843,50 @@ sub _program_path
     return -x $beside ? $beside : $program;
 }
 
+sub run_reference
+{
+    my ($self, $input, $base, $mirror, $policy, $command_definition) = @_;
+    local $Neurospaces::Tester::Processing::ACTIVE;
+    local $SIG{'__DIE__'} = undef;
+    my $result;
+    my $ok = eval {
+        $mirror //= '';
+        Neurospaces::Tester::Processing::validate_mirror($mirror);
+        my $prefix = 'derived-and-generated' . (length($mirror) ? "/$mirror" : '');
+        my ($parameter_id, $application);
+        if ($self->{parameter_indexed})
+        {
+            die "indexed references require a specification case\n" unless length($mirror) && $command_definition;
+            $application = Neurospaces::Tester::Processing::application_plan($command_definition);
+            $parameter_id = Neurospaces::Tester::Processing::parameter_set_id($self->{parameters}, $application);
+            Neurospaces::Tester::Processing::parameter_reference_policy($policy);
+            for my $tree ($prefix, "benchmarks/$mirror")
+            {
+                my $candidate = Neurospaces::Tester::Processing::parameter_reference_path($base, "parameter-sets/$parameter_id/$tree");
+                die "indexed reference case already exists: $candidate; derive into a fresh output base\n" if -e $candidate;
+            }
+            $base = Neurospaces::Tester::Processing::parameter_reference_base($base, $parameter_id);
+        }
+
+        Neurospaces::Tester::Processing::provenance_begin(base => $base,
+            path => "$prefix/processing-provenance.json", mode => 'reference',
+            case => $mirror, policy => $policy, parameters => $self->{parameters},
+            parameter_set_id => $parameter_id, reference_application_plan => $application,
+            source_directory => $global_config->{tests_directory},
+            protected_paths => [$input, ($self->{graph_plan} ? map { $_->{input} } values %{$self->{graph_plan}->{sources}} : ())]);
+        $result = $self->run($input, $base, $mirror);
+        1;
+    };
+    $result = $@ || 'reference processing exception' unless $ok;
+    my $finalized = eval {
+        Neurospaces::Tester::Processing::provenance_finish($result ? 'error' : 'completed',
+            ($result ? {} : { artifacts => "$base/derived-and-generated" . (length($mirror // '') ? "/$mirror" : '') . '/artifact-index.json' }), $result);
+        1;
+    };
+    return $@ || 'reference provenance finalization failed' unless $finalized;
+    return $result;
+}
+
 sub run
 {
     my $self = shift;
@@ -17356,31 +17896,56 @@ sub run
     my $output_base = shift;        # base output directory (the vigilia tree)
 
     my $mirror = shift;             # specification-mirror subpath (may be empty)
+    my $run_options = shift || {};
 
     $mirror = '' if not defined $mirror;
 
+    Neurospaces::Tester::Processing::validate_mirror($mirror);
     my $sep = $mirror ne '' ? "/$mirror" : '';
 
-    if (not -e $input)
+    if (not defined $input or not -f $input)
     {
 	return "conversion: input '$input' does not exist";
     }
 
-    my $current_input = $input;
-
-    foreach my $stage (@{ $self->chain() })
+    my $stem = $run_options->{artifact_stem} // Neurospaces::Tester::Processing::artifact_stem($input);
+    my $chain = $self->chain();
+    my @artifacts;
+    my %produced;
+    my $stopped = 0;
+    # Validate all output paths before invoking any processing programs.
+    my @stage_paths = map { Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $_) } @$chain;
+    my $index_path = "$output_base/derived-and-generated$sep/artifact-index.json";
+    return "conversion: refusing symlink index $index_path" if -l $index_path;
+    if (-e $index_path)
     {
-	my $stage_name = $stage->{name};
+        return "conversion: index already exists: $index_path" if $run_options->{fresh};
+        unlink($index_path) or return "conversion: cannot remove previous index: $!";
+    }
+    my $current_input = $input;
+    my $previous;
+    foreach my $index (0 .. $#$chain)
+    {
+        my $stage = $chain->[$index];
+        next if $stage->{observed_only} && !$run_options->{after_stage};
+        if (exists $stage->{input})
+        {
+            $previous = $stage->{input};
+            return "conversion: comparison output '$previous' is unavailable" unless exists $produced{$previous};
+            $current_input = $produced{$previous};
+        }
+        my $artifact = $stage_paths[$index];
+        my $stage_name = $artifact->{id};
+        my $output_file = "$output_base/$artifact->{path}";
+        my $stage_dir = dirname($output_file);
+        make_path($stage_dir);
+        $artifact->{input} = $previous; # null denotes the source artifact
+        $artifact->{program} = $stage->{program};
+        $artifact->{render} = $stage->{render} if $stage->{render};
+        $previous = $stage_name;
 
-	my $stage_dir = "$output_base/derived-and-generated$sep/$stage_name";
-
-	make_path($stage_dir);
-
-	( my $stem = basename($current_input) ) =~ s/\.[^.]+$//;
-
-	my $ext = exists $stage->{extension} ? $stage->{extension} : $stage_name;
-
-	my $output_file = "$stage_dir/$stem.$ext";
+        return "conversion stage '$stage_name': output already exists: $output_file"
+            if $run_options->{fresh} && (-e $output_file || -l $output_file);
 
 	my $program = $self->_program_path($stage->{program});
 
@@ -17388,12 +17953,37 @@ sub run
 
 	my @command = ( $program, @args );
 
-	my $status = system(@command);
+        local $SIG{CHLD} = 'DEFAULT';
+        # Reference regeneration must not reuse stale outputs or overwrite a
+        # source/intermediate through a hard link or alias.
+        if (-e $output_file || -l $output_file)
+        {
+            return "unsafe previous conversion output: $output_file" if -l $output_file || !-f $output_file;
+            my @target = stat($output_file);
+            for my $known ($input, $current_input, values %produced)
+            {
+                my @source = stat($known);
+                return "conversion destination aliases input: $output_file" if @source && $source[0] == $target[0] && $source[1] == $target[1];
+            }
+            unlink($output_file) or return "cannot remove previous output '$output_file': $!";
+        }
+        my %inputs = (defined($artifact->{input}) ? ($artifact->{input} => $current_input) : (source => $current_input));
+        # The historical annotation tool consumes a sibling log implicitly.
+        if ($stage->{program} eq 'ftrace_2_annotated')
+        {
+            (my $log = $current_input) =~ s/\.[^.]+$/.log/;
+            $inputs{'annotation-log'} = $log if -f $log && $log ne $current_input;
+        }
+        my $status = Neurospaces::Tester::Processing::provenance_step('derivation', $stage_name,
+            \@command, \%inputs, { $stage_name => $output_file }, sub { system { $program } @command });
 
 	if ($status != 0)
 	{
 	    return "conversion stage '$stage_name': '" . (join ' ', @command) . "' failed (status $status)";
 	}
+
+        return "conversion stage '$stage_name': output '$output_file' is missing or not a regular file"
+            unless -f $output_file && !-l $output_file;
 
 	my $descriptor
 	    = {
@@ -17415,18 +18005,53 @@ sub run
 	# a benchmark stage is also surfaced under benchmarks/<mirror>/
 	if ($stage->{benchmark})
 	{
-	    my $benchmark_dir = "$output_base/benchmarks$sep/$stage_name";
+	    my $benchmark_file = "$output_base/$artifact->{benchmark_path}";
+            my $benchmark_dir = dirname($benchmark_file);
 
 	    make_path($benchmark_dir);
 
-	    copy($output_file, "$benchmark_dir/" . basename($output_file));
+            return "unsafe benchmark '$benchmark_file'" if -l $benchmark_file || (-e $benchmark_file && !-f $benchmark_file);
+            if (-e $benchmark_file)
+            {
+                my @target = stat($benchmark_file);
+                for my $known ($input, $current_input, $output_file, values %produced)
+                {
+                    my @source = stat($known);
+                    return "benchmark aliases input: $benchmark_file" if @source && $source[0] == $target[0] && $source[1] == $target[1];
+                }
+            }
+            my $copy_status = Neurospaces::Tester::Processing::provenance_step('benchmark', $stage_name,
+                [], { $stage_name => $output_file }, { benchmark => $benchmark_file },
+                sub { copy($output_file, $benchmark_file) ? 0 : 512 });
+            return "conversion stage '$stage_name': benchmark copy failed: $!" if $copy_status;
 
 	    Utilities::yaml_dump_file("$benchmark_dir/descriptor.yml", $descriptor);
 	}
 
 	$current_input = $output_file;
+        push @artifacts, $artifact;
+        $produced{$stage_name} = $output_file;
+        if ($run_options->{after_stage})
+        {
+            my $checkpoint = $run_options->{after_stage}->($stage_name, $output_file);
+            for my $extra (@{$checkpoint->{artifacts} || []})
+            {
+                push @artifacts, $extra;
+                $produced{$extra->{id}} = "$output_base/$extra->{path}";
+            }
+            if ($checkpoint->{stop})
+            {
+                $stopped = 1;
+                last;
+            }
+        }
     }
 
+    make_path(dirname($index_path));
+    Neurospaces::Tester::Processing::write_index($index_path, {
+        schema_version => 1, case => $mirror, source => $input, artifacts => \@artifacts,
+        ($run_options->{after_stage} ? (stopped_at_checkpoint => $stopped) : ()),
+    });
     return undef;
 }
 
@@ -17434,6 +18059,27 @@ sub run
 package Heterarch::Test::Conversion::LinuxCpu;
 
 our @ISA = ( "Heterarch::Test::Conversion" );
+
+# Compatibility defaults for historical CPU specifications. New domains
+# explicitly declare acquisition and comparator arguments.
+sub legacy_fetch_list
+{
+    return [ { from => '{base}.trace', to => '{stem}.trace', input => 1 },
+             { from => '{base}.log',   to => '{stem}.log' } ];
+}
+
+sub legacy_compare_arguments
+{
+    my ($expected, $actual, $tolerance) = @_;
+    my @args = ('--expected', $expected, '--actual', $actual);
+    push @args, '--default-ms', $tolerance->{default_ms} if defined $tolerance->{default_ms};
+    if (ref $tolerance->{columns} eq 'HASH')
+    {
+        push @args, '--column-ms', "$_=$tolerance->{columns}->{$_}"
+            for sort keys %{$tolerance->{columns}};
+    }
+    return @args;
+}
 
 sub chain
 {
@@ -17452,6 +18098,7 @@ sub chain
 	push @stages,
 	    {
 	     name => 'annotated',
+             produces => 'annotated-ftrace',
 	     program => 'ftrace_2_annotated',
 	     benchmark => 0,
 	     description => 'annotated ftrace',
@@ -17467,6 +18114,7 @@ sub chain
     push @stages,
 	{
 	 name => 'cpu-timeline',
+         produces => 'cpu-timeline',
 	 program => 'cpu_trace_2_timeline',
 	 benchmark => 1,
 	 description => 'Canonical CPU timeline',
@@ -17495,6 +18143,7 @@ sub chain
     push @stages,
 	{
 	 name => 'figure',
+         produces => 'svg',
 	 extension => 'svg',
 	 program => 'cpu_timeline_2_figure',
 	 benchmark => 0,
@@ -17514,7 +18163,7 @@ sub chain
 
 package Heterarch::Test::Conversion::Declarative;
 
-# A conversion whose chain is declared as data (timeline phase G1) rather than
+# A conversion whose chain is declared as data rather than
 # coded in Perl.  It lowers each declared stage into the same stage hash
 # Conversion::run already consumes, so the run loop, descriptor writing and
 # benchmark copy are entirely unchanged.  Stage 'args' are flat template-strings
@@ -17528,11 +18177,11 @@ use File::Basename qw( );   # use the fully-qualified File::Basename::basename b
 # the object so the per-stage template context can expose {mirror}.
 sub run
 {
-    my ($self, $input, $output_base, $mirror) = @_;
+    my ($self, $input, $output_base, $mirror, $run_options) = @_;
 
     $self->{current_mirror} = defined $mirror ? $mirror : '';
 
-    return $self->SUPER::run($input, $output_base, $mirror);
+    return $self->SUPER::run($input, $output_base, $mirror, $run_options);
 }
 
 sub chain
@@ -17548,6 +18197,7 @@ sub chain
 
     my $previous_produces;
     my @stages;
+    my %seen_names;
 
     foreach my $s (@$declared)
     {
@@ -17558,29 +18208,39 @@ sub chain
 
 	my $name = $s->{name};
 
-	if (not defined $name or $name !~ m{^[A-Za-z0-9._-]+$})
+	if (!Neurospaces::Tester::Processing::identifier($name))
 	{
 	    die "declarative chain: a stage is missing a valid 'name'\n";
 	}
 
+        die "declarative chain: duplicate stage '$name'\n" if $seen_names{$name}++;
+
 	my $program = $s->{program};
 
-	if (not defined $program or $program !~ m{^[A-Za-z0-9._-]+$})
+	if (!Neurospaces::Tester::Processing::identifier($program))
 	{
 	    die "declarative chain: stage '$name' needs a bare 'program' (no slashes)\n";
 	}
 
-	if (ref $s->{args} ne 'ARRAY')
+	if (ref $s->{args} ne 'ARRAY' || grep { !defined($_) || ref($_) } @{$s->{args}})
 	{
 	    die "declarative chain: stage '$name' needs an 'args' list\n";
 	}
 
 	my $extension = exists $s->{extension} ? $s->{extension} : $name;
 	my $produces  = defined $s->{produces} ? $s->{produces} : $name;
+        die "declarative chain: stage '$name' has invalid extension\n"
+            unless Neurospaces::Tester::Processing::identifier($extension);
+        for my $field ('consumes', 'produces')
+        {
+            die "declarative chain: stage '$name' has invalid $field domain\n"
+                if exists($s->{$field}) && (!defined($s->{$field}) || ref($s->{$field}) || !length($s->{$field}) || $s->{$field} =~ /[\x00-\x1f\x7f]/);
+        }
 
 	# typed pipeline: a declared 'consumes' must match the upstream 'produces'
 	if (defined $previous_produces
 	    and defined $s->{consumes}
+            and not exists $s->{input}
 	    and $s->{consumes} ne $previous_produces)
 	{
 	    die "declarative chain: stage '$name' consumes '$s->{consumes}' but the previous stage produces '$previous_produces'\n";
@@ -17593,7 +18253,11 @@ sub chain
 	       name => $name,
 	       program => $program,
 	       extension => $extension,
+               produces => $produces,
+               (defined($s->{consumes}) ? (consumes => $s->{consumes}) : ()),
 	       benchmark => ($s->{benchmark} ? 1 : 0),
+               observed_only => ($s->{observed_only} ? 1 : 0),
+               (exists($s->{input}) ? (input => $s->{input}) : ()),
 	       make_args => sub {
 		   my ($conv, $stage_input, $stage_output) = @_;
 
@@ -17645,6 +18309,176 @@ sub _template_context
     }
 
     return $ctx;
+}
+
+
+package Heterarch::Test::Conversion::Graph;
+
+# Opt-in graph adapter. The comparison callback and artifact path contract
+# are shared with sequential conversions; no second assertion lifecycle.
+our @ISA = ('Heterarch::Test::Conversion');
+
+sub chain
+{
+    my ($self) = @_;
+    # Expose output descriptors to the existing benchmark and publication code.
+    return $self->{graph_plan}->{outputs};
+}
+
+sub run
+{
+    my ($self, $input, $base, $mirror, $opts) = @_;
+    local $SIG{'__DIE__'} = undef;
+    $opts ||= {};
+    $mirror //= '';
+    Neurospaces::Tester::Processing::validate_mirror($mirror);
+    my $plan = $self->{graph_plan};
+    my $runtime = $opts->{after_stage};
+    my %available = (source => $input, $runtime ? %{$opts->{sources} || {}} :
+        map { $_ => $plan->{sources}->{$_}->{input} } keys %{$plan->{sources}});
+    for my $id ('source', sort keys %{$plan->{sources}})
+    {
+        return "graph source '$id' is missing or not a regular file" unless defined($available{$id}) && -f $available{$id};
+    }
+    # Do not overwrite or unlink an input artifact during reference regeneration.
+    # Compare identities rather than spelling, so aliases/hardlinks are caught.
+    my $refuse_input_alias = sub {
+        my ($target) = @_;
+        my @target_stat = stat($target);
+        return unless @target_stat;
+        for my $known (values %available)
+        {
+            my @known_stat = stat($known);
+            die "graph destination aliases an available input artifact: $target\n"
+                if @known_stat && $known_stat[0] == $target_stat[0] && $known_stat[1] == $target_stat[1];
+        }
+    };
+    my $stem = $opts->{artifact_stem} // Neurospaces::Tester::Processing::artifact_stem($input);
+    my %paths = map { $_->{name} => Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $_) } @{$plan->{outputs}};
+    my $index_path = "$base/derived-and-generated" . (length($mirror) ? "/$mirror" : '') . '/artifact-index.json';
+    return "graph: refusing symlink index $index_path" if -l $index_path;
+    return "graph: index already exists: $index_path" if $opts->{fresh} && -e $index_path;
+    File::Path::make_path(File::Basename::dirname($index_path));
+    my @artifacts;
+    my @records = map { { name => $_->{name}, status => 'not-run', dependencies => $_->{dependencies} } } @{$plan->{nodes}};
+    my $index = { schema_version => 1, case => $mirror, source => $input, sources => { %available },
+        artifacts => \@artifacts, nodes => \@records, status => 'running' };
+    my $persist = sub { Neurospaces::Tester::Processing::write_index($index_path, $index); };
+    $persist->();
+    my @errors;
+    my $stopped = 0;
+    my $checkpoint_error = 0;
+    for my $i (0 .. $#records)
+    {
+        my $node = $plan->{nodes}->[$i];
+        my $record = $records[$i];
+        if (!$runtime && $node->{observed_only})
+        {
+            $record->{status} = 'skipped'; $record->{reason} = 'observed-only'; next;
+        }
+        if ($stopped)
+        {
+            $record->{reason} = 'processing stopped'; next;
+        }
+        my @missing = grep { !exists $available{$_} } map { $_->{artifact} } values %{$node->{inputs}};
+        if (@missing)
+        {
+            $record->{status} = 'blocked'; $record->{reason} = 'unavailable artifacts: ' . join(', ', sort @missing);
+            $persist->(); next;
+        }
+        $record->{status} = 'running';
+        $persist->();
+        my @pending;
+        my $ok = eval {
+            my %ctx = (stem => $stem, mirror => $mirror, stage => $node->{name}, type => 'graph');
+            for my $key (keys %{$self->{options}}) { $ctx{"opt.$key"} = $self->{options}->{$key}; }
+            for my $port (keys %{$node->{inputs}}) { $ctx{"input.$port"} = $available{$node->{inputs}{$port}->{artifact}}; }
+            for my $out (@{$node->{outputs}})
+            {
+                my $id = $out->{name};
+                my $artifact = { %{$paths{$id}} };
+                my $path = "$base/$artifact->{path}";
+                File::Path::make_path(File::Basename::dirname($path));
+                die "graph output already exists or is unsafe: $path\n"
+                    if -l $path || (-e $path && ($opts->{fresh} || !-f $path));
+                # Reference regeneration must not mistake an old output for a new one.
+                $refuse_input_alias->($path);
+                unlink($path) or die "cannot remove previous output '$path': $!\n" if -e $path;
+                $ctx{"output.$id"} = $path;
+                $artifact->{inputs} = { map { $_ => $node->{inputs}{$_}->{artifact} } keys %{$node->{inputs}} };
+                $artifact->{node} = $node->{name}; $artifact->{program} = $node->{program};
+                $artifact->{render} = $out->{render} if $out->{render};
+                push @pending, [$artifact, $path, $out];
+            }
+            my @args = Heterarch::Test::Template::expand_args($node->{args}, \%ctx);
+            my $program = $self->_program_path($node->{program});
+            local $SIG{CHLD} = 'DEFAULT';
+            my $status = Neurospaces::Tester::Processing::provenance_step('derivation', $node->{name},
+                [$program, @args], { map { $_ => $ctx{"input.$_"} } keys %{$node->{inputs}} },
+                { map { $_->[0]->{id} => $_->[1] } @pending }, sub { system { $program } $program, @args },
+                { inputs => { map { $_ => $node->{inputs}{$_}->{artifact} } keys %{$node->{inputs}} } });
+            die "program failed (wait status $status)\n" if $status != 0;
+            for my $entry (@pending)
+            {
+                die "graph output '$entry->[1]' is missing or not a regular file\n" unless -f $entry->[1] && !-l $entry->[1];
+            }
+            # Only publish the node's outputs after all have been validated.
+            for my $entry (@pending)
+            {
+                my ($artifact, $path, $out) = @$entry;
+                my $descriptor = { description => $out->{description} // "$artifact->{id} stage output",
+                    explanation => $out->{explanation} // "Produced by $node->{program}",
+                    documentation => $out->{documentation} // '', tags => $out->{tags} || ['derived', 'graph', $node->{name}] };
+                Utilities::yaml_dump_file(File::Basename::dirname($path) . '/descriptor.yml', $descriptor);
+                if ($artifact->{benchmark_path})
+                {
+                    my $benchmark = "$base/$artifact->{benchmark_path}";
+                    File::Path::make_path(File::Basename::dirname($benchmark));
+                    die "unsafe graph benchmark '$benchmark'\n" if -l $benchmark || (-e $benchmark && !-f $benchmark);
+                    $refuse_input_alias->($benchmark);
+                    my $copy_status = Neurospaces::Tester::Processing::provenance_step('benchmark', $artifact->{id},
+                        [], { $artifact->{id} => $path }, { benchmark => $benchmark },
+                        sub { File::Copy::copy($path, $benchmark) ? 0 : 512 });
+                    die "benchmark copy failed: $!\n" if $copy_status;
+                    Utilities::yaml_dump_file(File::Basename::dirname($benchmark) . '/descriptor.yml', $descriptor);
+                }
+            }
+            1;
+        };
+        if (!$ok)
+        {
+            $record->{status} = 'error'; $record->{error} = $@ || 'unknown graph execution error';
+            push @errors, "graph node '$node->{name}': $record->{error}";
+            $stopped = 1 if $plan->{on_error} eq 'stop';
+            $persist->(); next;
+        }
+        $record->{status} = 'passed';
+        for my $entry (@pending)
+        {
+            my ($artifact, $path) = @$entry;
+            push @artifacts, $artifact;
+            $available{$artifact->{id}} = $path;
+        }
+        $persist->(); # completed outputs are available even if a checkpoint is interrupted
+        if ($runtime)
+        {
+            for my $entry (@pending)
+            {
+                my $checkpoint = $runtime->($entry->[0]->{id}, $entry->[1]);
+                for my $extra (@{$checkpoint->{artifacts} || []})
+                {
+                    push @artifacts, $extra; $available{$extra->{id}} = "$base/$extra->{path}";
+                }
+                if ($checkpoint->{error}) { $checkpoint_error = 1; $record->{checkpoint_error} = 1; }
+                $persist->();
+                if ($checkpoint->{stop}) { $stopped = 1; last; }
+            }
+        }
+        $persist->();
+    }
+    $index->{status} = (@errors || $checkpoint_error) ? 'error' : $stopped ? 'stopped' : 'completed';
+    $persist->();
+    return @errors ? join("\n", @errors) : undef;
 }
 
 
@@ -17729,35 +18563,19 @@ sub _tldoc_find_actual
     my $name = $render->{name};
     my $ext = $render->{ext};
     my $leaf = "$stem.$ext";
-
-    foreach my $candidate (
-	"$root/$mirror/$name/$leaf",
-	"$root/timeline-actual/$mirror/derived-and-generated/$mirror/$name/$leaf",
-	"$root/$mirror/derived-and-generated/$mirror/$name/$leaf",
-       )
-    {
-	return $candidate if -e $candidate;
-    }
-
-    # recursive fallback: a <stem>.<ext> inside a '<name>' directory
-    my $found;
-
-    use File::Find;
-
-    find
-	(
-	 sub {
-	     return if $found;
-
-	     if ($_ eq $leaf and $File::Find::dir =~ m{/\Q$name\E$})
-	     {
-		 $found = $File::Find::name;
-	     }
-	 },
-	 $root,
-	);
-
-    return $found;
+    my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
+        { name => $name, extension => $ext });
+    my @candidates = grep { -f $_ } (
+        "$root/$mirror/$name/$leaf",
+        "$root/timeline-actual/$mirror/$paths->{path}",
+        "$root/$mirror/$paths->{path}",
+        "$root/$paths->{path}",
+    );
+    # Do not silently substitute an artifact from a different specification,
+    # or guess between several supported historical layouts.
+    die "ambiguous observed artifact for '$mirror/$name': @candidates\n"
+        if @candidates > 1;
+    return $candidates[0];
 }
 
 # Read a file's raw bytes and base64-encode them on a single line (for data URIs).
@@ -17898,12 +18716,10 @@ sub harness_command_timelines_document
     }
 
     my @cases;
+    Neurospaces::Tester::Processing::validate_cases($test_library->{test_modules} || []);
 
     foreach my $module_definition (@{ $test_library->{test_modules} || [] })
     {
-	( my $module_mirror = (defined $module_definition->{name} ? $module_definition->{name} : '') ) =~ s{/summary\.ya?ml$}{};
-	$module_mirror =~ s{\.ya?ml$}{};
-
 	foreach my $command_definition (@{ $module_definition->{command_definitions} || [] })
 	{
 	    foreach my $command_test (@{ $command_definition->{command_tests} || [] })
@@ -17912,12 +18728,8 @@ sub harness_command_timelines_document
 
 		next if not $conversion;
 
-		my $test_name = defined $command_test->{name} ? $command_test->{name} : 'unnamed';
-
-		my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
-		$mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
-
-		( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
+                my $mirror = Neurospaces::Tester::Processing::case_mirror($module_definition, $command_test);
+                my $stem = Neurospaces::Tester::Processing::artifact_stem($conversion->{input});
 
 		# expected: derive the chain on the committed raw
 		my $expected_artifact;
@@ -17931,11 +18743,15 @@ sub harness_command_timelines_document
 
 		if ($object and not $resolve_error)
 		{
-		    my $chain_error = $object->run($conversion->{input}, $expected_work, $mirror);
+		    return "timeline-documentation: indexed references require vigilia-publish-processing"
+                        if $object->{parameter_indexed};
+                    my $chain_error = $object->run_reference($conversion->{input}, $expected_work, $mirror, $conversion->{provenance});
 
-		    if (not $chain_error and $render)
+		    if (not $chain_error and $render and not $render->{observed_only})
 		    {
-			my $candidate = "$expected_work/derived-and-generated/$mirror/$render->{name}/$stem.$render->{ext}";
+			my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
+                            { name => $render->{name}, extension => $render->{ext} });
+                        my $candidate = "$expected_work/$paths->{path}";
 
 			$expected_artifact = { path => $candidate, media_type => $render->{media_type} } if -e $candidate;
 		    }
@@ -17991,11 +18807,10 @@ package main;
 # ======================================================================
 # Phase 3-wire: convert-then-compare in run-tests.
 #
-# After a command_test runs, if it carries a 'conversion:' block with an
-# 'actual:' source, fetch the freshly produced raw result from the guest, run
-# the same conversion chain on it, and compare the resulting canonical timeline
-# against the committed benchmark with the declared tolerance. A mismatch is
-# reported as a command_test error. No 'actual:' -> no-op (derive/adopt only).
+# Within a runtime assertion, fetch the declared observed artifact, derive
+# its comparison subject and compare it against the reference benchmark.
+# A completed mismatch is a failure; processing errors are errors.
+# No 'actual:' -> reference-only derivation (no runtime comparison).
 #
 #   conversion:
 #     type: linux-cpu-timeline
@@ -18071,7 +18886,7 @@ sub _conversion_render_stage
 
 	my $ext = exists $stage->{extension} ? $stage->{extension} : $stage->{name};
 
-	return { name => $stage->{name}, ext => $ext, media_type => 'image/svg+xml' };
+	return { name => $stage->{name}, ext => $ext, media_type => 'image/svg+xml', observed_only => $stage->{observed_only} };
     }
 
     my $name = $stage->{name};
@@ -18083,7 +18898,7 @@ sub _conversion_render_stage
 	? $render->{media_type}
 	: _media_type_for_ext($ext);
 
-    return { name => $name, ext => $ext, media_type => $media_type };
+    return { name => $name, ext => $ext, media_type => $media_type, observed_only => $stage->{observed_only} };
 }
 
 # Which stage's output is the comparison subject: compare.subject if given, else
@@ -18253,6 +19068,7 @@ sub _conversion_fetch
 
 	return "transport args: $@" if $@;
 
+        Neurospaces::Tester::Processing::provenance_transport_argv(@cmd);
 	return ($mode eq 'stdout')
 	    ? _conversion_spawn_to_file($to, @cmd)
 	    : _conversion_spawn(@cmd);
@@ -18265,30 +19081,185 @@ sub _conversion_fetch
     {
 	if (ref $ssh eq 'ARRAY')
 	{
+            Neurospaces::Tester::Processing::provenance_transport_argv(@$ssh, 'cat', $from);
 	    return _conversion_spawn_to_file($to, @$ssh, 'cat', $from);
 	}
 
 	# legacy string form: one controlled shell (back-compat)
 	my $command = "$ssh cat " . _conversion_shell_quote($from) . " > " . _conversion_shell_quote($to);
 
-	return (system($command) == 0) ? undef : "ssh fetch failed: $command";
+        Neurospaces::Tester::Processing::provenance_transport_argv('/bin/sh', '-c', $command);
+	return (system { '/bin/sh' } '/bin/sh', '-c', $command) == 0 ? undef : "ssh fetch failed: $command";
     }
 
     # 3. built-in local copy (shell-free)
     return (File::Copy::copy($from, $to)) ? undef : "copy '$from' -> '$to' failed: $!";
 }
 
+# Ordered checkpoints: each verdict is persisted independently of later work.
+# The outer native assertion is finalized only after this function returns.
+sub _conversion_checkpoints
+{
+    my ($object, $plan, $input, $workdir, $mirror, $stem, $fail, $sources) = @_;
+    my $record_path = "$workdir/comparison-results.json";
+    my @records = map { { name => $_->{name}, subject => $_->{subject}, status => 'not-run' } } @$plan;
+    my $report = { schema_version => 1, case => $mirror, status => 'running', comparisons => \@records };
+    my $persist = sub { Neurospaces::Tester::Processing::write_index($record_path, $report); };
+    $persist->();
+    my @mismatches;
+    my $execution_error;
+    my $after_stage = sub {
+        my ($subject, $actual) = @_;
+        my @artifacts;
+        my $checkpoint_error = 0;
+        for my $i (0 .. $#$plan)
+        {
+            my $point = $plan->[$i];
+            next unless $point->{subject} eq $subject;
+            my $record = $records[$i];
+            my $name = $point->{name};
+            my $artifact;
+            my $ok = eval {
+                my %ctx = (expected => $point->{expected_path}, actual => $actual);
+                my $directory = "$workdir/derived-and-generated/$mirror/$name";
+                File::Path::make_path($directory);
+                if ($point->{output})
+                {
+                    $artifact = Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $point->{output});
+                    $ctx{output} = "$workdir/$artifact->{path}";
+                    die "comparison output already exists: $ctx{output}\n" if -e $ctx{output} || -l $ctx{output};
+                }
+                # Separate tolerance files prevent later comparisons changing earlier inputs.
+                my $policy_directory = "$workdir/comparison-inputs/$name";
+                File::Path::make_path($policy_directory);
+                $ctx{tolerance_file} = "$policy_directory/tolerance.yml";
+                Utilities::yaml_dump_file($ctx{tolerance_file}, $point->{tolerance} || {});
+                my @args = Heterarch::Test::Template::expand_args($point->{args}, \%ctx);
+                my @command = (_conversion_program($point->{program}), @args);
+                my ($status, $text) = Neurospaces::Tester::Processing::provenance_step('comparison', $name,
+                    \@command, { expected => $ctx{expected}, actual => $ctx{actual}, tolerance => $ctx{tolerance_file} },
+                    ($artifact ? { $name => $ctx{output} } : {}), sub {
+                        Neurospaces::Tester::Processing::require_captured_fingerprint(
+                            $Neurospaces::Tester::Processing::ACTIVE->{record}{steps}[-1]{inputs}{expected},
+                            $point->{expected_fingerprint}) if $point->{expected_fingerprint};
+                        my ($diagnostic, $wait) = _conversion_run_captured(@command);
+                        # Preserve the comparator verdict even when its declared
+                        # output is subsequently found missing or invalid.
+                        $record->{diagnostic} = $diagnostic;
+                        $record->{wait_status} = $wait;
+                        $record->{verdict} = $wait == 0 ? 'passed' : 'failed' if $wait == 0 || $wait == 256;
+                        return ($wait, $diagnostic);
+                    }, { subject => $subject, tolerance => $point->{tolerance} || {}, on_mismatch => $point->{on_mismatch} });
+                $record->{diagnostic} = $text;
+                $record->{wait_status} = $status;
+                die "comparator execution failed (wait status $status): $text\n" unless $status == 0 || $status == (1 << 8);
+                $record->{verdict} = $status == 0 ? 'passed' : 'failed';
+                if ($artifact)
+                {
+                    die "comparison '$name' output missing or not a regular file\n" unless -f $ctx{output} && !-l $ctx{output};
+                    $artifact->{input} = $subject;
+                    $artifact->{kind} = 'comparison';
+                    $artifact->{program} = $point->{program};
+                    $artifact->{render} = $point->{output}->{render} if $point->{output}->{render};
+                    Utilities::yaml_dump_file("$directory/descriptor.yml", {description => "Comparison $name output", tags => ['derived', 'comparison']});
+                    push @artifacts, $artifact;
+                    $record->{artifact} = $artifact->{path};
+                }
+                $record->{status} = $record->{verdict};
+                1;
+            };
+            if (!$ok)
+            {
+                $record->{status} = 'error';
+                $checkpoint_error = 1;
+                $record->{error} = "comparison '$name': " . ($@ || 'unknown execution error');
+                $execution_error = join("\n", grep { defined $_ } ($execution_error, $record->{error}));
+                $persist->();
+                if ($object->{graph_plan} && $object->{graph_plan}->{on_error} eq 'continue-independent')
+                {
+                    next;
+                }
+                return { stop => 1, artifacts => \@artifacts, error => 1 };
+            }
+            $persist->();
+            if ($record->{status} eq 'failed')
+            {
+                push @mismatches, "comparison '$name' failed beyond tolerance:\n$record->{diagnostic}";
+                return { stop => 1, artifacts => \@artifacts, error => $checkpoint_error } if $point->{on_mismatch} eq 'stop';
+            }
+        }
+        return { artifacts => \@artifacts, error => $checkpoint_error };
+    };
+    my $chain_error;
+    my $ok = eval {
+        $chain_error = $object->run($input, $workdir, $mirror, {
+            fresh => 1, artifact_stem => $stem, after_stage => $after_stage, sources => $sources,
+        });
+        1;
+    };
+    $chain_error = $@ || 'unknown processing exception' unless $ok;
+    $execution_error = join("\n", grep { defined $_ } ($execution_error, "actual conversion failed: $chain_error")) if $chain_error;
+    $report->{status} = $execution_error ? 'error' : @mismatches ? 'failed' : 'passed';
+    $report->{error} = $execution_error if $execution_error;
+    # A missing checkpoint can never silently produce a successful assertion.
+    if ($report->{status} eq 'passed' && grep { $_->{status} eq 'not-run' } @records)
+    {
+        $execution_error = $report->{error} = 'required comparison did not execute';
+        $report->{status} = 'error';
+    }
+    for my $record (@records)
+    {
+        $record->{reason} = $execution_error
+            ? ($object->{graph_plan} ? 'subject unavailable or processing stopped after error' : 'processing stopped after error')
+            : 'processing stopped after mismatch' if $record->{status} eq 'not-run';
+    }
+    $persist->();
+    return $fail->(join("\n", grep { defined $_ } ($execution_error, @mismatches))) if $execution_error;
+    return { error => join("\n", @mismatches), expected => 'all required comparisons match', before_match => join("\n", @mismatches) } if @mismatches;
+    return {};
+}
+
+
 sub ct_conversion_verify
+{
+    my ($command_test, $execution_context) = @_;
+
+    # Configuration/IO/template exceptions are assertion execution errors.
+    # Signal handlers retain their existing termination behavior.
+    local $SIG{'__DIE__'} = undef;
+    local $Neurospaces::Tester::Processing::ACTIVE;
+    my $result = eval { _ct_conversion_verify($command_test, $execution_context) };
+    $result = { error => "conversion verification: $@", processing_error => 1 } if $@;
+    if (my $active = $Neurospaces::Tester::Processing::ACTIVE)
+    {
+        my $base = $active->{base};
+        my $case = $active->{record}->{case};
+        my $status = $result->{error} ? ($result->{processing_error} ? 'error' : 'failed') : 'passed';
+        my $ok = eval {
+            Neurospaces::Tester::Processing::provenance_finish($status, {
+                artifacts => "$base/derived-and-generated/$case/artifact-index.json",
+                comparisons => "$base/comparison-results.json" }, $result->{error});
+            1;
+        };
+        $result = { error => "processing provenance finalization: $@", processing_error => 1 } unless $ok;
+        $result->{processing_provenance} = "timeline-actual/$case/processing-provenance.json";
+    }
+    return $result;
+}
+
+sub _ct_conversion_verify
 {
     my ($command_test, $execution_context) = @_;
 
     my $conversion = $command_test->{conversion};
 
-    return if not $conversion;
+    return {} unless defined $conversion;
+    die "conversion must be a mapping\n" unless ref($conversion) eq 'HASH';
 
     my $actual = $conversion->{actual};
 
-    return if not $actual;   # only live-compare when an actual source is declared
+    return {} unless exists $conversion->{actual}; # reference-only derivation
+    die "conversion.actual must be a mapping\n" unless ref($actual) eq 'HASH';
 
     use File::Basename qw( basename dirname );
     use File::Path qw( make_path );
@@ -18299,31 +19270,16 @@ sub ct_conversion_verify
 
     my $module_name = defined $module_definition->{name} ? $module_definition->{name} : '';
 
-    my $context_path = $execution_context->get_context_path();
-
-    my $test_name = defined $command_test->{name} ? $command_test->{name} : 'unnamed';
+    my $test_name = $command_test->{name} // $command_test->{context_path} // 'unnamed';
 
     my $fail = sub {
-	my $message = shift;
-
-	$reporter->report_error_add
-	    (
-	     {
-	      context_path => $context_path,
-	      description => "timeline conversion ($test_name)",
-	      error => $message,
-	      module_name => $module_name,
-	     },
-	    );
+        return { error => "conversion ($test_name): $_[0]", processing_error => 1 };
     };
 
-    # mirror the specification path, exactly as 'derive' does
-    ( my $module_mirror = $module_name ) =~ s{/summary\.ya?ml$}{};
-    $module_mirror =~ s{\.ya?ml$}{};
-    my $mirror = $module_mirror ne '' ? "$module_mirror/$test_name" : $test_name;
-    $mirror =~ s{[^A-Za-z0-9._/-]}{_}g;
-
-    ( my $stem = basename(defined $conversion->{input} ? $conversion->{input} : 'timeline') ) =~ s/\.[^.]+$//;
+    my $mirror = Neurospaces::Tester::Processing::case_mirror($module_definition, $command_test);
+    return $fail->("duplicate processing case '$mirror'; set conversion.id to a unique identifier")
+        if $global_processing_case_collisions->{$mirror};
+    my $stem = Neurospaces::Tester::Processing::artifact_stem($conversion->{input});
 
     # resolve the conversion up front: we need its chain to locate the
     # comparison-subject stage (which de-hardcodes cpu-timeline/.cpu-timeline).
@@ -18331,36 +19287,94 @@ sub ct_conversion_verify
 
     if ($resolve_error or not $object)
     {
-	$fail->($resolve_error || "unknown conversion type");
-
-	return;
+	return $fail->($resolve_error || "unknown conversion type");
     }
 
-    my $compare = (ref $conversion->{compare} eq 'HASH') ? $conversion->{compare} : {};
-
-    my ($subject, $subject_error) = _conversion_subject_stage($object, $compare);
-
-    if ($subject_error)
-    {
-	$fail->($subject_error);
-
-	return;
-    }
-
-    # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/<subject>/<stem>.<ext>
+    my $plan = $object->{comparison_plan} || [];
+    my ($compare, $subject, $subject_paths, $expected);
+    my $legacy_cpu = 0;
     my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
-    my $expected = "$benchmarks_base/benchmarks/$mirror/$subject->{name}/$stem.$subject->{ext}";
-
-    if (not -e $expected)
+    my ($parameter_id, $reference_path, $reference_fingerprint);
+    my $policy = $conversion->{provenance};
+    if ($object->{parameter_indexed})
     {
-	$fail->("committed benchmark not found: $expected");
-
-	return;
+        ($parameter_id, $reference_path, $reference_fingerprint) =
+            Neurospaces::Tester::Processing::indexed_reference_preflight($benchmarks_base, $mirror, $stem,
+                $object->{parameters}, $execution_context->{application_execution}, $object->chain(), $plan);
+        $policy = Neurospaces::Tester::Processing::parameter_reference_policy($policy);
+        $policy = {%$policy, inputs => {%{$policy->{inputs} || {}}, 'parameter-reference' => $reference_path}};
     }
+    if (@$plan)
+    {
+        my %stages = map { $_->{name} => $_ } @{$object->chain()};
+        for my $point (@$plan)
+        {
+            Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $point->{output}) if $point->{output};
+            my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $stages{$point->{subject}});
+            $point->{expected_path} = "$benchmarks_base/$paths->{benchmark_path}" unless $parameter_id;
+            return $fail->("committed benchmark not found: $point->{expected_path}") unless -f $point->{expected_path};
+        }
+    }
+    else
+    {
+        return $fail->("conversion.compare must be a mapping")
+            if exists($conversion->{compare}) && ref($conversion->{compare}) ne 'HASH';
+        $compare = $conversion->{compare} // {};
 
-    # work dir for the fetched actual + its derived timeline
+        my $subject_error;
+        ($subject, $subject_error) = _conversion_subject_stage($object, $compare);
+
+        if ($subject_error)
+        {
+        return $fail->($subject_error);
+        }
+
+        # Legacy CPU transport and comparison defaults belong to that domain,
+        # not to generic processing. Explicit declarative contracts need neither.
+        $legacy_cpu = ($conversion->{type} // '') eq 'linux-cpu-timeline'
+            || $subject->{name} eq 'cpu-timeline';
+        return $fail->("generic comparison requires compare.program and compare.args")
+            if !$legacy_cpu && (!defined($compare->{program}) || ref($compare->{args}) ne 'ARRAY');
+        return $fail->("compare.program must be a non-empty scalar")
+            if exists($compare->{program}) && (!defined($compare->{program}) || ref($compare->{program}) || !length($compare->{program}));
+        return $fail->("compare.args must be a list of scalar arguments")
+            if exists($compare->{args}) && (ref($compare->{args}) ne 'ARRAY'
+                || grep { !defined($_) || ref($_) } @{$compare->{args}});
+
+        # committed benchmark: <parent of tests_directory>/benchmarks/<mirror>/<subject>/<stem>.<ext>
+        $subject_paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem,
+            { name => $subject->{name}, extension => $subject->{ext}, benchmark => 1 });
+        $expected = "$benchmarks_base/$subject_paths->{benchmark_path}";
+
+        if (not -f $expected)
+        {
+        return $fail->("committed benchmark not found: $expected");
+        }
+
+    }
+    return $fail->("generic acquisition requires actual.fetch")
+        if !$legacy_cpu && !exists($actual->{fetch});
+    return $fail->("actual.fetch must be a non-empty list")
+        if exists($actual->{fetch}) && (ref($actual->{fetch}) ne 'ARRAY' || !@{$actual->{fetch}});
+
+    # Work directory for observed artifacts and derived results.
     my $workdir = (defined $global_config->{reporting_directory} ? $global_config->{reporting_directory} : '.') . "/timeline-actual/$mirror";
-    make_path($workdir);
+    # Do not mistake results from an earlier assertion/run for fresh output.
+    # Keep the historical publisher-compatible directory name.
+    return $fail->("actual work directory already exists: $workdir; use a fresh reporting directory")
+        if -e $workdir || -l $workdir;
+    make_path(dirname($workdir));
+    mkdir($workdir) or return $fail->("cannot create actual work directory '$workdir': $!");
+    Neurospaces::Tester::Processing::provenance_begin(base => $workdir,
+        path => 'processing-provenance.json', mode => 'observed', case => $mirror,
+        policy => $policy, parameters => $object->{parameters}, parameter_set_id => $parameter_id,
+        application_execution => $execution_context->{application_execution},
+        run_id => ($global_result_recorder ? $global_result_recorder->run_id() : undef),
+        assertion_id => ($global_result_recorder ? $global_result_recorder->identity_for($command_test)->{id} : undef));
+
+    Neurospaces::Tester::Processing::require_captured_fingerprint(
+        $Neurospaces::Tester::Processing::ACTIVE->{record}{declared_inputs}{'parameter-reference'}, $reference_fingerprint)
+        if $parameter_id;
 
     # fetch the actual artifact(s): a declared 'fetch' list, else the default
     # <base>.trace (chain input) + <base>.log sibling.
@@ -18383,69 +19397,101 @@ sub ct_conversion_verify
 
     my $fetch_list = (ref $actual->{fetch} eq 'ARRAY' and @{ $actual->{fetch} })
 	? $actual->{fetch}
-	: [ { from => '{base}.trace', to => '{stem}.trace', input => 1 },
-	    { from => '{base}.log',   to => '{stem}.log' }, ];
+	: Heterarch::Test::Conversion::LinuxCpu::legacy_fetch_list();
 
     my @inputs = grep { ref $_ eq 'HASH' and $_->{input} } @$fetch_list;
 
     if (@inputs != 1)
     {
-	$fail->("actual.fetch: exactly one entry must set 'input: true' (found " . scalar(@inputs) . ")");
-
-	return;
+	return $fail->("actual.fetch: exactly one entry must set 'input: true' (found " . scalar(@inputs) . ")");
     }
 
     my $chain_input;
+    my @fetch_plan;
+    my %destinations;
+    my %source_destinations;
+    my $graph_sources = $object->{graph_plan} ? $object->{graph_plan}->{sources} : {};
 
     foreach my $entry (@$fetch_list)
     {
-	if (ref $entry ne 'HASH' or not defined $entry->{from} or not defined $entry->{to})
+	if (ref $entry ne 'HASH' or not defined $entry->{from} or not defined $entry->{to}
+            or ref($entry->{from}) or ref($entry->{to}))
 	{
-	    $fail->("actual.fetch: each entry needs 'from' and 'to'");
-
-	    return;
+	    return $fail->("actual.fetch: each entry needs 'from' and 'to'");
 	}
 
 	my $from = eval { Heterarch::Test::Template::interpolate($entry->{from}, \%fetch_ctx); };
 
-	if ($@) { $fail->("actual.fetch 'from': $@"); return; }
+	if ($@) { return $fail->("actual.fetch 'from': $@"); }
 
 	my $to_rel = eval { Heterarch::Test::Template::interpolate($entry->{to}, \%fetch_ctx); };
 
-	if ($@) { $fail->("actual.fetch 'to': $@"); return; }
+	if ($@) { return $fail->("actual.fetch 'to': $@"); }
 
-	if ($to_rel =~ m{^/} or $to_rel =~ m{(^|/)\.\.(/|$)})
+	if (!Neurospaces::Tester::Processing::relative_path($to_rel)
+            || $to_rel =~ m{(?:\A|/)processing-provenance\.json(?:/|\z)}
+            || $to_rel =~ m{\A(?:derived-and-generated|benchmarks|tolerance\.yml|comparison-results\.json|comparison-inputs|processing-provenance\.json|processing-snapshots)(?:/|\z)})
 	{
-	    $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
-
-	    return;
+	    return $fail->("actual.fetch: 'to' must be a safe relative path, got '$to_rel'");
 	}
 
-	my $to = "$workdir/$to_rel";
+        return $fail->("duplicate or overlapping fetch destination: $to_rel")
+            if grep { $_ eq $to_rel || index($_, "$to_rel/") == 0 || index($to_rel, "$_/") == 0 } keys %destinations;
+        $destinations{$to_rel} = 1;
+        my $source_id = $entry->{source};
+        if (exists $entry->{source})
+        {
+            return $fail->("unknown or duplicate graph source in actual.fetch")
+                unless Neurospaces::Tester::Processing::identifier($source_id) && exists($graph_sources->{$source_id})
+                    && !$source_destinations{$source_id}++ && !$entry->{input};
+        }
+        push @fetch_plan, [$from, $to_rel, $entry->{input}, $source_id];
+    }
 
-	my $fetch_error = _conversion_fetch($from, $to, $actual, \%fetch_ctx);
+    return $fail->("actual.fetch missing graph source '$_'") for grep { !$source_destinations{$_} } sort keys %$graph_sources;
+    my %acquired_sources;
+    foreach my $entry (@fetch_plan)
+    {
+        my ($from, $to_rel, $primary, $source_id) = @$entry;
+        my $to = "$workdir/$to_rel";
+        return $fail->("duplicate or existing fetch destination: $to_rel") if -e $to || -l $to;
+        make_path(dirname($to));
+        my $fetch_error;
+        my $remote = defined($actual->{ssh}) || ref($actual->{transport}) eq 'HASH';
+        my $identity = $primary ? 'source' : $source_id // $to_rel;
+        my $fetch_status = Neurospaces::Tester::Processing::provenance_step('acquisition', $identity,
+            [], (!$remote && -f $from ? { origin => $from } : {}), { $identity => $to }, sub {
+                $fetch_error = _conversion_fetch($from, $to, $actual, \%fetch_ctx);
+                return ($fetch_error ? 512 : 0, $fetch_error);
+            }, { from => $from, destination => $to_rel, method => $remote ? 'transport' : 'copy',
+                ($remote ? (transport => $actual->{transport}, ssh => $actual->{ssh}) : ()) });
 
 	if ($fetch_error)
 	{
-	    $fail->("failed to fetch actual result: $fetch_error");
-
-	    return;
+	    return $fail->("failed to fetch actual result: $fetch_error");
 	}
 
-	$chain_input = $to if $entry->{input};
+        return $fail->("fetched artifact '$to' is missing or not a regular file") unless -f $to;
+	$chain_input = $to if $primary;
+        $acquired_sources{$source_id} = $to if defined $source_id;
     }
 
-    # run the conversion chain on the actual (object resolved above)
-    my $chain_error = $object->run($chain_input, $workdir, $mirror);
+    if (@$plan)
+    {
+        return _conversion_checkpoints($object, $plan, $chain_input, $workdir, $mirror, $stem, $fail, \%acquired_sources);
+    }
+
+    # run the legacy conversion chain on the actual (object resolved above)
+    my $chain_error = $object->run($chain_input, $workdir, $mirror, { fresh => 1, artifact_stem => $stem });
 
     if ($chain_error)
     {
-	$fail->("actual conversion failed: $chain_error");
-
-	return;
+	return $fail->("actual conversion failed: $chain_error");
     }
 
-    my $actual_timeline = "$workdir/derived-and-generated/$mirror/$subject->{name}/$stem.$subject->{ext}";
+    my $actual_artifact = "$workdir/$subject_paths->{path}";
+
+    return $fail->("comparison subject '$actual_artifact' is missing") unless -f $actual_artifact;
 
     # compare: a declared comparator + tolerance (opaque to vigilia), or the
     # built-in cpu_timeline_compare flag mapping when compare.args is absent.
@@ -18459,7 +19505,7 @@ sub ct_conversion_verify
     if (ref $compare->{args} eq 'ARRAY')
     {
 	# declared CLI: flat template-strings expanded with the compare context
-	my %ctx = ( 'expected' => $expected, 'actual' => $actual_timeline );
+	my %ctx = ( 'expected' => $expected, 'actual' => $actual_artifact );
 
 	if ((join "\x00", @{ $compare->{args} }) =~ /\{tolerance_file\}/)
 	{
@@ -18474,43 +19520,41 @@ sub ct_conversion_verify
 
 	if ($@)
 	{
-	    $fail->("compare args: $@");
-
-	    return;
+	    return $fail->("compare args: $@");
 	}
 
 	@cmp = ( $program, @expanded );
     }
     else
     {
-	# built-in mapping for cpu_timeline_compare (the Perl escape hatch)
-	@cmp = ( $program, '--expected', $expected, '--actual', $actual_timeline );
-
-	if (defined $tolerance->{default_ms})
-	{
-	    push @cmp, '--default-ms', $tolerance->{default_ms};
-	}
-
-	if (ref $tolerance->{columns} eq 'HASH')
-	{
-	    foreach my $column (sort keys %{ $tolerance->{columns} })
-	    {
-		push @cmp, '--column-ms', "$column=$tolerance->{columns}->{$column}";
-	    }
-	}
+        # The legacy CPU plugin owns its tolerance flag mapping.
+        @cmp = ($program, Heterarch::Test::Conversion::LinuxCpu::legacy_compare_arguments(
+            $expected, $actual_artifact, $tolerance));
     }
 
     # run the comparator as an argument list (no shell), capturing stdout+stderr
-    my ($report, $status) = _conversion_run_captured(@cmp);
+    my %comparison_inputs = (expected => $expected, actual => $actual_artifact);
+    $comparison_inputs{tolerance} = "$workdir/tolerance.yml" if -f "$workdir/tolerance.yml";
+    my ($status, $report) = Neurospaces::Tester::Processing::provenance_step('comparison', $subject->{name},
+        \@cmp, \%comparison_inputs, {}, sub {
+            my ($text, $wait) = _conversion_run_captured(@cmp);
+            return ($wait, $text);
+        }, { subject => $subject->{name}, tolerance => $tolerance });
 
-    if ($status != 0)
+    if ($status == 0)
     {
-	$fail->("comparison ($test_name) failed beyond tolerance:\n$report");
+        $reporter->report_message("message_details", "conversion ($test_name): matches benchmark within tolerance\n");
+        return {};
     }
-    else
+    # A comparator is an assertion plugin: 0=match, 1=mismatch, other
+    # statuses (including signal/exec failures) are infrastructure errors.
+    if ($status == (1 << 8))
     {
-	$reporter->report_message("message_details", "timeline ($test_name): matches benchmark within tolerance\n");
+        return { error => "comparison ($test_name) failed beyond tolerance:\n$report",
+                 expected => "comparison against $expected: match",
+                 before_match => $report };
     }
+    return $fail->("comparator execution failed (wait status $status):\n$report");
 }
 
 

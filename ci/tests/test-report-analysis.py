@@ -534,11 +534,11 @@ class ReportAnalysisTests(unittest.TestCase):
     def test_native_anchors_exclude_later_expected_error_messages(self):
         report = {'global': {'status': 'Finished', 'error_count': 2},
                   'errors': {'error_reports': {
-                      '1': {'error': 'actual failure', 'module_name': 'a.t'},
+                      '1': {'error': 'actual failure\ncomparison details', 'module_name': 'a.t'},
                       '2': {'error': 'other failure', 'module_name': 'b.t'},
                   }}}
         run = 'run.fixture/'
-        log = ('prelude\nactual root cause\n*** Error 1: actual failure (a.t)\nassertion details\n'
+        log = ('prelude\nactual root cause\n*** Failure 1: actual failure (a.t)\nassertion details\n'
                + 'unrelated\n' * 40 + 'workflow: *** Error: expected negative test\n' * 100)
         self.replace_archive('gitlab', {
             run + 'environment.txt': SHA + '\n',

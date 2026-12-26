@@ -24,7 +24,14 @@ dist_bin_SCRIPTS = \
 	bin/vigilia-modules \
 	bin/vigilia-validate-junit \
 	bin/vigilia-validate-run-metadata \
+	bin/vigilia-validate-processing \
+	bin/vigilia-publish-processing \
+	bin/vigilia-validate-publication \
 	bin/vigilia-evidence \
+	bin/vigilia-process \
+	bin/vigilia-sweep \
+	bin/vigilia-execute \
+	bin/vigilia-collection \
 	bin/workflow \
 	bin/cpu_trace_2_timeline \
 	bin/cpu_timeline_compare \
@@ -66,6 +73,8 @@ EXTRA_DIST = \
 	CONVERSIONS.md \
 	docs/cpu_trace_2_timeline.md \
 	docs/vigilia-processing-pipelines.md \
+	docs/vigilia-processing-utilities.md \
+	docs/vigilia-processing-publication.md \
 	docs/vigilia-junit.md \
 	docs/vigilia-report-tools.md \
 	docs/vigilia-run-metadata.md \
@@ -75,6 +84,9 @@ EXTRA_DIST = \
 	ci/tests/test-workflow-native-colour.py \
 	README.md \
 	docs/document-workflows.md \
+	docs/demos/README.md \
+	docs/demos/signal-parameter-sweep.md \
+	docs/demos/retained-collection.md \
 	docs/tutorials/README.md \
 	docs/tutorials/workflow-extension-programming.md \
 	docs/tutorials/workflow-execution-and-composition.md \
@@ -82,13 +94,46 @@ EXTRA_DIST = \
 	docs/vigilia-specification-manuals.md \
 	docs/tutorials/ai-assisted-engineering.md \
 	docs/tutorials/integrated-engineering-example.md \
+	docs/tutorials/cpu-scheduling-verification.md \
+	docs/tutorials/signal-processing-verification.md \
+	docs/tutorials/statistical-verification.md \
+	examples/cpu-scheduling/produce.py \
+	examples/cpu-scheduling/reference.gaplog \
+	examples/cpu-scheduling/vigilia/specifications/cpu.module.yml \
+	examples/cpu-scheduling/vigilia.config \
+	examples/statistical-processing/produce.py \
+	examples/statistical-processing/reference.csv \
+	examples/statistical-processing/vigilia/specifications/statistics.module.yml \
+	examples/statistical-processing/vigilia.config \
 	ci/tests/test-technical-tutorials.py \
 	ci/tests/test-vigilia-manual-rendering.py \
+	ci/tests/test-vigilia-processing.py \
+	ci/tests/test-vigilia-process-utilities.py \
+	examples/signal-processing/vigilia.config \
+	examples/signal-processing/produce.py \
+	examples/signal-processing/reference.csv \
+	examples/signal-processing/presentation.json \
+	examples/signal-processing/sweep.json \
+	examples/signal-processing/vigilia/specifications/signal.module.yml \
+	examples/processing-graph/vigilia.config \
+	examples/processing-graph/processing.py \
+	examples/processing-graph/reference.txt \
+	examples/processing-graph/reference-offset.txt \
+	examples/processing-graph/vigilia/specifications/graph.module.yml \
 	docs/workflow-local-stage-execution.md \
 	configured-workflows/automation-bash-completion.sh \
 	configured-workflows/automation-commands \
 	configured-workflows/automation-commands-ci.py \
 	configured-workflows/automation-commands-document-workflows.py \
+	configured-workflows/automation-commands-publication.py \
+	configured-workflows/publication-workflows.py \
+	configured-workflows/automation-commands-tutorials.py \
+	configured-workflows/automation-commands-sweeps.py \
+	configured-workflows/automation-commands-execution.py \
+	configured-workflows/automation-commands-collections.py \
+	configured-workflows/automation-commands-demos.py \
+	configured-workflows/demo-workflows.py \
+	configured-workflows/tutorial-workflows.py \
 	configured-workflows/automation-commands-documentation \
 	configured-workflows/automation-commands-git-rewrite.py \
 	configured-workflows/automation-configuration \

@@ -96,5 +96,8 @@ and the `arinc653-sched-test` input program are retained where they identify
 external formats or applications. A native machine-readable scheduler output or
 an additional trace adapter could provide another input representation. The
 [processing roadmap](vigilia-processing-pipelines.md#45-cpu-scheduling-baseline-and-naming)
-records the currently failing ftrace self-test and the intended compatibility
-review; the gap-log self-test passes.
+records the earlier ftrace self-test failure and its D0/D1 correction. The synthetic
+ftrace and gap-log self-tests now pass; a representative real multi-period
+recording still needs validation. The executable
+[CPU scheduling tutorial](tutorials/cpu-scheduling-verification.md) demonstrates
+the gap-log path through native graph verification and publication.

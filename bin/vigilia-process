@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Standalone, deterministic artifact transformations and comparisons (Python 3.10+)."""
+
+import argparse
+import cmath
+import csv
+from fractions import Fraction
+import json
+import math
+import os
+from pathlib import Path
+import statistics
+import sys
+import tempfile
+import traceback
+import xml.etree.ElementTree as ET
+
+
+PROG = 'vigilia-process'
+SVG = 'http://www.w3.org/2000/svg'
+
+
+def finite(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f'non-finite number: {value!r}')
+    return number
+
+
+def table(path, numeric=True):
+    with open(path, encoding='utf-8', newline='') as stream:
+        reader = csv.reader(stream, strict=True)
+        header = next(reader, [])
+        if not header or any(not h.strip() for h in header) or len(set(header)) != len(header):
+            raise ValueError(f'{path}: expected unique nonempty column names')
+        rows = []
+        for row in reader:
+            if len(row) != len(header):
+                raise ValueError(f'{path}: non-rectangular row at line {reader.line_num}')
+            rows.append([finite(v) for v in row] if numeric else row)
+    if not rows:
+        raise ValueError(f'{path}: expected at least one data row')
+    return header, rows
+
+
+def column(header, name):
+    if name not in header:
+        raise ValueError(f'unknown column: {name}')
+    return header.index(name)
+
+
+def number_text(value):
+    value = finite(value)
+    return '0' if value == 0 else repr(value)
+
+
+def csv_output(stream, header, rows, numeric=True):
+    writer = csv.writer(stream, lineterminator='\n')
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow([number_text(v) for v in row] if numeric else row)
+
+
+def select(args, stream):
+    header, rows = table(args.input, numeric=False)
+    if len(set(args.columns)) != len(args.columns):
+        raise ValueError('duplicate selected column')
+    indices = [column(header, name) for name in args.columns]
+    csv_output(stream, args.columns, ([row[i] for i in indices] for row in rows), numeric=False)
+
+
+def normalize(args, stream):
+    header, rows = table(args.input)
+    factor, offset, quantum = map(finite, (args.scale, args.offset, args.quantum))
+    if quantum < 0:
+        raise ValueError('quantum must be nonnegative')
+    indices = range(len(header)) if args.column is None else [column(header, args.column)]
+    # Quantize the decimal spelling of the binary64 result, using exact rational
+    # arithmetic and ties-to-even. No tolerance is applied during derivation.
+    step = Fraction(str(quantum)) if quantum else None
+    for row in rows:
+        for i in indices:
+            value = finite(row[i] * factor + offset)
+            if step:
+                value = finite(float(round(Fraction(str(value)) / step) * step))
+            row[i] = value
+    csv_output(stream, header, rows)
+
+
+def summarize(args, stream):
+    header, rows = table(args.input)
+    index = column(header, args.column)
+    values = [row[index] for row in rows]
+    csv_output(stream, ['count', 'mean', 'population_variance', 'minimum', 'maximum'],
+               [[len(values), statistics.mean(values), statistics.pvariance(values), min(values), max(values)]])
+
+
+def histogram(args, stream):
+    header, rows = table(args.input)
+    index = column(header, args.column)
+    values = [row[index] for row in rows]
+    lower, upper = map(finite, (args.lower, args.upper))
+    if not lower < upper or not 1 <= args.bins <= 100000:
+        raise ValueError('require lower < upper and 1 <= bins <= 100000')
+    start, end = Fraction(str(lower)), Fraction(str(upper))
+    width = (end - start) / args.bins
+    edges = [float(start + i * width) for i in range(args.bins + 1)]
+    if any(a >= b for a, b in zip(edges, edges[1:])):
+        raise ValueError('bin edges collapse at binary64 precision')
+    counts = [0] * args.bins
+    # Bin membership uses the exact decimal-spelling boundaries. Interior bins
+    # are left-closed/right-open; the last bin includes the upper endpoint.
+    for value in values:
+        v = Fraction(str(value))
+        if not start <= v <= end:
+            raise ValueError('value outside declared histogram interval')
+        counts[min(args.bins - 1, int((v - start) // width))] += 1
+    csv_output(stream, ['lower', 'upper', 'count'], zip(edges, edges[1:], counts))
+
+
+def spectrum(args, stream):
+    header, rows = table(args.input)
+    rate = finite(args.sample_rate)
+    i = column(header, args.column)
+    n = len(rows)
+    if rate <= 0 or n < 2 or n > 2**20 or n & (n - 1):
+        raise ValueError('require positive sample rate and 2..1048576 power-of-two samples')
+    # Radix-2 FFT. Scale before transforming to reduce overflow risk.
+    data = [complex(row[i] / n) for row in rows]
+    j = 0
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j ^= bit
+        if i < j:
+            data[i], data[j] = data[j], data[i]
+    size = 2
+    while size <= n:
+        for k in range(size // 2):
+            weight = cmath.exp(-2j * math.pi * k / size)
+            for i in range(k, n, size):
+                j = i + size // 2
+                a, b = data[i], weight * data[j]
+                data[i], data[j] = a + b, a - b
+        size *= 2
+    # One-sided amplitude, not power or power spectral density. No window.
+    csv_output(stream, ['frequency_hz', 'amplitude'],
+               ((rate * (k / n), abs(data[k]) * (1 if k in (0, n // 2) else 2))
+                for k in range(n // 2 + 1)))
+
+
+def compare(args, stream):
+    eh, expected = table(args.expected)
+    ah, actual = table(args.actual)
+    absolute, relative = map(finite, (args.absolute, args.relative))
+    if absolute < 0 or not 0 <= relative < 1:
+        raise ValueError('require absolute >= 0 and 0 <= relative < 1')
+    shape = eh == ah and len(expected) == len(actual)
+    record = {'schema_version': 1, 'expected_columns': eh, 'actual_columns': ah,
+              'expected_rows': len(expected), 'actual_rows': len(actual),
+              'absolute': absolute, 'relative': relative, 'shape_matches': shape,
+              'mismatch_count': None, 'residual': None}
+    if shape:
+        residual, mismatches = [], 0
+        for erow, arow in zip(expected, actual):
+            residual.append([finite(a - e) for e, a in zip(erow, arow)])
+            mismatches += sum(not math.isclose(e, a, rel_tol=relative, abs_tol=absolute)
+                              for e, a in zip(erow, arow))
+        record.update(residual=residual, mismatch_count=mismatches)
+    matched = shape and record['mismatch_count'] == 0
+    record['verdict'] = 'passed' if matched else 'failed'
+    if not shape:
+        args.summary = (f'MISMATCH: table shape differs ({len(expected)} expected rows, '
+                        f'{len(actual)} actual rows; columns match: {eh == ah})')
+    elif matched:
+        args.summary = f'MATCH: {len(expected)} rows within tolerance'
+    else:
+        args.summary = f"MISMATCH: {record['mismatch_count']} value(s) outside tolerance"
+    json.dump(record, stream, sort_keys=True, indent=2, allow_nan=False)
+    stream.write('\n')
+    return 0 if matched else 1
+
+
+def residual(args, stream):
+    with open(args.input, encoding='utf-8') as source:
+        report = json.load(source)
+    if not isinstance(report, dict) or report.get('schema_version') != 1 or report.get('shape_matches') is not True:
+        raise ValueError('comparison has no aligned residual table')
+    header, rows = report['expected_columns'], report['residual']
+    if (not isinstance(header, list) or not header or
+            any(not isinstance(h, str) or not h.strip() for h in header) or len(set(header)) != len(header) or
+            header != report.get('actual_columns') or not isinstance(rows, list) or not rows or
+            len(rows) != report.get('expected_rows') or len(rows) != report.get('actual_rows') or
+            any(not isinstance(row, list) or len(row) != len(header) or
+                any(type(v) not in (int, float) for v in row) for row in rows)):
+        raise ValueError('malformed comparison residual table')
+    csv_output(stream, header, rows)
+
+
+def plot(args, stream):
+    header, rows = table(args.input)
+    yi = column(header, args.column)
+    xi = column(header, args.x_column) if args.x_column else None
+    xs = [row[xi] if xi is not None else float(i) for i, row in enumerate(rows)]
+    ys = [row[yi] for row in rows]
+
+    def coordinates(values, start, extent):
+        # Fractions avoid overflow for extreme but finite ranges.
+        numbers = [Fraction(v) for v in values]
+        low, high = min(numbers), max(numbers)
+        if low == high:
+            return [start + extent / 2] * len(numbers)
+        return [start + extent * float((v - low) / (high - low)) for v in numbers]
+
+    x = coordinates(xs, 80, 680)
+    y = coordinates(ys, 260, -210)
+    for label in (args.column, args.x_column or ''):
+        if any(not (ord(c) in (9, 10, 13) or 32 <= ord(c) <= 0xd7ff or
+                    0xe000 <= ord(c) <= 0xfffd or 0x10000 <= ord(c) <= 0x10ffff) for c in label):
+            raise ValueError('column label contains a character not allowed in XML')
+    root = ET.Element('svg', xmlns=SVG, width='800', height='320', viewBox='0 0 800 320')
+    ET.SubElement(root, 'title').text = args.column
+    ET.SubElement(root, 'rect', width='800', height='320', fill='white')
+    ET.SubElement(root, 'path', d='M80 50 V260 H760', fill='none', stroke='black')
+    ET.SubElement(root, 'polyline', points=' '.join(f'{a:.3f},{b:.3f}' for a, b in zip(x, y)),
+                  fill='none', stroke='#174e88', **{'stroke-width': '2'})
+    if len(x) == 1:
+        ET.SubElement(root, 'circle', cx=f'{x[0]:.3f}', cy=f'{y[0]:.3f}', r='3', fill='#174e88')
+    for a, b, text in [(80, 25, args.column), (80, 45, f'max {max(ys):.6g}'),
+                       (5, 260, f'{min(ys):.6g}'), (80, 285, f'{min(xs):.6g}'),
+                       (700, 285, f'{max(xs):.6g}'), (300, 310, args.x_column or 'row index')]:
+        ET.SubElement(root, 'text', x=str(a), y=str(b), **{'font-size': '12'}).text = text
+    stream.write(ET.tostring(root, encoding='unicode') + '\n')
+
+
+def write_artifact(args):
+    """Publish one complete artifact, never overwrite a source or a symlink."""
+    target = Path(args.output)
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError('output must be a regular file, not a symlink')
+    for name in ('input', 'expected', 'actual'):
+        source = getattr(args, name, None)
+        if source and (target.resolve() == Path(source).resolve() or
+                       (target.exists() and target.samefile(source))):
+            raise ValueError('output aliases an input artifact')
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', newline='',
+                                         dir=target.parent, prefix='.vigilia-process-', delete=False) as stream:
+            temporary = Path(stream.name)
+            result = args.operation(args, stream)
+        os.replace(temporary, target)
+        if getattr(args, 'summary', None):
+            print(args.summary)
+        return result or 0
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def parser():
+    def formatter(prog):
+        return argparse.HelpFormatter(prog, width=80, max_help_position=28)
+
+    p = argparse.ArgumentParser(prog=PROG, usage='%(prog)s <command> [options]',
+                                formatter_class=formatter,
+                                description='Transform, compare and render CSV artifacts.')
+    subs = p.add_subparsers(dest='command', required=True)
+
+    def command(name, operation, description, comparison=False):
+        sub = subs.add_parser(name, help=description, description=description,
+                              prog=f'{PROG} {name}', usage='%(prog)s [options]', formatter_class=formatter)
+        sub.set_defaults(operation=operation)
+        if comparison:
+            sub.add_argument('--expected', required=True, help='reference CSV file')
+            sub.add_argument('--actual', required=True, help='observed CSV file')
+        else:
+            sub.add_argument('--input', required=True, help='input artifact file')
+        sub.add_argument('--output', required=True, help='output artifact file')
+        return sub
+
+    sub = command('select', select, 'Select ordered CSV columns, including textual columns.')
+    sub.add_argument('--columns', nargs='+', required=True, help='column names in output order')
+    sub = command('normalize', normalize, 'Scale, offset and optionally quantize numeric values.')
+    sub.add_argument('--column', help='column to transform (default: all)')
+    sub.add_argument('--scale', type=float, default=1, help='multiplication factor (default: 1)')
+    sub.add_argument('--offset', type=float, default=0, help='additive offset (default: 0)')
+    sub.add_argument('--quantum', type=float, default=0, help='rounding step, zero disables (default: 0)')
+    sub = command('statistics', summarize, 'Compute count, mean, population variance and range.')
+    sub.add_argument('--column', required=True, help='numeric column name')
+    sub = command('histogram', histogram, 'Count values in a declared uniform interval.')
+    sub.add_argument('--column', required=True, help='numeric column name')
+    sub.add_argument('--lower', type=float, required=True, help='inclusive lower bound')
+    sub.add_argument('--upper', type=float, required=True, help='inclusive upper bound')
+    sub.add_argument('--bins', type=int, required=True, help='number of equal-width bins')
+    sub = command('spectrum', spectrum, 'Compute a one-sided amplitude spectrum using a radix-2 FFT.')
+    sub.add_argument('--column', required=True, help='numeric column name')
+    sub.add_argument('--sample-rate', type=float, required=True, help='sampling frequency in Hz')
+    sub = command('compare', compare, 'Compare numeric CSV tables and write a JSON verdict and residual.', comparison=True)
+    sub.add_argument('--absolute', type=float, default=0, help='absolute tolerance (default: 0)')
+    sub.add_argument('--relative', type=float, default=0, help='symmetric relative tolerance (default: 0)')
+    command('residual', residual, 'Extract the aligned numeric residual from a comparison JSON file.')
+    sub = command('plot', plot, 'Render a numeric CSV column as an SVG line plot.')
+    sub.add_argument('--column', required=True, help='numeric column name')
+    sub.add_argument('--x-column', help='horizontal coordinate (default: row index)')
+    return p
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        return write_artifact(args)
+    except (OSError, ValueError, ArithmeticError, csv.Error, KeyError, TypeError) as error:
+        print(f'{PROG}: {error}', file=sys.stderr)
+        return 2
+    except Exception:
+        # An implementation exception must never masquerade as comparator exit 1.
+        traceback.print_exc()
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

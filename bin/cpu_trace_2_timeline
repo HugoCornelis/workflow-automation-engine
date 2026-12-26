@@ -54,9 +54,9 @@ _RE_TS = re.compile(r"\s(\d+)\.(\d+):\s")
 # (setup_new_rt_entity fires only once at release). enq_entity_start carries
 # "0 0 0" and is skipped via the period_start_ns == 0 guard in the caller.
 
-# this one is specific to get something very specific to work correctly
-
-_RE_A653_EVENT = re.compile(r"arinc653_\w+:\s+(\d+)\s+(\d+)\s+-?\d+\s+.*?pid=(\d+)")
+# Accept both the older release event and the scheduler-specific period events.
+# These are external trace protocol names, not generic processing terminology.
+_RE_PERIOD_EVENT = re.compile(r"(?:setup_new_rt_entity|arinc653_\w+):\s+(\d+)\s+(\d+)\s+-?\d+\s+.*?pid=(\d+)")
 _RE_RT_RUNTIME = re.compile(r"rt_runtime=(\d+)")
 _RE_SW_PREV_PID = re.compile(r"prev_pid=(\d+)")
 _RE_SW_NEXT_PID = re.compile(r"next_pid=(\d+)")
@@ -127,7 +127,7 @@ def convert_ftrace(lines, quantise_ms, coalesce_ms=0.1):
         m_cpu = _RE_CPU.search(line)
         cpu = int(m_cpu.group(1)) if m_cpu else -1
 
-        m_evt = _RE_A653_EVENT.search(line)
+        m_evt = _RE_PERIOD_EVENT.search(line)
         if m_evt:
             period_start_ns = int(m_evt.group(1))
             deadline_ns = int(m_evt.group(2))
@@ -312,7 +312,10 @@ _SELFTEST_GAPLOG_EXPECTED = """\
 def selftest():
     ok = True
     for name, src, want in (
-        ("ftrace", _SELFTEST_FTRACE, _SELFTEST_FTRACE_EXPECTED),
+        ("ftrace-legacy-release", _SELFTEST_FTRACE, _SELFTEST_FTRACE_EXPECTED),
+        ("ftrace-period-event", _SELFTEST_FTRACE.replace(
+            "setup_new_rt_entity:", "arinc653_setup_new_rt_entity:"),
+         _SELFTEST_FTRACE_EXPECTED),
         ("gaplog", _SELFTEST_GAPLOG, _SELFTEST_GAPLOG_EXPECTED),
     ):
         got = convert(src, "auto", 0.001)

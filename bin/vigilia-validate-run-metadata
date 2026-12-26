@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import json
 import hashlib
 import re
+import runpy
 from pathlib import Path
 import sys
 
@@ -269,6 +270,13 @@ def validate(filename, require_docker=False, require_source_executor=False):
                 "unfiltered selection has active filters")
         require(selection["mode"] != "filtered" or bool(filters),
                 "filtered selection has no filters")
+    overrides = None
+    if "parameter_overrides" in metadata or "parameter_overrides" in metadata.get("selection", {}).get("filters", []):
+        try:
+            overrides = runpy.run_path(str(Path(__file__).resolve().with_name("vigilia-validate-processing"))
+                                       )["validate_override_record"](metadata)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            raise MetadataError(f"invalid parameter override metadata: {error}") from error
     run_id = metadata.get("run_id")
     require(isinstance(run_id, str) and bool(run_id), "missing run_id")
     status = metadata.get("status")
@@ -296,6 +304,8 @@ def validate(filename, require_docker=False, require_source_executor=False):
 
     counts = Counter({"journal_records": 0, "passed": 0, "failed": 0,
                       "skipped": 0, "error": 0, "infrastructure_errors": 0})
+    application_validator = None
+    override_tests = 0
     try:
         with journal.open("r", encoding="utf-8") as source:
             for number, line in enumerate(source, 1):
@@ -315,6 +325,28 @@ def validate(filename, require_docker=False, require_source_executor=False):
                         f"invalid event kind on journal line {number}")
                 require(kind != "infrastructure_error" or outcome == "error",
                         f"infrastructure event without error outcome on line {number}")
+                if "application_execution" in record:
+                    require(kind == "test" and outcome != "skipped",
+                            f"application execution attached to non-runtime event on line {number}")
+                    try:
+                        if application_validator is None:
+                            application_validator = runpy.run_path(
+                                str(Path(__file__).resolve().with_name("vigilia-validate-processing"))
+                            )["validate_application_execution"]
+                        application_validator(record["application_execution"])
+                    except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
+                        raise MetadataError(f"invalid application execution on line {number}: {error}") from error
+                if overrides and kind == "test":
+                    override_tests += 1
+                    link = record.get("processing_provenance")
+                    if link is not None or outcome == "passed":
+                        require(link == f"timeline-actual/{overrides['case']}/processing-provenance.json",
+                                "invocation parameter override case disagrees with journal")
+                    execution = record.get("application_execution")
+                    for name, argument in overrides["arguments"].items():
+                        if name.startswith("application.") and (execution or outcome == "passed"):
+                            require(execution and execution["parameters"]["application"].get(name.split(".", 1)[1], {}).get("argument") == argument,
+                                    "invocation application override disagrees with journal")
                 counts["journal_records"] += 1
                 counts[outcome] += 1
                 if kind == "infrastructure_error":
@@ -322,6 +354,9 @@ def validate(filename, require_docker=False, require_source_executor=False):
     except (OSError, UnicodeError) as error:
         raise MetadataError(f"cannot read journal: {error}") from error
 
+    if overrides:
+        require(override_tests <= 1 and (exit_code != 0 or override_tests == 1 and counts["passed"] == 1),
+                "invocation parameter override run must have one successful assertion for exit_code 0")
     result_counts = metadata.get("result_counts")
     require(isinstance(result_counts, dict), "missing finalized result_counts")
     require(set(result_counts) == set(counts), "incorrect result_counts fields")

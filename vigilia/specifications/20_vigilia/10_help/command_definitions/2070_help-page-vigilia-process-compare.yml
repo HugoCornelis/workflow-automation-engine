@@ -1,0 +1,18 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-process compare --help
+command_tests:
+  - description: Help page of vigilia-process compare
+    exit_code: 0
+    read: |
+      usage: vigilia-process compare [options]
+
+      Compare numeric CSV tables and write a JSON verdict and residual.
+
+      options:
+        -h, --help           show this help message and exit
+        --expected EXPECTED  reference CSV file
+        --actual ACTUAL      observed CSV file
+        --output OUTPUT      output artifact file
+        --absolute ABSOLUTE  absolute tolerance (default: 0)
+        --relative RELATIVE  symmetric relative tolerance (default: 0)
+description: Help page of vigilia-process compare

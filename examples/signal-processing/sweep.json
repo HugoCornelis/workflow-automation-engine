@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "module": "signal.module.yml",
+  "max_runs": 2,
+  "timeout_seconds": 60,
+  "on_mismatch": "continue",
+  "require_snapshots": true,
+  "sets": [
+    {
+      "id": "unit",
+      "parameters": {
+        "application.amplitude": "1",
+        "processing.histogram-bins": "4"
+      }
+    },
+    {
+      "id": "half",
+      "parameters": {
+        "application.amplitude": "0.5",
+        "processing.histogram-bins": "8"
+      }
+    }
+  ]
+}

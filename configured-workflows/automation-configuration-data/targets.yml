@@ -4,10 +4,91 @@ targets:
     description: used for processing of target files that are produced by other targets
   ci:
     description: Inspect and execute the shared CI process; discover and analyze GitHub/GitLab verification artifacts.
+  demo:
+    description: Run and explore reproducible local demonstrations of process knowledge, product knowledge, verification evidence and interactive publications.
+    documentation: |
+      The workflow engine captures process knowledge: how to build, operate,
+      inspect and publish a system. Vigilia captures product knowledge: what
+      the system must do, how its outputs are independently compared with
+      references, and how the resulting verification evidence is recorded.
+
+      The demonstrations connect these knowledge bases. A declarative
+      specification describes the tested application, its acquisition and
+      processing graph, comparison policies and typed parameters. Reference
+      derivation is separate from application execution. Verification retains
+      the actual outcome, intermediate artifacts, comparison diagnostics and
+      the reference artifacts consumed by the assertions.
+
+      A publication is a portable presentation of that knowledge and evidence.
+      It can combine a specification manual, figures, tables, retained media
+      and interactive controls. Presentation parameters change only the view;
+      application and processing parameters affect the independently verified
+      configuration. Filtering a publication does not start a run or change
+      any verdict. An integrity-valid failing report remains a failing report.
+
+      The demonstrations progress from the basic engineering lifecycle to
+      domain-specific processing, parameter sweeps, approved new execution
+      and retained experiment collections:
+
+      * Integrated engineering: build through a workflow, verify against a
+        specification, diagnose a regression and recover.
+      * CPU scheduling, signal processing and statistical verification:
+        explore domain-neutral processing graphs and independent references.
+      * Signal sweep: compare retained, individually verified parameter
+        configurations in a portable offline publication.
+      * Approved execution: explicitly request a new run of a reviewed
+        configuration, retain separately validated evidence and publish it.
+      * Retained collection: index independently validated sweeps and approved
+        requests and explore their separate outcomes in a shared publication.
+        A matching parameter-set identity does not imply a matching native run
+        or verdict. Compare exact retained numerical inputs using explicit
+        coordinates, compatible typed parameters and descriptive residuals.
+        Use an independently pinned query snapshot to paginate and select
+        historical metadata without rereading the original evidence.
+        Materialize exact retained point details on demand, revalidate only the
+        selected source and reuse packages only with an independent pin.
+        Optionally launch a bounded read-only local explorer from the pinned
+        query snapshot; request details and comparative publications from
+        the browser without running the application. This is a separate
+        local service, not part of the portable offline HTML.
+        With an explicitly provisioned approval, independent approval pin and
+        reviewed workspace, select an approved point and review a canonical
+        proposal. The proposal is not an authorization or verification result;
+        preparation alone cannot execute an application from the browser.
+        A separately enabled trusted local session can explicitly confirm an
+        exact proposal and retain a new independent native request. Each
+        admission consumes a one-shot review; private staging is not an
+        operating-system sandbox. Explicitly admit independently pinned reviewed
+        requests into a new collection epoch and query snapshot. The receipt
+        binds the parent index and the new sources; earlier epochs stay
+        unchanged. The retained-collection demo compares fresh and historical
+        observations without recomputing their original verdicts.
+        The collection and comparative views are not new verification or quality gates.
+
+      Start from the source checkout after installing the automation
+      configuration. Review each named procedure before using the explicit
+      trust option. Each invocation uses a fresh retained workspace; normal
+      local execution is not an operating-system sandbox. The examples use
+      deterministic synthetic data rather than live devices. The integrated
+      engineering example also needs a C compiler and installed report tools.
+
+      Discover the demonstrations and generate this manual:
+
+      .. code-block:: bash
+
+          automation-workflow --help-workflows
+          automation-workflow demo signal_sweep --help
+          automation-workflow demo signal_sweep -- --trusted --show
+          automation-workflow builtin manual demo
+
+      Most demonstrations have an optional browser-opening operation; no
+      browser is needed for automated execution, validation or packaging.
+      See docs/demos/README.md for the demonstration catalog and the
+      underlying executable procedures.
   docker:
     description: interaction with the docker build container
   documentation:
-    description: Generate documentation and discover, extract, validate and execute marked workflows.
+    description: Generate specification manuals, processing publications and retained experiment collections; discover, extract, validate and execute marked workflows and processing tutorials.
   examples:
     description: these are examples that explain how to use the APIs
   git:
@@ -17,7 +98,7 @@ targets:
   source_code:
     description: operations on the source code that is used for testing
   test:
-    description: Inspect and execute Vigilia specifications; test the workflow engine.
+    description: Inspect and execute Vigilia specifications and parameter sweeps; test the workflow engine.
   wiki_gitlab:
     description: pulls the wiki pages from gitlab (and possibly other sources) and converts them PDF (or other formats)
   workflow_vigilia:

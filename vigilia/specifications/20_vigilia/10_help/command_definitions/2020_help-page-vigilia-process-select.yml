@@ -1,0 +1,17 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-process select --help
+command_tests:
+  - description: Help page of vigilia-process select
+    exit_code: 0
+    read: |
+      usage: vigilia-process select [options]
+
+      Select ordered CSV columns, including textual columns.
+
+      options:
+        -h, --help                show this help message and exit
+        --input INPUT             input artifact file
+        --output OUTPUT           output artifact file
+        --columns COLUMNS [COLUMNS ...]
+                                  column names in output order
+description: Help page of vigilia-process select

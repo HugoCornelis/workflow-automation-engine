@@ -1,0 +1,40 @@
+---
+name: cpu.module.yml
+description: Synthetic CPU scheduling gap verification
+tags: [example, manual]
+command_definitions:
+  - command: python3 produce.py
+    description: Generate a representative scheduler gap log
+    command_tests:
+      - description: Execution gaps remain within the declared tolerance
+        exit_code: 0
+        conversion:
+          id: gap-characterization
+          input: reference.gaplog
+          provenance:
+            inputs: {application-script: produce.py}
+          source_domain: scheduler-gap-log
+          graph:
+            - name: normalize-timeline
+              program: cpu_trace_2_timeline
+              inputs:
+                log: {artifact: source, consumes: scheduler-gap-log}
+              outputs:
+                timeline: {produces: cpu-gap-timeline, extension: timeline, benchmark: true}
+              args: ['{input.log}', --format, gaplog, --quantise-ms, '0.01', -o, '{output.timeline}']
+            - name: render-timeline
+              program: cpu_timeline_2_figure
+              inputs:
+                data: {artifact: timeline, consumes: cpu-gap-timeline}
+              outputs:
+                timeline-figure: {produces: svg, extension: svg, render: {media_type: image/svg+xml}}
+              args: ['{input.data}', -o, '{output.timeline-figure}']
+          actual:
+            fetch:
+              - {from: observed.log, to: observed.log, input: true}
+          comparisons:
+            - name: gap-check
+              subject: timeline
+              program: cpu_timeline_compare
+              args: [--expected, '{expected}', --actual, '{actual}', --default-ms, '0.05', --quantum-ms, '0.01']
+              on_mismatch: continue

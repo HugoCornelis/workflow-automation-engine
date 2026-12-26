@@ -1,0 +1,19 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-process normalize --help
+command_tests:
+  - description: Help page of vigilia-process normalize
+    exit_code: 0
+    read: |
+      usage: vigilia-process normalize [options]
+
+      Scale, offset and optionally quantize numeric values.
+
+      options:
+        -h, --help         show this help message and exit
+        --input INPUT      input artifact file
+        --output OUTPUT    output artifact file
+        --column COLUMN    column to transform (default: all)
+        --scale SCALE      multiplication factor (default: 1)
+        --offset OFFSET    additive offset (default: 0)
+        --quantum QUANTUM  rounding step, zero disables (default: 0)
+description: Help page of vigilia-process normalize

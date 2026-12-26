@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+"""Independently verify retained processing bytes and native assertion links."""
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sys
+
+
+class ProcessingError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise ProcessingError(message)
+
+
+def unique_object(items):
+    result = {}
+    for key, value in items:
+        require(key not in result, f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def parse(text):
+    def invalid(value):
+        raise ProcessingError(f"non-finite JSON value: {value}")
+    return json.loads(text, object_pairs_hook=unique_object, parse_constant=invalid)
+
+
+def safe_path(base, value):
+    require(isinstance(value, str) and value and not re.search(r"[\x00-\x1f\x7f\\]", value)
+            and all(part not in ("", ".", "..") for part in value.split("/")),
+            f"unsafe processing path: {value!r}")
+    path = base
+    for part in value.split("/"):
+        path = path / part
+        require(not path.is_symlink(), f"symlink in processing path: {value}")
+    require(path.is_file(), f"missing processing file: {value}")
+    return path
+
+
+def digest(path):
+    sha = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            sha.update(chunk)
+            size += len(chunk)
+    return sha.hexdigest(), size
+
+
+def fingerprint(entry):
+    require(isinstance(entry, dict) and isinstance(entry.get("sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+            and type(entry.get("size")) is int and entry["size"] >= 0,
+            "invalid processing fingerprint")
+    return entry["sha256"], entry["size"]
+
+
+def number(value):
+    return type(value) in (float, int) and math.isfinite(value)
+
+
+def validate_parameter_entry(name, entry):
+    def text(value):
+        return isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f]", value)
+
+    def numeric(value, kind):
+        return (type(value) is int and abs(value) <= 9007199254740991
+                if kind == "integer" else number(value))
+
+    require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name) and isinstance(entry, dict),
+            "invalid parameter identity")
+    required = {"type", "value", "argument", "bindings"}
+    require(required <= set(entry) <= required | {"minimum", "maximum", "choices", "unit", "description"},
+            "invalid parameter fields")
+    kind, value, arg = (entry[key] for key in ("type", "value", "argument"))
+    require(kind in ("integer", "number", "boolean", "string", "enum") and text(arg),
+            "invalid typed parameter")
+    for field in ("unit", "description"):
+        require(field not in entry or text(entry[field]), "invalid parameter metadata")
+    if kind in ("integer", "number"):
+        require(numeric(value, kind), "invalid numeric parameter value")
+        require(re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", arg)
+                and numeric(json.loads(arg), kind) and json.loads(arg) == value,
+                "numeric parameter argument disagrees with value")
+        for field in ("minimum", "maximum"):
+            if field in entry:
+                bound = entry[field]
+                require(numeric(bound, kind) and (bound <= value if field == "minimum" else value <= bound),
+                        "parameter value violates bounds")
+    else:
+        require(not ({"minimum", "maximum"} & set(entry)), "nonnumeric parameter has bounds")
+        if kind == "boolean":
+            require(type(value) is bool and arg == ("true" if value else "false"),
+                    "boolean parameter argument disagrees with value")
+        else:
+            require(text(value) and arg == value, "text parameter argument disagrees with value")
+    if kind == "enum":
+        choices = entry.get("choices")
+        require(isinstance(choices, list) and bool(choices) and all(text(c) for c in choices)
+                and len(set(choices)) == len(choices) and value in choices, "invalid parameter choices")
+    else:
+        require("choices" not in entry, "non-enum parameter has choices")
+
+    return arg
+
+
+def validate_application_execution(execution):
+    """Check literal argv bindings, not the application's interpretation."""
+    require(isinstance(execution, dict)
+            and set(execution) == {"schema_version", "argv", "parameters", "transport", "status"}
+            and type(execution["schema_version"]) is int and execution["schema_version"] == 1
+            and execution["transport"] == "local-expect" and execution["status"] == "spawned",
+            "invalid application execution record")
+    argv = execution["argv"]
+    require(isinstance(argv, list) and len(argv) >= 2
+            and all(isinstance(arg, str) and not re.search(r"[\x00-\x1f\x7f]", arg) for arg in argv)
+            and re.fullmatch(r"[A-Za-z0-9_/.][A-Za-z0-9_/.+-]*", argv[0]),
+            "invalid application argv")
+    parameters = execution["parameters"]
+    require(isinstance(parameters, dict) and set(parameters) == {"application"}
+            and isinstance(parameters["application"], dict) and bool(parameters["application"]),
+            "invalid application parameter namespace")
+    seen = set()
+    for name, entry in parameters["application"].items():
+        arg = validate_parameter_entry(name, entry)
+        bindings = entry["bindings"]
+        require(isinstance(bindings, list) and bool(bindings), "unused application parameter")
+        for binding in bindings:
+            require(isinstance(binding, dict) and set(binding) == {"argv_index"},
+                    "invalid application binding")
+            index = binding["argv_index"]
+            require(type(index) is int and 1 <= index < len(argv) and index not in seen
+                    and argv[index] == arg, "application binding disagrees with recorded argv")
+            seen.add(index)
+
+
+def validate_parameters(journal):
+    """Validate opt-in typed values against the recorded, expanded argv.
+
+    A binding is a planned slot, not proof the operation ran. A reference
+    run does not execute comparison/observed-only bindings; partial failures
+    can leave operations unexecuted.
+    """
+    if "parameters" not in journal:
+        return
+    parameters = journal["parameters"]
+    require(isinstance(parameters, dict) and set(parameters) == {"processing"},
+            "invalid processing parameter namespace")
+    entries = parameters["processing"]
+    require(isinstance(entries, dict) and bool(entries), "missing processing parameter declarations")
+    by_operation = {}
+    for step in journal["steps"]:
+        by_operation.setdefault((step["kind"], step["name"]), []).append(step)
+    seen_slots = set()
+
+    for name, entry in entries.items():
+        arg = validate_parameter_entry(name, entry)
+
+        bindings = entry["bindings"]
+        require(isinstance(bindings, list) and bool(bindings), "unused processing parameter")
+        for binding in bindings:
+            require(isinstance(binding, dict) and set(binding) == {"kind", "name", "argv_index", "reference"},
+                    "invalid parameter binding")
+            operation, identity, index, reference = (binding[k] for k in ("kind", "name", "argv_index", "reference"))
+            require(operation in ("derivation", "comparison")
+                    and isinstance(identity, str) and re.fullmatch(r"[A-Za-z0-9._-]+", identity)
+                    and identity not in (".", "..") and type(index) is int and index >= 1
+                    and type(reference) is int and reference in (0, 1)
+                    and (operation != "comparison" or not reference), "invalid parameter binding target")
+            slot = (operation, identity, index)
+            require(slot not in seen_slots, "duplicate parameter binding slot")
+            seen_slots.add(slot)
+            steps = by_operation.get(slot[:2], [])
+            require(len(steps) <= 1, "ambiguous parameter binding step")
+            if journal["mode"] == "reference" and not reference:
+                require(not steps, "observed-only parameter binding executed during reference derivation")
+            if journal["status"] == "passed" or (journal["status"] == "completed" and reference):
+                require(bool(steps), "required parameter binding step is absent")
+            if steps:
+                argv = steps[0]["argv"]
+                require(index < len(argv) and argv[index] == arg,
+                        "parameter binding disagrees with recorded argv")
+
+
+def parameter_set_id(processing, application):
+    namespaces = dict(processing or {})
+    if application:
+        namespaces.update(application["parameters"])
+    sha = hashlib.sha256(b"vigilia-parameter-set-v1\n")
+    count = 0
+    for namespace, entries in sorted(namespaces.items()):
+        for name, entry in sorted(entries.items()):
+            arg = validate_parameter_entry(name, entry)
+            for field in (namespace, name, entry["type"], arg):
+                data = field.encode("utf-8")
+                sha.update(str(len(data)).encode("ascii") + b":" + data)
+            count += 1
+    require(count, "empty parameter-set identity")
+    return sha.hexdigest()
+
+
+def validate_parameter_set(record):
+    identity = record.get("parameter_set_id")
+    plan = record.get("reference_application_plan")
+    if "parameter_set_id" not in record:
+        require("reference_application_plan" not in record, "unindexed reference application plan")
+        return None
+    require(isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{64}", identity),
+            "invalid parameter-set identity")
+    if plan is not None:
+        require(record["mode"] == "reference" and isinstance(plan, dict)
+                and set(plan) == {"schema_version", "argv", "parameters"}, "invalid reference application plan")
+        validate_application_execution(dict(plan, transport="local-expect", status="spawned"))
+    require("reference_application_plan" not in record or plan is not None,
+            "empty reference application plan")
+    application = plan if record["mode"] == "reference" else record.get("application_execution")
+    require(identity == parameter_set_id(record.get("parameters"), application),
+            "parameter-set identity disagrees with effective typed arguments")
+    return identity
+
+
+def validate_indexed_benchmarks(record, reference):
+    identity = record["parameter_set_id"]
+    require(isinstance(reference, dict) and reference.get("schema_version") == 1
+            and reference.get("mode") == "reference" and reference.get("status") == "completed"
+            and reference.get("case") == record["case"] and not reference.get("integrity_error")
+            and "application_execution" not in reference and validate_parameter_set(reference) == identity,
+            "retained parameter-set reference identity or status mismatch")
+    execution = record.get("application_execution")
+    plan = {key: execution[key] for key in ("schema_version", "argv", "parameters")} if execution else None
+    require(reference.get("parameters") == record.get("parameters")
+            and reference.get("reference_application_plan") == plan,
+            "parameter-set reference declaration or application argv differs")
+    # Only the retained reference journal is read here. Full reference tree
+    # validation remains a separate operation before adopting the benchmark.
+    require(isinstance(reference.get("steps"), list), "missing reference operations")
+    validate_parameters(reference)
+    for step in record["steps"]:
+        if step["kind"] != "comparison" or step["status"] == "error":
+            continue
+        subject = step.get("details", {}).get("subject")
+        matches = [s for s in reference["steps"] if s.get("kind") == "benchmark"
+                   and s.get("name") == subject and s.get("status") == "passed"]
+        require(len(matches) == 1, "unrecorded parameter-set benchmark")
+        outputs = matches[0].get("outputs", {})
+        require(len(outputs) == 1, "invalid reference benchmark outputs")
+        benchmark = next(iter(outputs.values()))
+        path = benchmark.get("path")
+        expected = step["inputs"].get("expected")
+        require(isinstance(path, str) and path.startswith(f"benchmarks/{record['case']}/{subject}/")
+                and isinstance(expected, dict) and expected.get("original_path", "").endswith(
+                    f"/parameter-sets/{identity}/{path}")
+                and fingerprint(expected) == fingerprint(benchmark),
+                "consumed benchmark disagrees with parameter-set reference")
+
+
+def validate_record(base, path, *, require_snapshots=False):
+    """Check one case. External paths and executable paths are never followed."""
+    base = Path(base).resolve()
+    path = safe_path(base, str(path))
+    journal = parse(path.read_text(encoding="utf-8"))
+    require(isinstance(journal, dict) and type(journal.get("schema_version")) is int
+            and journal["schema_version"] == 1, "unsupported processing provenance schema")
+    mode, case, status = (journal.get(k) for k in ("mode", "case", "status"))
+    require(mode in ("reference", "observed") and isinstance(case, str)
+            and (not case or all(re.fullmatch(r"[A-Za-z0-9._-]+", p) and p not in (".", "..")
+                                 for p in case.split("/"))), "invalid processing case")
+    require(status in (("completed", "error") if mode == "reference" else ("passed", "failed", "error")),
+            "processing record is not finalized or has an invalid outcome")
+    require(not journal.get("integrity_error"), "producer reported inconsistent retained artifacts")
+    require(number(journal.get("started_at_epoch")) and number(journal.get("finished_at_epoch")),
+            "missing processing lifecycle timestamps")
+    retention = journal.get("external_inputs")
+    require(retention in ("snapshot", "digest-only"), "invalid external input retention policy")
+    prefix = "derived-and-generated" + (f"/{case}" if case else "")
+    expected_path = f"{prefix}/processing-provenance.json" if mode == "reference" else "processing-provenance.json"
+    require(path.relative_to(base).as_posix() == expected_path, "processing provenance path/case mismatch")
+    snapshots = path.parent.relative_to(base) / "processing-snapshots"
+    checked = {}
+    omitted = 0
+
+    def check_file(entry, output=False):
+        nonlocal omitted
+        recorded = fingerprint(entry)
+        require(isinstance(entry.get("original_path"), str), "missing original artifact path")
+        disposition = entry.get("retention")
+        require(disposition in ("in-place", "snapshot", "digest-only"), "invalid artifact retention")
+        require(not output or disposition == "in-place", "output must be retained in place")
+        if disposition == "digest-only":
+            require(retention == "digest-only" and "path" not in entry, "invalid omitted input")
+            require(not require_snapshots, "external input was retained as digest only")
+            omitted += 1
+            return recorded
+        relative = entry.get("path")
+        if disposition == "snapshot":
+            require(relative == (snapshots / recorded[0]).as_posix(), "invalid snapshot identity")
+        retained = safe_path(base, relative)
+        if relative not in checked:
+            checked[relative] = digest(retained)
+        require(checked[relative] == recorded, f"processing digest/size mismatch: {relative}")
+        return recorded
+
+    declared = journal.get("declared_inputs")
+    declared_paths = journal.get("declared_input_paths")
+    require(isinstance(declared, dict) and isinstance(declared_paths, dict) and set(declared) <= set(declared_paths),
+            "missing or invalid declared processing inputs")
+    require(status == "error" or set(declared) == set(declared_paths), "uncaptured required supporting input")
+    for identity, entry in declared.items():
+        require(re.fullmatch(r"[A-Za-z0-9._-]+", identity) and identity not in (".", ".."), "invalid declared input identity")
+        require(entry.get("original_path") == declared_paths[identity], "declared input path mismatch")
+        check_file(entry)
+    steps = journal.get("steps")
+    require(isinstance(steps, list), "missing processing steps")
+    produced = {}
+    comparisons = []
+    for ordinal, step in enumerate(steps, 1):
+        require(isinstance(step, dict) and type(step.get("ordinal")) is int and step["ordinal"] == ordinal,
+                "invalid processing operation ordinal")
+        kind, outcome = step.get("kind"), step.get("status")
+        require(kind in ("acquisition", "derivation", "benchmark", "comparison")
+                and outcome in ("passed", "failed", "error") and isinstance(step.get("name"), str)
+                and bool(step["name"]), "invalid or incomplete processing operation")
+        require(number(step.get("started_at_epoch")) and number(step.get("finished_at_epoch"))
+                and number(step.get("duration_seconds")) and step["duration_seconds"] >= 0,
+                "invalid processing operation timing")
+        argv = step.get("argv")
+        require(isinstance(argv, list) and all(isinstance(arg, str) for arg in argv), "invalid expanded argv")
+        require(step.get("status_source") == ("operation" if kind in ("acquisition", "benchmark") else "wait"),
+                "invalid processing status source")
+        wait = step.get("wait_status")
+        require(wait is None or type(wait) is int, "invalid raw wait status")
+        if outcome != "error":
+            require(wait == (0 if outcome == "passed" else 256), "operation verdict/wait status mismatch")
+            require(outcome != "failed" or kind == "comparison", "non-comparison mismatch")
+        if outcome != "error" and (argv or kind in ("derivation", "comparison")):
+            require(bool(argv) and isinstance(step.get("program"), dict), "missing program identity")
+            fingerprint(step["program"])
+            require(isinstance(step["program"].get("resolved_path"), str), "missing resolved program path")
+        elif "program" in step and not step["program"].get("unavailable"):
+            fingerprint(step["program"])
+        inputs, outputs = step.get("inputs"), step.get("outputs")
+        require(isinstance(inputs, dict) and isinstance(outputs, dict), "invalid processing artifact maps")
+        require(outcome != "error" or not outputs, "errored operation credits output")
+        for entry in inputs.values():
+            check_file(entry)
+        for identity, entry in outputs.items():
+            check_file(entry, output=True)
+            require(entry["path"] not in produced, "duplicate processing output path")
+            produced[entry["path"]] = (identity, kind, entry)
+        if outcome == "passed" and kind != "comparison":
+            require(bool(outputs), "successful operation lacks output")
+        if outcome == "passed" and kind == "benchmark":
+            require(len(inputs) == len(outputs) == 1 and fingerprint(next(iter(inputs.values()))) ==
+                    fingerprint(next(iter(outputs.values()))), "benchmark copy differs from input")
+        if outcome == "passed" and kind == "acquisition" and inputs:
+            require(len(inputs) == len(outputs) == 1 and fingerprint(next(iter(inputs.values()))) ==
+                    fingerprint(next(iter(outputs.values()))), "local acquisition differs from input")
+        if kind == "comparison":
+            if wait in (0, 256):
+                require(step.get("verdict") == ("passed" if wait == 0 else "failed"), "comparison verdict disagrees with wait status")
+            comparisons.append(outcome)
+    require(status == "error" or not any(s["status"] == "error" for s in steps),
+            "case outcome conceals processing error")
+    if mode == "reference":
+        require(not comparisons, "reference derivation contains comparisons")
+    elif status != "error":
+        require(bool(comparisons) and ("failed" in comparisons) == (status == "failed"),
+                "case verdict disagrees with comparisons")
+    validate_parameters(journal)
+    if "application_execution" in journal:
+        require(mode == "observed", "reference must not claim application execution")
+        validate_application_execution(journal["application_execution"])
+    identity = validate_parameter_set(journal)
+    if identity and mode == "observed":
+        entry = declared.get("parameter-reference")
+        require(isinstance(entry, dict) and entry.get("retention") == "snapshot"
+                and entry["original_path"].endswith(
+                    f"/parameter-sets/{identity}/derived-and-generated/{case}/processing-provenance.json"),
+                "missing or invalid retained parameter-set reference")
+        reference = parse(safe_path(base, entry["path"]).read_text(encoding="utf-8"))
+        validate_indexed_benchmarks(journal, reference)
+    elif mode == "observed":
+        require(not any(re.search(r"/parameter-sets/[0-9a-f]{64}/benchmarks/",
+            step.get("inputs", {}).get("expected", {}).get("original_path", ""))
+            for step in steps if step["kind"] == "comparison"), "missing parameter-set identity")
+    records = journal.get("records")
+    require(isinstance(records, dict) and set(records) <= {"artifacts", "comparisons"}, "invalid processing record links")
+    require(status not in ("passed", "completed") or "artifacts" in records, "missing completed artifact index")
+    for name, entry in records.items():
+        check_file(entry, output=True)
+        expected = f"{prefix}/artifact-index.json" if name == "artifacts" else "comparison-results.json"
+        require(entry["path"] == expected, "wrong processing index path")
+        index = parse(safe_path(base, expected).read_text(encoding="utf-8"))
+        require(isinstance(index, dict) and index.get("schema_version") == 1 and index.get("case") == case,
+                "processing index identity mismatch")
+        if name == "artifacts":
+            require(isinstance(index.get("artifacts"), list), "invalid artifact inventory")
+            ids = set()
+            for artifact in index["artifacts"]:
+                require(isinstance(artifact, dict) and isinstance(artifact.get("id"), str)
+                        and artifact["id"] not in ids, "invalid artifact inventory identity")
+                ids.add(artifact["id"])
+                candidate = produced.get(artifact.get("path"))
+                require(candidate is not None and candidate[0] == artifact["id"]
+                        and candidate[1] in ("derivation", "comparison"), "inventory credits unrecorded artifact")
+                if "benchmark_path" in artifact:
+                    benchmark = produced.get(artifact["benchmark_path"])
+                    require(benchmark is not None and benchmark[1] == "benchmark" and
+                            fingerprint(benchmark[2]) == fingerprint(candidate[2]), "unrecorded or inconsistent benchmark")
+        else:
+            require(index.get("status") == status or status == "error", "comparison report outcome mismatch")
+            require(isinstance(index.get("comparisons"), list), "invalid comparison report")
+            recorded = {s["name"]: s for s in steps if s["kind"] == "comparison"}
+            for point in index["comparisons"]:
+                require(isinstance(point, dict) and point.get("status") in ("passed", "failed", "error", "not-run"),
+                        "invalid checkpoint outcome")
+                if point["status"] in ("passed", "failed"):
+                    step = recorded.get(point.get("name"))
+                    require(step and step["status"] == point["status"], "checkpoint disagrees with processing provenance")
+                    if "artifact" in point:
+                        require(point["artifact"] in produced and produced[point["artifact"]][0] == point["name"],
+                                "checkpoint artifact not recorded")
+    return {"record": journal, "files": len(checked), "digest_only_inputs": omitted, "steps": len(steps)}
+
+
+def validate_override_record(run):
+    record = run.get("parameter_overrides")
+    filters = run.get("selection", {}).get("filters", [])
+    if "parameter_overrides" not in run:
+        require("parameter_overrides" not in filters, "missing invocation parameter override record")
+        return None
+    require(isinstance(record, dict) and set(record) == {"schema_version", "case", "parameter_set_id", "arguments"}
+            and type(record["schema_version"]) is int and record["schema_version"] == 1
+            and isinstance(record["case"], str) and record["case"]
+            and all(re.fullmatch(r"[A-Za-z0-9._-]+", part) and part not in (".", "..")
+                    for part in record["case"].split("/"))
+            and isinstance(record["parameter_set_id"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", record["parameter_set_id"])
+            and isinstance(record["arguments"], dict) and bool(record["arguments"])
+            and all(re.fullmatch(r"(?:application|processing)\.[A-Za-z][A-Za-z0-9_-]*", name)
+                    and isinstance(arg, str) and not re.search(r"[\x00-\x1f\x7f]", arg)
+                    for name, arg in record["arguments"].items()),
+            "invalid invocation parameter override record")
+    require(run.get("selection", {}).get("mode") == "filtered" and set(filters) == {"module", "parameter_overrides"},
+            "invocation parameter overrides require explicit filtered scope")
+    return record
+
+
+def validate_override_arguments(overrides, record):
+    require(overrides["case"] == record["case"] and overrides["parameter_set_id"] == record.get("parameter_set_id"),
+            "invocation parameter-set identity disagrees with observed record")
+    namespaces = dict(record.get("parameters", {}))
+    namespaces.update(record.get("application_execution", {}).get("parameters", {}))
+    for name, argument in overrides["arguments"].items():
+        namespace, parameter = name.split(".", 1)
+        require(namespaces.get(namespace, {}).get(parameter, {}).get("argument") == argument,
+                "invocation parameter override disagrees with observed argument")
+
+
+
+def validate_report(directory, *, require_snapshots=False):
+    directory = Path(directory).resolve()
+    run = parse(safe_path(directory, "run.json").read_text(encoding="utf-8"))
+    require(isinstance(run, dict) and isinstance(run.get("run_id"), str), "missing native run identity")
+    require(run.get("status") in ("Finished", "Interrupted", "Died", "ReportingError") and run.get("finished_at"),
+            "native run is not finalized")
+    seen = set()
+    override_passed = 0
+    overrides = validate_override_record(run)
+    summary = {"cases": 0, "files": 0, "digest_only_inputs": 0, "steps": 0}
+    with safe_path(directory, "results.jsonl").open(encoding="utf-8") as source:
+        for line in source:
+            entry = parse(line)
+            if "application_execution" in entry:
+                require(entry.get("kind") == "test" and entry.get("status") in ("passed", "failed", "error"),
+                        "application execution attached to non-runtime event")
+                validate_application_execution(entry["application_execution"])
+            if "processing_provenance" not in entry:
+                continue
+            relative = entry["processing_provenance"]
+            require(isinstance(relative, str) and relative.startswith("timeline-actual/")
+                    and relative.endswith("/processing-provenance.json") and relative not in seen,
+                    "invalid or duplicate native processing record link")
+            path = safe_path(directory, relative)
+            details = validate_record(path.parent, path.name, require_snapshots=require_snapshots)
+            record = details["record"]
+            require(record["mode"] == "observed" and relative == f"timeline-actual/{record['case']}/processing-provenance.json"
+                    and record.get("run_id") == run["run_id"] == entry.get("run_id")
+                    and entry.get("kind") == "test" and record.get("assertion_id") == entry.get("id")
+                    and record["status"] == entry.get("status"), "native assertion/provenance identity or outcome mismatch")
+            require(record.get("application_execution") == entry.get("application_execution"),
+                    "native assertion/application execution mismatch")
+            if overrides:
+                validate_override_arguments(overrides, record)
+                override_passed += int(record["status"] == "passed")
+            seen.add(relative)
+            summary["cases"] += 1
+            for key in ("files", "digest_only_inputs", "steps"):
+                summary[key] += details[key]
+    actual = {p.relative_to(directory).as_posix() for p in (directory / "timeline-actual").rglob("processing-provenance.json")
+              if p.is_file() or p.is_symlink()}
+    require(actual == seen, "unlinked or missing processing provenance record")
+    if overrides:
+        require(len(seen) <= 1 and (run.get("exit_code") != 0 or override_passed == 1),
+                "invocation parameter override run lacks its single verified case")
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="vigilia-validate-processing",
+        usage="vigilia-validate-processing REPORT [--require-snapshots]\n       vigilia-validate-processing BASE --reference PATH [--require-snapshots]",
+        description="Validate retained processing artifacts and native assertion links.",
+        formatter_class=lambda prog: argparse.HelpFormatter(prog, width=80, max_help_position=28))
+    parser._optionals.title = "options"
+    parser.add_argument("directory", metavar="REPORT", type=Path, help="native report directory or reference output base")
+    parser.add_argument("--reference", metavar="PATH", help="reference provenance path relative to the output base")
+    parser.add_argument("--require-snapshots", action="store_true", help="refuse digest-only external input records")
+    args = parser.parse_args()
+    try:
+        if args.reference:
+            result = validate_record(args.directory, args.reference, require_snapshots=args.require_snapshots)
+            require(result.pop("record")["mode"] == "reference", "not a reference provenance record")
+        else:
+            result = validate_report(args.directory, require_snapshots=args.require_snapshots)
+        print("Valid processing provenance:", result)
+        return 0
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        print(f"Invalid processing provenance: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

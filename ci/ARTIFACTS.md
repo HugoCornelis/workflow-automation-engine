@@ -384,10 +384,10 @@ automation-workflow ci failure_logs -- --manifest ci-artifacts/FULL_SHA/manifest
 This returns the failed stages, native assertion details, and associated
 bounded log excerpts. For a failed `make-check` or native assertion, it also
 looks for `run_harness.sh.log` and `test-suite.log` in the same run; it first correlates native report error IDs and messages with the harness's
-`*** Error <id>: <message>` diagnostics. By default, ten adjacent fragments
+`*** Error <id>: <message>` and `*** Failure <id>: <message>` diagnostics. By default, ten adjacent fragments
 on either side are included (`--context N` overrides this). Matched and
 unmatched assertion IDs describe the complete searched log, not necessarily
-all the retained fragments. If no anchors match, generic `*** Error` matches
+all the retained fragments. If no anchors match, generic `*** Error` or `*** Failure` matches
 or the tail are returned as explicitly unattributed context; expected errors
 may occur there. `--contains TEXT` overrides assertion correlation. Adjacent
 log text is contextual evidence, not proof of causal attribution. Missing expected logs are explicitly listed. For failures with

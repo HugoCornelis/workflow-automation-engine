@@ -26,7 +26,7 @@ selected:
 
 *** Info: See './report_developer-test-merge/report.yml' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 
 ",
 						   timeout => 10,

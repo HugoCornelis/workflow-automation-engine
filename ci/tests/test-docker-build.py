@@ -462,6 +462,8 @@ use JSON::PP;
 use Neurospaces::Tester::DockerBuild;
 my ($dir, $mode, $tty, $twice) = @ARGV;
 my $option_console_type = $mode;
+# Match the dispatcher default: no invocation-time parameter overrides.
+my $option_parameters = [];
 my $global_fd_output;
 my $global_console_width = 120;
 my $global_test_report = { description => { package => { name => 'fixture' } } };
@@ -563,6 +565,11 @@ use warnings;
 use IO::File;
 use IO::Handle;
 my ($dir, $option_console_type, $pause) = @ARGV;
+# Match the dispatcher default: no invocation-time parameter overrides.
+my $option_parameters = [];
+# Exercise default SIGINT handling even when the test launcher inherited
+# SIG_IGN (for example from a non-interactive background shell).
+$SIG{'INT'} = 'DEFAULT';
 my $global_fd_output;
 my $global_console_width = 120;
 my $global_test_report = { description => { package => { name => 'fixture' } } };
@@ -576,13 +583,13 @@ my $global_reporter_classes = {
 ''' + section("my $global_console_window_configuration\n", "my $global_configuration_initialized") + section(
         "package CommandLineDispatcher;\n", "sub command_line_application_initialize\n") + section(
         "package Heterarch::Test::Reporting;\n", "sub _differences_report\n") + section(
+        "sub _global_error_add\n", "sub _report_error_add\n") + section(
         "sub _reporting_directory_create\n", "sub _report_error_summary\n") + r'''
 # Stub only filesystem error-report creation. The real reporters count and
 # display the resulting error using the normal error-reporting dispatch.
 sub _report_error_add {
-    my ($self) = @_;
-    $self->{error_count}++;
-    $global_error_count = $self->{error_count};
+    my ($self, $arguments) = @_;
+    $self->_global_error_add($arguments);
     return {};
 }
 ''' + section("sub start\n{\n    my $self = shift;\n}", "package Heterarch::Test::Reporting::ConsoleWindow;\n") + section("package Heterarch::Test::Reporting::ConsoleWindow;\n", "package Utilities;\n") + r'''
@@ -601,8 +608,12 @@ sub run_fixture {
     $reporter->report_error_add({description => 'fixture', error => 'deliberate error',
                                  module_name => 'fixture', context_path => '1'});
     $reporter->report_test_completed();
+    $reporter->report_error_add({description => 'mismatch', error => 'deliberate mismatch',
+                                 module_name => 'fixture', context_path => '2', outcome => 'failed'});
+    $reporter->report_test_completed();
     $reporter->report_message_end('message_command', 'End of fixture');
     if ($pause) { sleep 30; }
+    $reporter->report_run_summary(3, '2026-12-23 21:28:42', '2026-12-23 21:35:34');
     $reporter->end();
     Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 }
@@ -624,19 +635,30 @@ class TestConsoleLayoutTests(unittest.TestCase):
                 lines = result.stdout.decode().splitlines()
                 counts = [line.strip() for line in lines if line.startswith('Information:')]
                 self.assertEqual(counts, [
-                    'Information: 0 test(s) executed; 0 error(s) encountered',
-                    'Information: 1 test(s) executed; 0 error(s) encountered',
-                    'Information: 1 test(s) executed; 1 error(s) encountered',
-                    'Information: 2 test(s) executed; 1 error(s) encountered',
+                    'Information: 0 test(s) executed; 0 failure(s), 0 error(s) encountered',
+                    'Information: 1 test(s) executed; 0 failure(s), 0 error(s) encountered',
+                    'Information: 1 test(s) executed; 0 failure(s), 1 error(s) encountered',
+                    'Information: 2 test(s) executed; 0 failure(s), 1 error(s) encountered',
+                    'Information: 2 test(s) executed; 1 failure(s), 1 error(s) encountered',
+                    'Information: 3 test(s) executed; 1 failure(s), 1 error(s) encountered',
                 ])
                 self.assertIn('Activity: Starting Docker build attempt 1', [line.strip() for line in lines])
                 self.assertIn('Activity: Recording Docker build provenance', [line.strip() for line in lines])
                 self.assertIn('Activity: End of fixture', [line.strip() for line in lines])
+                summary = [line.strip() for line in lines]
+                activity = summary.index('Activity: Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)')
+                self.assertEqual(summary[activity + 1:activity + 3], [
+                    'Started at: 2026-12-23 21:28:42',
+                    'Finished at: 2026-12-23 21:35:34',
+                ])
                 if mode == 'multiplexer':
                     transcript = (Path(directory) / 'linear_log.txt').read_text()
                     self.assertIn('Starting Docker build attempt 1', transcript)
                     self.assertIn('Recording Docker build provenance', transcript)
                     self.assertNotIn('test(s) executed;', transcript)
+                    self.assertIn('Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)\n'
+                                  ' Started at: 2026-12-23 21:28:42,\n'
+                                  'Finished at: 2026-12-23 21:35:34.\n', transcript)
 
     def test_linear_output_is_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -645,8 +667,13 @@ class TestConsoleLayoutTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'Starting Docker build attempt 1', result.stdout)
             self.assertIn(b'Recording Docker build provenance', result.stdout)
+            self.assertIn(b'*** Failure 2: deliberate mismatch', result.stdout)
+            self.assertIn(b'*** Error 1: deliberate error', result.stdout)
             self.assertNotIn(b'Information:', result.stdout)
             self.assertNotIn(b'Activity:', result.stdout)
+            self.assertIn(b'Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)\n'
+                          b' Started at: 2026-12-23 21:28:42,\n'
+                          b'Finished at: 2026-12-23 21:35:34.\n', result.stdout)
 
 
     def terminal_output(self, mode, interrupt):
@@ -677,6 +704,9 @@ class TestConsoleLayoutTests(unittest.TestCase):
                     # Wait until the Activity row has been printed and the
                     # renderer has returned the cursor to its origin.
                     if interrupt and not sent and b'End of fixture\r' + b'\x1b[A' * 9 in output:
+                        # Give the fixture time to leave its flushed output
+                        # operation and enter the deliberate idle period.
+                        time.sleep(0.05)
                         process.send_signal(signal.SIGINT)
                         sent = True
                 else:
@@ -700,10 +730,10 @@ class TestConsoleLayoutTests(unittest.TestCase):
         for mode in ('status', 'multiplexer'):
             with self.subTest(mode=mode):
                 output = self.terminal_output(mode, interrupt=True)
-                # Last Error is row 11, and the cursor is back on row zero.
-                # Move to row 12 without clearing the recorded diagnostics.
-                self.assertTrue(output.endswith(b'\r' + b'\r\n' * 12), output)
-                self.assertIn(b'Last Error:', output)
+                # Last Issue is row 13, and the cursor is back on row zero.
+                # Move to row 14 without clearing the recorded diagnostics.
+                self.assertTrue(output.endswith(b'\r' + b'\r\n' * 14), output)
+                self.assertIn(b'Last Issue:', output)
                 self.assertNotIn(b'Finished: Done', output)
 
     def test_normal_completion_does_not_move_cursor_twice(self):
@@ -711,6 +741,15 @@ class TestConsoleLayoutTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 output = self.terminal_output(mode, interrupt=False)
                 self.assertTrue(output.endswith(b'Finished: Done\r\n'), output)
+                # Each summary field occupies a distinct physical row and
+                # returns the cursor to the origin before the next update.
+                for row, message in (
+                    (9, b'   Activity: Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)'),
+                    (10, b' Started at: 2026-12-23 21:28:42'),
+                    (11, b'Finished at: 2026-12-23 21:35:34'),
+                ):
+                    self.assertIn(b'\r\n' * row + b'\x1b[2K\r' + message
+                                  + b'\r' + b'\x1b[A' * row, output)
 
 class LiveReportingTest(unittest.TestCase):
     def setUp(self):

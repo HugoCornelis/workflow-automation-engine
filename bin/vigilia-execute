@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Approve and execute one reviewed parameter point through a local broker."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import runpy
+import stat
+import sys
+import tempfile
+import uuid
+
+BIN = Path(__file__).resolve().parent
+SWEEP = runpy.run_path(str(BIN / 'vigilia-sweep'))
+EVIDENCE = SWEEP['EVIDENCE']
+require = SWEEP['require']
+canonical = EVIDENCE['canonical_json']
+parse = SWEEP['PROCESSING']['parse']
+MAX_WORKSPACE_BYTES = 64 * 1024 * 1024
+MAX_WORKSPACE_ENTRIES = 2048
+MAX_APPROVAL_BYTES = 4 * 1024 * 1024
+MAX_PROPOSAL_BYTES = MAX_APPROVAL_BYTES + 4096
+AUTHORIZATION_MODES = ('explicit-cli-trust', 'local-explorer-confirmation')
+MAX_PATH_BYTES = 512
+MAX_DEPTH = 32
+MANIFEST = 'execution-manifest.json'
+INCOMPLETE = 'execution-incomplete.json'
+SHA256 = re.compile(r'[0-9a-f]{64}')
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_bounded(path, limit):
+    # No symlink/special file at the final path, including a FIFO that
+    # would block a request. The operator must keep ancestor trees quiescent.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), f'not a regular file: {path}')
+        data = stream.read(limit + 1)
+    require(len(data) <= limit, f'file exceeds size limit: {path}')
+    return data
+
+
+def relative(value):
+    EVIDENCE['safe_relative'](value, excluded=set())
+    require(len(value.encode('utf-8')) <= MAX_PATH_BYTES and len(value.split('/')) <= MAX_DEPTH
+            and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+            and '.git' not in value.split('/'), 'unsafe or excessive workspace path')
+    return value
+
+
+def workspace_root(path):
+    require(not path.is_symlink() and path.is_dir(), 'workspace must be a regular directory, not a symlink')
+    return path.resolve(strict=True)
+
+
+def inventory(root, destination=None):
+    """Bound and fingerprint a dedicated project tree; optionally copy bytes.
+
+    Modes are normalized in the private copy to owner read/write, and owner
+    execute if any execute bit was set. Directory modes become 0700. This
+    is staging isolation, not a sandbox for the trusted application.
+    """
+    directories, files = [], []
+    total = 0
+
+    def walk(folder, prefix=''):
+        nonlocal total
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name = relative(prefix + entry.name)
+                require(len(directories) + len(files) < MAX_WORKSPACE_ENTRIES, 'workspace entry limit exceeded')
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    directories.append(name)
+                    if destination is not None:
+                        (destination / name).mkdir(mode=0o700)
+                    walk(Path(entry.path), name + '/')
+                    continue
+                require(stat.S_ISREG(mode), f'symlink or special workspace entry: {name}')
+                # Read and bound real bytes, not just a preliminary file size.
+                digest, count = hashlib.sha256(), 0
+                with os.fdopen(os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+                    st = os.fstat(source.fileno())
+                    require(stat.S_ISREG(st.st_mode), f'not a regular workspace file: {name}')
+                    require(total + st.st_size <= MAX_WORKSPACE_BYTES, 'workspace byte limit exceeded')
+                    executable = bool(st.st_mode & 0o111)
+                    target = None
+                    try:
+                        if destination is not None:
+                            target = os.fdopen(os.open(destination / name,
+                                os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700 if executable else 0o600), 'wb')
+                            os.fchmod(target.fileno(), 0o700 if executable else 0o600)
+                        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                            count += len(chunk)
+                            require(total + count <= MAX_WORKSPACE_BYTES, 'workspace byte limit exceeded')
+                            digest.update(chunk)
+                            if target is not None:
+                                target.write(chunk)
+                    finally:
+                        if target is not None:
+                            target.close()
+                total += count
+                files.append({'path': name, 'sha256': digest.hexdigest(), 'size': count,
+                              'executable': executable})
+
+    walk(workspace_root(root))
+    return {'directories': sorted(directories), 'files': sorted(files, key=lambda x: x['path'])}
+
+
+def validate_approval(data):
+    require(isinstance(data, dict) and set(data) == {'schema_version', 'kind', 'plan', 'workspace'}
+            and type(data['schema_version']) is int and data['schema_version'] == 1
+            and data['kind'] == 'vigilia-local-execution-approval', 'invalid approval record')
+    points = SWEEP['expand'](data['plan'])
+    require(data['plan'].get('require_snapshots') is True,
+            'approved execution requires retained input snapshots (require_snapshots: true)')
+    workspace = data['workspace']
+    require(isinstance(workspace, dict) and set(workspace) == {'directories', 'files'}
+            and isinstance(workspace['directories'], list) and isinstance(workspace['files'], list)
+            and len(workspace['directories']) + len(workspace['files']) <= MAX_WORKSPACE_ENTRIES,
+            'invalid workspace inventory')
+    directories = [relative(name) for name in workspace['directories']]
+    require(directories == sorted(set(directories)), 'duplicate or unordered directory paths')
+    paths, total = [], 0
+    for entry in workspace['files']:
+        require(isinstance(entry, dict) and set(entry) == {'path', 'sha256', 'size', 'executable'}
+                and isinstance(entry['sha256'], str) and SHA256.fullmatch(entry['sha256'])
+                and type(entry['size']) is int and entry['size'] >= 0
+                and type(entry['executable']) is bool, 'invalid workspace file record')
+        paths.append(relative(entry['path']))
+        total += entry['size']
+    require(total <= MAX_WORKSPACE_BYTES and paths == sorted(set(paths))
+            and not set(paths).intersection(directories), 'invalid workspace file inventory')
+    for path in directories + paths:
+        parent = Path(path).parent.as_posix()
+        require(parent == '.' or parent in directories, 'missing workspace parent directory')
+    return points
+
+
+def load_approval(path, expected=None):
+    content = read_bounded(path, MAX_APPROVAL_BYTES)
+    if expected is not None:
+        require(isinstance(expected, str) and SHA256.fullmatch(expected) and sha(content) == expected,
+                'approval digest does not match the operator pin')
+    data = parse(content.decode('utf-8'))
+    points = validate_approval(data)
+    require(canonical(data) == content, 'approval must use canonical JSON')
+    return content, data, points
+
+
+def new_destination(path, workspace):
+    require(not SWEEP['present'](path), f'output already exists: {path}')
+    destination = path.parent.resolve(strict=True) / path.name
+    require(not destination.is_relative_to(workspace), 'output must be outside approved workspace')
+    for parent in destination.parents:
+        require(not SWEEP['protected_evidence_directory'](parent)
+                and not SWEEP['present'](parent / 'publication-manifest.json'),
+                f'output would modify existing evidence or publication: {parent}')
+    return destination
+
+
+def approve(plan_path, workspace, output):
+    workspace = workspace_root(workspace)
+    output = new_destination(output, workspace)
+    plan = SWEEP['read_json'](plan_path, SWEEP['MAX_PLAN_BYTES'])
+    SWEEP['expand'](plan)
+    require(plan.get('require_snapshots') is True, 'approved execution requires retainable input snapshots')
+    data = {'schema_version': 1, 'kind': 'vigilia-local-execution-approval',
+            'plan': plan, 'workspace': inventory(workspace)}
+    validate_approval(data)
+    content = canonical(data)
+    require(len(content) <= MAX_APPROVAL_BYTES, 'approval size limit exceeded')
+    # Exclusive creation; the output is outside the inventory it describes.
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
+        try:
+            stream.write(content)
+            stream.flush()
+        except BaseException:
+            output.unlink()
+            raise
+    return sha(content)
+
+
+def selected_plan(plan, points, point_id):
+    selected = [point for point in points if point['id'] == point_id]
+    require(len(selected) == 1, 'requested point is not in the approved catalog')
+    # Only the operator's catalog supplies the module, configuration,
+    # arguments and timeout. The request supplies an exact point ID.
+    result = {key: value for key, value in plan.items() if key not in ('sets', 'axes', 'max_runs')}
+    result.update(sets=selected, max_runs=1)
+    SWEEP['expand'](result)
+    return result
+
+
+def reviewed_approval(approval_path, expected, workspace):
+    """Read the pinned catalog and attest the reviewed workspace; never execute it."""
+    require(isinstance(expected, str) and SHA256.fullmatch(expected), 'an operator approval pin is required')
+    content, approval, points = load_approval(approval_path, expected)
+    workspace = workspace_root(workspace)
+    require(inventory(workspace) == approval['workspace'], 'workspace differs from approved inventory')
+    require(read_bounded(approval_path, MAX_APPROVAL_BYTES) == content, 'approval changed during preparation')
+    return content, approval, points
+
+
+def proposal_record(content, approval, points, point_id):
+    plan = selected_plan(approval['plan'], points, point_id)
+    return {'schema_version': 1, 'kind': 'vigilia-local-execution-proposal',
+            'status': 'prepared-not-authorized', 'execution_authorized': False,
+            'approval_sha256': sha(content),
+            'workspace_inventory_sha256': sha(canonical(approval['workspace'])),
+            'point': point_id, 'plan': plan, 'plan_sha256': sha(canonical(plan))}
+
+
+def prepare(approval_path, expected, point_id, workspace):
+    """Create reviewable bytes for one approved point, with no execution authority."""
+    content, approval, points = reviewed_approval(approval_path, expected, workspace)
+    return proposal_record(content, approval, points, point_id)
+
+
+def checked_proposal(raw, pin, content, approval, points):
+    """Reconstruct exact proposal bytes from the approval, never from client-supplied plan fields."""
+    require(isinstance(raw, bytes) and len(raw) <= MAX_PROPOSAL_BYTES and
+            isinstance(pin, str) and SHA256.fullmatch(pin) and sha(raw) == pin,
+            'proposal digest does not match the reviewed pin')
+    value = parse(raw.decode('utf-8'))
+    require(isinstance(value, dict) and isinstance(value.get('point'), str), 'invalid execution proposal')
+    require(raw == canonical(proposal_record(content, approval, points, value['point'])),
+            'proposal does not match the exact approved point and workspace inventory')
+    return value['point']
+
+
+def manifest(root):
+    files = []
+    for name in EVIDENCE['inventory'](root, excluded={MANIFEST}):
+        digest, size = EVIDENCE['sha256_file'](root / name)
+        files.append({'path': name, 'sha256': digest, 'size': size})
+    return {'schema_version': 1, 'algorithm': 'sha256', 'files': files}
+
+
+def validate(root, expected=None, expected_proposal=None):
+    require(root.is_dir() and not root.is_symlink(), 'invalid execution evidence directory')
+    entries = {p.name for p in root.iterdir()}
+    base_entries = {'approval.json', 'request.json', 'sweep', MANIFEST}
+    require(entries in (base_entries, base_entries | {'proposal.json'}),
+            'execution is incomplete or has unexpected root entries')
+    proposed = 'proposal.json' in entries
+    retained_manifest = SWEEP['read_json'](root / MANIFEST)
+    require(retained_manifest == manifest(root) and (root / MANIFEST).read_bytes() == canonical(retained_manifest),
+            'execution inventory or fingerprints differ')
+    content, approval, points = load_approval(root / 'approval.json', expected)
+    record = SWEEP['read_json'](root / 'request.json', MAX_APPROVAL_BYTES)
+    fields = {'schema_version', 'request_id', 'approval_sha256', 'point', 'sweep_exit_code'}
+    if proposed:
+        fields |= {'proposal_sha256', 'authorization'}
+    require(isinstance(record, dict) and set(record) == fields
+        and type(record['schema_version']) is int and record['schema_version'] == (2 if proposed else 1)
+        and record['approval_sha256'] == sha(content)
+        and isinstance(record['request_id'], str) and isinstance(record['point'], str)
+        and type(record['sweep_exit_code']) is int and record['sweep_exit_code'] in (0, 1, 130)
+        and (root / 'request.json').read_bytes() == canonical(record), 'invalid execution request record')
+    if proposed:
+        raw = read_bounded(root / 'proposal.json', MAX_PROPOSAL_BYTES)
+        require(record['authorization'] in AUTHORIZATION_MODES, 'invalid authorization mode')
+        require(checked_proposal(raw, record['proposal_sha256'], content, approval, points) == record['point'],
+                'retained proposal and request point differ')
+        if expected_proposal is not None:
+            require(record['proposal_sha256'] == expected_proposal, 'proposal digest differs from operator pin')
+    else:
+        require(expected_proposal is None, 'request has no retained proposal')
+    identity = uuid.UUID(record['request_id'])
+    require(identity.version == 4 and str(identity) == record['request_id'], 'invalid execution request identity')
+    plan = selected_plan(approval['plan'], points, record['point'])
+    require((root / 'sweep' / 'plan.json').read_bytes() == canonical(plan),
+            'retained sweep plan does not match the approved point')
+    result = SWEEP['validate'](root / 'sweep')
+    require(result['exit_code'] == record['sweep_exit_code'], 'execution outcome disagrees with sweep evidence')
+    return record, result
+
+
+def request(approval_path, expected, point_id, workspace, output, runner=None, *,
+            proposal=None, proposal_pin=None, authorization=None):
+    require(isinstance(expected, str) and SHA256.fullmatch(expected), 'an operator approval pin is required')
+    content, approval, points = load_approval(approval_path, expected)
+    if proposal is not None:
+        require(authorization in AUTHORIZATION_MODES, 'explicit proposal authorization required')
+        require(checked_proposal(proposal, proposal_pin, content, approval, points) == point_id,
+                'requested point differs from reviewed proposal')
+    else:
+        require(proposal_pin is None and authorization is None, 'incomplete proposal authorization')
+    plan = selected_plan(approval['plan'], points, point_id)
+    workspace = workspace_root(workspace)
+    output = new_destination(output, workspace)
+    # Copy to a private per-request tree, outside both source and evidence.
+    # No project configuration is loaded unless this copy exactly matches
+    # the pinned approval (including executable flags and empty directories).
+    with tempfile.TemporaryDirectory(prefix='.vigilia-execution-', dir=output.parent) as temp:
+        private = Path(temp) / 'workspace'
+        private.mkdir(mode=0o700)
+        require(inventory(workspace, private) == approval['workspace'], 'workspace differs from approved inventory')
+        require(inventory(private) == approval['workspace'] and inventory(workspace) == approval['workspace'],
+                'workspace changed while staging the request')
+        require(read_bounded(approval_path, MAX_APPROVAL_BYTES) == content, 'approval changed while staging the request')
+        output.mkdir(mode=0o700)
+        try:
+            if proposal is not None:
+                (output / 'proposal.json').write_bytes(proposal)
+                (output / 'approval.json').write_bytes(content)
+            # Delegate the single point to the existing native sweep runner,
+            # including typed inspection, timeouts, applicable reference
+            # selection, native verification and independent sealing.
+            if runner is None:
+                code = SWEEP['execute'](plan, private, output / 'sweep')
+            else:
+                code = SWEEP['execute'](plan, private, output / 'sweep', runner)
+            record = {'schema_version': 1, 'request_id': str(uuid.uuid4()),
+                      'approval_sha256': sha(content), 'point': point_id, 'sweep_exit_code': code}
+            if proposal is not None:
+                record.update(schema_version=2, proposal_sha256=proposal_pin, authorization=authorization)
+            else:
+                (output / 'approval.json').write_bytes(content)
+            SWEEP['write_json'](output / 'request.json', record)
+            SWEEP['write_json'](output / MANIFEST, manifest(output))
+            validate(output, expected, proposal_pin)
+        except BaseException:
+            # Never erase partial native diagnostics or credit a failed
+            # broker finalization as complete, even if an envelope exists.
+            SWEEP['write_json'](output / INCOMPLETE, {'schema_version': 1, 'status': 'incomplete'})
+            raise
+    print(f'Execution request: {record["request_id"]}; point: {point_id}; exit: {code}; evidence: {output}')
+    return code
+
+
+def submit(approval_path, expected, raw, proposal_pin, workspace, output, *,
+           authorization, runner=None):
+    """Submit reviewed bytes after explicit local authorization by the caller."""
+    require(authorization in AUTHORIZATION_MODES, 'explicit proposal authorization required')
+    require(isinstance(expected, str) and SHA256.fullmatch(expected), 'an operator approval pin is required')
+    content, approval, points = load_approval(approval_path, expected)
+    point_id = checked_proposal(raw, proposal_pin, content, approval, points)
+    return request(approval_path, expected, point_id, workspace, output, runner,
+                   proposal=raw, proposal_pin=proposal_pin, authorization=authorization)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    operations = parser.add_subparsers(dest='operation', required=True)
+    approval = operations.add_parser('approve', help='inventory a reviewed catalog and dedicated workspace',
+                                     allow_abbrev=False)
+    approval.add_argument('plan', type=Path)
+    approval.add_argument('--workspace', type=Path, required=True)
+    approval.add_argument('--output', type=Path, required=True, help='new approval JSON outside workspace')
+    approval.add_argument('--trusted', action='store_true', help='acknowledge reviewed project and catalog')
+    listing = operations.add_parser('list', help='list the exact approved point IDs without execution',
+                                    allow_abbrev=False)
+    listing.add_argument('approval', type=Path)
+    listing.add_argument('--approval-sha256', required=True, help='independently retained operator pin')
+    proposal = operations.add_parser('prepare', help='prepare one approved point for review without execution',
+                                    allow_abbrev=False)
+    proposal.add_argument('approval', type=Path)
+    proposal.add_argument('--approval-sha256', required=True, help='independently retained operator pin')
+    proposal.add_argument('--point', required=True, help='exact approved point ID')
+    proposal.add_argument('--workspace', type=Path, required=True)
+    execute = operations.add_parser('request', help='execute one exact approved point in a fresh private copy',
+                                    allow_abbrev=False)
+    execute.add_argument('approval', type=Path)
+    execute.add_argument('--approval-sha256', required=True, help='independently retained operator pin')
+    execute.add_argument('--point', required=True, help='exact approved point ID')
+    execute.add_argument('--workspace', type=Path, required=True)
+    execute.add_argument('--output-directory', type=Path, required=True)
+    execute.add_argument('--trusted', action='store_true', help='authorize local execution of reviewed project')
+    submission = operations.add_parser('submit', help='authorize and execute one independently pinned reviewed proposal',
+                                       allow_abbrev=False)
+    submission.add_argument('approval', type=Path)
+    submission.add_argument('--approval-sha256', required=True, help='independently retained operator pin')
+    submission.add_argument('--proposal', type=Path, required=True, help='canonical reviewed proposal JSON')
+    submission.add_argument('--proposal-sha256', required=True, help='independently retained reviewed proposal pin')
+    submission.add_argument('--workspace', type=Path, required=True)
+    submission.add_argument('--output-directory', type=Path, required=True)
+    submission.add_argument('--trusted', action='store_true', help='explicitly authorize this reviewed local proposal')
+    verify = operations.add_parser('validate', help='independently validate retained request and sweep evidence',
+                                   allow_abbrev=False)
+    verify.add_argument('directory', type=Path)
+    verify.add_argument('--approval-sha256', help='also match the independently retained operator pin')
+    verify.add_argument('--proposal-sha256', help='also match the independently retained proposal pin')
+    verify.add_argument('--require-pass', action='store_true', help='also require a verified passing point')
+    args = parser.parse_args(argv)
+    try:
+        if args.operation == 'approve':
+            require(args.trusted, 'approve requires --trusted after reviewing the project and catalog')
+            print(approve(args.plan, args.workspace, args.output))
+            return 0
+        if args.operation == 'list':
+            content, data, points = load_approval(args.approval, args.approval_sha256)
+            sys.stdout.buffer.write(canonical({'schema_version': 1, 'approval_sha256': sha(content),
+                                               'module': data['plan']['module'], 'points': points}))
+            return 0
+        if args.operation == 'prepare':
+            sys.stdout.buffer.write(canonical(prepare(args.approval, args.approval_sha256,
+                                                       args.point, args.workspace)))
+            return 0
+        if args.operation == 'request':
+            require(args.trusted, 'request requires explicit --trusted authorization')
+            return request(args.approval, args.approval_sha256, args.point, args.workspace, args.output_directory)
+        if args.operation == 'submit':
+            require(args.trusted, 'submit requires explicit --trusted authorization')
+            raw = read_bounded(args.proposal, MAX_PROPOSAL_BYTES)
+            return submit(args.approval, args.approval_sha256, raw, args.proposal_sha256, args.workspace,
+                          args.output_directory, authorization='explicit-cli-trust')
+        record, result = validate(args.directory, args.approval_sha256, args.proposal_sha256)
+        pins = []
+        if args.approval_sha256:
+            pins.append('matched approval pin')
+        if args.proposal_sha256:
+            pins.append('matched proposal pin')
+        pin = '; '.join(pins) if pins else 'integrity only; no operator pin supplied'
+        print(f'Valid execution request ({pin}): {record["request_id"]}; {result["counts"]}')
+        return int(args.require_pass and result['exit_code'] != 0)
+    except SWEEP['INVALID'] + (RecursionError,) as error:
+        print(f'Vigilia execution: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

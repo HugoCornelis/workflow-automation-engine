@@ -48,12 +48,17 @@ The same assertion may appear in several publications and in regression tests;
 its definition is maintained once. These example tags are project conventions,
 not reserved keywords. For HTML, use separate trusted configurations with
 distinct `html_output_directory` values for the same specification library,
-or retain each generated tree before generating the next view. Publication
+or explicitly override the directory with `--html-output-directory`. The
+`automation-workflow documentation publication_specifications` operation
+uses a fresh destination and a separate temporary inspection report; see the
+[publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a). Publication
 selection is not access control.
 
 Without a tag filter, generation covers the eligible unfiltered library. The
 HTML formatter writes an index and module pages under `html_output_directory`
-(default `./vigilia/html`); LaTeX and PDF use `--reporting-directory`. After HTML
+(default `./vigilia/html`, overridable by `--html-output-directory`); LaTeX
+and PDF use `--reporting-directory`. Explicit reporting-directory options
+also take precedence over a configured default. After HTML
 generation, Vigilia prints the index path and a shell-quoted `xdg-open` command.
 The index counts selected assertions, not runtime test results. Use separate
 fresh output directories when publishing different selections to avoid stale
@@ -109,7 +114,13 @@ processed for an expected-behavior publication, and observed data or comparison
 residuals may be rendered for diagnosis. Neither changes the authoritative
 specification or constitutes a new product execution. See the
 [processing pipeline architecture and roadmap](vigilia-processing-pipelines.md)
-for current limitations and planned integration with specification manuals.
+for the processing model. For already derived reference and observed artifacts,
+use the read-only [processing publisher](vigilia-processing-publication.md).
+Run `--show-domains` with the same selectors and a separate reporting directory
+to obtain its `processing-selection.json`, then pass that file to
+`vigilia-publish-processing --selection`. This pairs a semantic specification
+manual with a separately generated artifact publication by selected case identity;
+it does not execute processing during manual generation.
 Structured object-method calls and unusual clauses are presented as data for
 review. Use `--output-content-line-limit 0` for unabridged payload text; declared
 metadata is not truncated. Control characters (except tabs and newlines) are

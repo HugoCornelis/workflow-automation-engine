@@ -97,7 +97,7 @@ selected:
 
 *** Info: See './report_workflow-automation-engine/report.yml' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 
 ",
 							white_space => 'convert seen 0a to 0d 0a newlines',
@@ -126,7 +126,7 @@ selected:
 
 *** Info: See './report_workflow-automation-engine/report.yml' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 
 ",
 							white_space => 'convert seen 0a to 0d 0a newlines',
@@ -154,7 +154,7 @@ selected:
 
 *** Info: See './report_workflow-automation-engine/report.yml' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 
 ",
 							white_space => 'convert seen 0a to 0d 0a newlines',
@@ -188,7 +188,7 @@ selected:
 
 *** Info: See './report_workflow-automation-engine/report.yml' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 
 ",
 							white_space => 'convert seen 0a to 0d 0a newlines',
@@ -220,7 +220,7 @@ selected:
 
 *** Info: See './report_workflow-automation-engine/report.yml' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 
 ",
 							white_space => 'convert seen 0a to 0d 0a newlines',
@@ -235,7 +235,7 @@ No email sent.
 							description => "Can we convert the test specifications to a latex file ?",
 							read => "*** Info: See './report_workflow-automation-engine/report.yml' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 ",
 							white_space => 'convert seen 0a to 0d 0a newlines',
 						       },
@@ -252,7 +252,7 @@ No email sent.
 
 *** Info: See \'./report_workflow-automation-engine/report.yml\' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 ',
 							white_space => 'convert seen 0a to 0d 0a newlines',
 						       },
@@ -267,7 +267,7 @@ No email sent.
 							read => "sh: 1: pdflatex: not found
 *** Info: See './report_workflow-automation-engine/report.yml' for the detailed report.
 No email sent.
-/usr/local/bin/vigilia: 0 error(s)
+/usr/local/bin/vigilia: 0 failure(s), 0 error(s)
 ",
 							white_space => 'convert seen 0a to 0d 0a newlines',
 						       },

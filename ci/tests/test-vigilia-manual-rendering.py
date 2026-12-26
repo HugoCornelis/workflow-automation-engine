@@ -54,28 +54,36 @@ print ref($classified);
 use strict;
 use warnings;
 use JSON::PP;
-package Heterarch::Test::CommandDefinition;
-my $option_tags = [];
-my $option_tag_query;
-my $global_previous_command_side_effects;
+use Time::HiRes ();
+my $global_result_recorder;
 my $global_test_report = {};
-''' + function('cd_run') + r'''
+my $global_previous_command_side_effects;
+my $option_verbose = 0;
 package Heterarch::Test::CommandTest;
-sub rebless { }
-sub ct_run_complete { return $_[0]->{not_started} ? 'not started' : '' }
+''' + function('ct_run_complete') + r'''
+sub check_exit_code { $_[2] }
 package Context;
 sub get_module_definition { {} }
-sub ec_examine { '' }
+sub get_command_definition { {} }
+sub ec_examine { $_[3]->{not_started} ? 'excluded' : '' }
 sub ec_end { }
+package Reporter;
+sub report_progress { }
+sub report_test_completed { }
 package Executor;
-sub ex_cd_start { }
+sub ex_ct_run { {} }
 sub ex_supports_runtime_assertions { $_[0]->{runtime} }
 package main;
 my @converted;
-sub ct_conversion_verify { push @converted, $_[0]->{name} }
+sub ct_conversion_verify { push @converted, $_[0]->{name}; return {} }
 my $data = JSON::PP::decode_json(do { local $/; <STDIN> });
 for my $runtime (0,1) {
-    Heterarch::Test::CommandDefinition::cd_run($data, bless({}, 'Context'), bless({runtime=>$runtime}, 'Executor'));
+    for my $test (@{$data->{command_tests}}) {
+        $test->{conversion} = {};
+        bless($test, 'Heterarch::Test::CommandTest')->ct_run_complete(
+            bless({reporter => bless({}, 'Reporter')}, 'Context'),
+            bless({runtime=>$runtime}, 'Executor'));
+    }
 }
 print JSON::PP::encode_json(\@converted);
 '''

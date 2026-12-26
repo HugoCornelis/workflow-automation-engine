@@ -12834,7 +12834,16 @@ sub execute_scheduled_command_option_dry_run
 
     if (defined $executable_command)
     {
-	$console_output .= "$global_program_name: *** Running in dry_run, not executing: '$shell_command'\n";
+        # Opt-in for adapters whose scheduled shell command is a complete,
+        # copy-pasteable invocation. Preserve historical dry-run diagnostics.
+        if ($options->{literal_dry_run})
+        {
+            $console_output .= "$shell_command\n";
+        }
+        else
+        {
+            $console_output .= "$global_program_name: *** Running in dry_run, not executing: '$shell_command'\n";
+        }
 
 	if ($global_execution_context->{options}->{option_details})
 	{

@@ -18,7 +18,7 @@ command_tests:
           command-correct      Correct an existing command's expected output based on the information in the given error report directory.
           command-update       Update the given command under the given module by inserting its current output as the expected output.
           configuration-create Create an initial test configuration with instructions how to expand it to a full test suite.
-          derive               Run a specification's conversion chain to derive timelines / benchmarks from a result.
+          derive               Run a specification's conversion chain to derive artifacts and reference benchmarks.
           help                 Show the help page. 
           images-build         Build selected Docker harness images without running tests or starting containers.
           module-create        Create a new module with the given name.
@@ -26,7 +26,7 @@ command_tests:
           module-update        Update the given module with the given arguments and directives.
           report-summaries     Report the summary filenames of the previously generated vigilia report.
           run-tests            Run the tests, possibly with an executor that converts the tests rather than running them.
-          template-selftest    Self-test the declarative-chain string interpolation (timeline phase G0).
+          template-selftest    Self-test the declarative processing-chain string interpolation.
           timelines-document   Assemble expected and actual timeline HTML documents from the conversion cases.
       
       options:
@@ -43,6 +43,7 @@ command_tests:
           --dump-file-structured-yaml  Dump test specifications to well structured yaml files and directories (by default in '/tmp').
           --email                      Allow to send emails, the default is taken from $ENV{NEUROSPACES_HARNESS_OPTION_EMAIL}.
           --help                       Print usage information.
+          --html-output-directory      Override the HTML specification manual directory.
           --images-clean               Remove the images and containers that are referenced by the specifications (also enable --show-images for this to work).
           --input-command-tests        Merge the given file or directory as command tests to be executed (can be given several times).
           --input-commands             Merge the given file or directory as commands to be tested (can be given several times).
@@ -58,6 +59,7 @@ command_tests:
           --output-logo                The logo to use in PDF output.
           --output-pdf                 Generate PDF output.
           --output-xml-junit           Generate JUnit XML from the structured result journal.
+          --parameter                  Override a typed parameter (namespace.name=value; repeatable).
           --randomize-order            Randomize the order of the tests before executing them (require List::Util to be installed).
           --regex-selector             Defines a regex to run specific tests.
           --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).
@@ -67,8 +69,10 @@ command_tests:
           --select-context-path        Select only the matching context paths (default is '.*').
           --show-command-descriptions  Show tests that would be run using the current configuration.
           --show-command-tests         Show all the command definitions that would be run during test execution, including the input to those commands.
+          --show-domains               Show the processing domains of selected test specifications.
           --show-images                Show the docker images and containers that are referenced by the test harnesses.
           --show-modules               Show the selected test modules and their descriptions.
+          --show-parameters            Show typed parameters of selected test specifications.
           --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
           --tag-query                  Boolean tag expression: NOT, AND, OR and parentheses (cannot be combined with --tags).
           --timeout-multiplier         Multiply all timeout values with this constant.

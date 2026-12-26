@@ -1,0 +1,19 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-process histogram --help
+command_tests:
+  - description: Help page of vigilia-process histogram
+    exit_code: 0
+    read: |
+      usage: vigilia-process histogram [options]
+
+      Count values in a declared uniform interval.
+
+      options:
+        -h, --help       show this help message and exit
+        --input INPUT    input artifact file
+        --output OUTPUT  output artifact file
+        --column COLUMN  numeric column name
+        --lower LOWER    inclusive lower bound
+        --upper UPPER    inclusive upper bound
+        --bins BINS      number of equal-width bins
+description: Help page of vigilia-process histogram

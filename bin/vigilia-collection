@@ -1,0 +1,1760 @@
+#!/usr/bin/env python3
+"""Index and explore independent retained sweeps and approved execution requests."""
+
+import argparse
+import contextlib
+import os
+import sqlite3
+import stat
+import csv
+from decimal import Decimal, localcontext
+import io
+import re
+import hashlib
+from html import escape
+import json
+from pathlib import Path
+import runpy
+import shlex
+import shutil
+import sys
+
+BIN = Path(__file__).resolve().parent
+EXECUTION = runpy.run_path(str(BIN / 'vigilia-execute'))
+SWEEP = EXECUTION['SWEEP']
+EVIDENCE = SWEEP['EVIDENCE']
+PUBLICATION = runpy.run_path(str(BIN / 'vigilia-validate-publication'))
+require = SWEEP['require']
+canonical = EVIDENCE['canonical_json']
+read_bounded = EXECUTION['read_bounded']
+INDEX = 'collection-index.json'
+EPOCH_RECEIPT = 'collection-epoch-receipt.json'
+MAX_SOURCES = 64
+MAX_INDEX_BYTES = 32 * 1024 * 1024
+MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+MAX_INCLUDED = 8
+OUTCOMES = ('passed', 'failed', 'error', 'timeout', 'interrupted', 'not-run')
+
+
+def load_json(path, limit):
+    content = read_bounded(path, limit)
+    return content, SWEEP['PROCESSING']['parse'](content.decode('utf-8'))
+
+
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def validate_catalog(catalog):
+    require(isinstance(catalog, dict) and set(catalog) == {'schema_version', 'sources'}
+            and type(catalog['schema_version']) is int and catalog['schema_version'] == 1
+            and isinstance(catalog['sources'], list) and 1 <= len(catalog['sources']) <= MAX_SOURCES,
+            f'catalog must declare 1..{MAX_SOURCES} sources and schema_version 1')
+    ids, paths = set(), []
+    for entry in catalog['sources']:
+        require(isinstance(entry, dict) and entry.get('kind') in ('sweep', 'request'),
+                'source kind must be sweep or request')
+        fields = {'id', 'kind', 'path'} | ({'approval_sha256'} if entry['kind'] == 'request' else set())
+        require(set(entry) == fields and isinstance(entry['id'], str) and SWEEP['POINT'].fullmatch(entry['id']),
+                'invalid collection source fields or ID')
+        require(entry['id'].casefold() not in ids, 'duplicate collection source ID')
+        ids.add(entry['id'].casefold())
+        path = Path(EXECUTION['relative'](entry['path']))
+        require(not any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths),
+                'duplicate or overlapping source paths')
+        paths.append(path)
+        if entry['kind'] == 'request':
+            require(isinstance(entry['approval_sha256'], str)
+                    and EXECUTION['SHA256'].fullmatch(entry['approval_sha256']),
+                    'request source requires an independently retained approval SHA-256 pin')
+    return catalog
+
+
+def source_directory(root, entry):
+    # Reject symlinks at every catalog-relative component, not only the leaf.
+    directory = root
+    for component in entry['path'].split('/'):
+        directory = directory / component
+        require(directory.is_dir() and not directory.is_symlink(),
+                f'missing or unsafe source directory: {directory}')
+    # A nested request sweep must be admitted as a request, with its pin.
+    # Do not let a catalog select an arbitrary fragment of another envelope.
+    for parent in directory.parents:
+        require(not SWEEP['protected_evidence_directory'](parent)
+                and not SWEEP['present'](parent / PUBLICATION['MANIFEST']),
+                f'collection source is nested inside evidence or publication: {directory}')
+    return directory
+
+
+def source_record(root, entry):
+    directory = source_directory(root, entry)
+    is_request = entry['kind'] == 'request'
+    sweep = directory / 'sweep' if is_request else directory
+    manifest_path = directory / (EXECUTION['MANIFEST'] if is_request else SWEEP['MANIFEST'])
+    original = read_bounded(manifest_path, MAX_MANIFEST_BYTES)
+    if is_request:
+        request, result = EXECUTION['validate'](directory, entry['approval_sha256'])
+    else:
+        request, result = None, SWEEP['validate'](directory)
+    sweep_manifest = read_bounded(sweep / SWEEP['MANIFEST'], MAX_MANIFEST_BYTES)
+    plan = SWEEP['read_json'](sweep / 'plan.json', SWEEP['MAX_PLAN_BYTES'])
+    points = []
+    for row in result['points']:
+        values = SWEEP['inspection_values'](sweep, row)
+        accepted = row['accepted']
+        native_manifest = (digest(read_bounded(sweep / 'runs' / row['id'] / EVIDENCE['MANIFEST'],
+                                               MAX_MANIFEST_BYTES)) if row['run_id'] is not None else None)
+        points.append({
+            'id': row['id'], 'requested': row['parameters'],
+            'effective': {name: {'type': value['type'], 'argument': value['argument'],
+                                 'unit': value.get('unit', '')} for name, value in values.items()},
+            'case': accepted['case'] if accepted else None,
+            'parameter_set_id': accepted['parameter_set_id'] if accepted else None,
+            'inspection_status': row['inspection_status'], 'inspection_exit': row['inspection_exit'],
+            'status': row['status'], 'execution_exit': row['execution_exit'], 'run_id': row['run_id'],
+            'native_manifest_sha256': native_manifest,
+        })
+    # Reconcile the bytes read while indexing, including source artifacts,
+    # against the validated envelope. This assumes a quiescent source; it
+    # does not claim resistance to adversarial concurrent file replacement.
+    inventory = EXECUTION['manifest'](directory) if is_request else SWEEP['manifest'](directory)
+    require(canonical(inventory) == original
+            and read_bounded(manifest_path, MAX_MANIFEST_BYTES) == original
+            and read_bounded(sweep / SWEEP['MANIFEST'], MAX_MANIFEST_BYTES) == sweep_manifest,
+            f'source changed while indexing: {entry["id"]}')
+    return dict(entry, manifest_sha256=digest(original), sweep_manifest_sha256=digest(sweep_manifest),
+                module=plan['module'], request=request, inspection_gate=result['inspection_gate'],
+                inspection_counts=result['inspection_counts'], counts=result['counts'],
+                exit_code=result['exit_code'], points=points)
+
+
+def reconcile(catalog, root):
+    root = EXECUTION['workspace_root'](root)
+    validate_catalog(catalog)
+    sources, envelopes, sweeps, requests, native_runs = [], set(), set(), set(), set()
+    size = len(canonical(catalog))
+    for entry in catalog['sources']:
+        record = source_record(root, entry)
+        require(record['manifest_sha256'] not in envelopes
+                and record['sweep_manifest_sha256'] not in sweeps,
+                'duplicate retained source or nested sweep identity')
+        envelopes.add(record['manifest_sha256'])
+        sweeps.add(record['sweep_manifest_sha256'])
+        if record['request']:
+            request_id = record['request']['request_id']
+            require(request_id not in requests, 'duplicate approved request identity')
+            requests.add(request_id)
+        for point in record['points']:
+            if point['run_id'] is not None:
+                require(point['run_id'] not in native_runs, 'duplicate native run identity across sources')
+                native_runs.add(point['run_id'])
+        # Bound accumulated index bytes before admitting each source.
+        size += len(canonical(record))
+        require(size <= MAX_INDEX_BYTES, 'collection index byte limit exceeded')
+        sources.append(record)
+    result = {'schema_version': 1, 'kind': 'vigilia-retained-collection', 'catalog': catalog, 'sources': sources}
+    require(len(canonical(result)) <= MAX_INDEX_BYTES, 'collection index byte limit exceeded')
+    return result
+
+
+def new_destination(path):
+    require(not SWEEP['present'](path), f'output already exists: {path}')
+    destination = path.parent.resolve(strict=True) / path.name
+    for parent in destination.parents:
+        require(not SWEEP['protected_evidence_directory'](parent)
+                and not SWEEP['present'](parent / PUBLICATION['MANIFEST']),
+                f'output would modify retained evidence, collection or publication: {parent}')
+    return destination
+
+
+def build(catalog_path, root, output):
+    output = new_destination(output)
+    _, catalog = load_json(catalog_path, SWEEP['MAX_PLAN_BYTES'])
+    index = reconcile(catalog, root)
+    output.mkdir(mode=0o700)
+    try:
+        # A collection snapshot has one canonical, independently reproducible
+        # file. Never amend an old snapshot or the catalog/source trees.
+        (output / INDEX).write_bytes(canonical(index))
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return index
+
+
+def load_collection(directory):
+    require(directory.is_dir() and not directory.is_symlink()
+            and {p.name for p in directory.iterdir()} == {INDEX},
+            'collection directory must contain exactly its index')
+    content, stored = load_json(directory / INDEX, MAX_INDEX_BYTES)
+    require(isinstance(stored, dict) and set(stored) == {'schema_version', 'kind', 'catalog', 'sources'}
+            and type(stored['schema_version']) is int and stored['schema_version'] == 1
+            and stored['kind'] == 'vigilia-retained-collection',
+            'invalid collection index schema')
+    return content, stored
+
+
+def validate(directory, root):
+    content, stored = load_collection(directory)
+    expected = reconcile(stored['catalog'], root)
+    require(content == canonical(expected), 'collection index differs from independently validated sources')
+    return expected, digest(content)
+
+
+def epoch_prefix(index, count):
+    require(type(count) is int and 1 <= count < len(index['sources']), 'invalid parent source count')
+    return dict(index, catalog=dict(index['catalog'], sources=index['catalog']['sources'][:count]),
+                sources=index['sources'][:count])
+
+
+def epoch_admission(source):
+    request = source['request']
+    require(source['kind'] == 'request' and request is not None and
+            request['schema_version'] == 2, 'new epoch admissions require proposal-bound version-2 requests')
+    row, = source['points']
+    return {'id': source['id'], 'path': source['path'], 'approval_sha256': source['approval_sha256'],
+            'proposal_sha256': request['proposal_sha256'], 'manifest_sha256': source['manifest_sha256'],
+            'request_id': request['request_id'], 'point': row['id'], 'outcome': row['status'],
+            'run_id': row['run_id'], 'parameter_set_id': row['parameter_set_id']}
+
+
+def epoch_receipt(index, parent_count, snapshot_pin):
+    parent = epoch_prefix(index, parent_count)
+    return {'schema_version': 1, 'kind': 'vigilia-collection-epoch',
+            'parent_index_sha256': digest(canonical(parent)), 'parent_source_count': parent_count,
+            'index_sha256': digest(canonical(index)), 'snapshot_sha256': snapshot_pin,
+            'source_count': len(index['sources']),
+            'point_count': sum(len(source['points']) for source in index['sources']),
+            'added_requests': [epoch_admission(source) for source in index['sources'][parent_count:]]}
+
+
+def extend(directory, root, parent_pin, admissions, output):
+    """Append explicitly pinned v2 requests to a new collection and query snapshot."""
+    output = new_destination(output)
+    root = EXECUTION['workspace_root'](root)
+    parent = pinned_collection(directory, parent_pin)
+    require(1 <= len(admissions) <= MAX_SOURCES - len(parent['sources']), 'invalid number of epoch admissions')
+    catalog = dict(parent['catalog'], sources=list(parent['catalog']['sources']))
+    expected = []
+    for source_id, path, approval_pin, proposal_pin, manifest_pin in admissions:
+        require(all(isinstance(pin, str) and EXECUTION['SHA256'].fullmatch(pin)
+                    for pin in (approval_pin, proposal_pin, manifest_pin)), 'epoch admission requires three SHA-256 pins')
+        catalog['sources'].append(dict(id=source_id, kind='request', path=path, approval_sha256=approval_pin))
+        expected.append((proposal_pin, manifest_pin))
+    # Reconcile the ENTIRE expanded catalog, including duplicate native IDs,
+    # then compare its old prefix byte-for-byte against the pinned parent.
+    index = reconcile(catalog, root)
+    count = len(parent['sources'])
+    require(canonical(epoch_prefix(index, count)) == canonical(parent) and digest(canonical(parent)) == parent_pin,
+            'original sources differ from the pinned parent collection')
+    for source, (proposal_pin, manifest_pin) in zip(index['sources'][count:], expected):
+        admission = epoch_admission(source)
+        require(admission['proposal_sha256'] == proposal_pin and admission['manifest_sha256'] == manifest_pin,
+                'new request differs from the independently retained proposal or manifest pin')
+    output.mkdir(mode=0o700)
+    try:
+        collection = output / 'collection'
+        collection.mkdir(mode=0o700)
+        (collection / INDEX).write_bytes(canonical(index))
+        snapshot = prepare_query(collection, root, output / 'query-snapshot')
+        require(snapshot['index_sha256'] == digest(canonical(index)), 'new collection changed during preparation')
+        require(canonical(pinned_collection(directory, parent_pin)) == canonical(parent), 'parent index changed during epoch preparation')
+        receipt = epoch_receipt(index, count, snapshot['snapshot_sha256'])
+        raw = canonical(receipt)
+        (output / EPOCH_RECEIPT).write_bytes(raw)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return dict(receipt, receipt_sha256=digest(raw))
+
+
+def validate_epoch(directory, root, pin):
+    """Validate the independently pinned receipt, reconstructed parent, new evidence and snapshot bytes."""
+    require(isinstance(pin, str) and EXECUTION['SHA256'].fullmatch(pin), 'an independent epoch receipt SHA-256 pin is required')
+    require(directory.is_dir() and not directory.is_symlink() and
+            {p.name for p in directory.iterdir()} == {'collection', 'query-snapshot', EPOCH_RECEIPT},
+            'invalid collection epoch directory')
+    raw, receipt = load_json(directory / EPOCH_RECEIPT, MAX_INDEX_BYTES)
+    require(digest(raw) == pin and raw == canonical(receipt), 'epoch receipt pin or canonical bytes differ')
+    require(isinstance(receipt, dict) and isinstance(receipt.get('snapshot_sha256'), str)
+            and EXECUTION['SHA256'].fullmatch(receipt['snapshot_sha256']), 'invalid epoch receipt')
+    index, index_pin = validate(directory / 'collection', root)
+    expected = epoch_receipt(index, receipt.get('parent_source_count'), receipt['snapshot_sha256'])
+    require(raw == canonical(expected) and receipt['index_sha256'] == index_pin,
+            'epoch receipt differs from reconciled collection or parent prefix')
+    snapshot = query_index(directory / 'query-snapshot', receipt['snapshot_sha256'], limit=1)
+    require(snapshot['index_sha256'] == index_pin and snapshot['source_count'] == receipt['source_count']
+            and snapshot['point_count'] == receipt['point_count'], 'epoch query snapshot metadata differs')
+    return dict(receipt, receipt_sha256=pin)
+
+
+def query_constraints(outcome, parameters, offset, limit):
+    require(type(offset) is int and offset >= 0 and type(limit) is int and 1 <= limit <= 256,
+            'query requires nonnegative offset and limit in 1..256')
+    require(outcome is None or outcome in OUTCOMES, 'unknown outcome')
+    require(all(SWEEP['PARAMETER'].fullmatch(name) and SWEEP['literal'](argument)
+                and SWEEP['literal'](unit) and kind in ('integer', 'number', 'boolean', 'enum', 'string')
+                for name, kind, argument, unit in parameters), 'invalid typed query parameter')
+    require(len(parameters) <= 32 and len({p[0] for p in parameters}) == len(parameters),
+            'duplicate or excessive typed query parameters')
+
+def point_record(source, point):
+    return dict(point, source=source['id'], source_kind=source['kind'],
+                module=source['module'], sweep_manifest_sha256=source['sweep_manifest_sha256'],
+                request_id=source['request']['request_id'] if source['request'] else None)
+
+
+def query(index, source=None, outcome=None, parameters=(), search='', offset=0, limit=50):
+    query_constraints(outcome, parameters, offset, limit)
+    require(source is None or any(s['id'] == source for s in index['sources']), 'unknown collection source')
+    rows = []
+    for record in index['sources']:
+        if source is not None and record['id'] != source:
+            continue
+        for point in record['points']:
+            if outcome is not None and outcome != point['status']:
+                continue
+            if any(point['effective'].get(name) != {'type': kind, 'argument': argument, 'unit': unit}
+                   for name, kind, argument, unit in parameters):
+                continue
+            item = point_record(record, point)
+            if search.casefold() in json.dumps(item, ensure_ascii=False).casefold():
+                rows.append(item)
+    return {'matched_points': len(rows), 'offset': offset, 'limit': limit,
+            'points': rows[offset:offset + limit]}
+
+
+# The SQLite file is a derived, immutable query snapshot, not evidence. Its
+# independently retained byte pin establishes which snapshot was queried,
+# not who created it or whether the source evidence is still present.
+QUERY_DB = 'collection-query.sqlite3'
+QUERY_DB_MAX_BYTES = 128 * 1024 * 1024
+QUERY_APPLICATION_ID = 0x56435149
+QUERY_SCHEMA_VERSION = 1
+QUERY_VALIDATION = 'collection-reconciled-at-preparation-only'
+
+
+def query_db_digest(path):
+    # Stream the byte pin; do not load a potentially large SQLite file into
+    # Python memory. A quiescent operator-controlled tree is required, as
+    # for the native evidence reconciliation.
+    count = 0
+    checksum = hashlib.sha256()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= QUERY_DB_MAX_BYTES,
+                'missing, unsafe or oversized query database')
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            count += len(chunk)
+            require(count <= QUERY_DB_MAX_BYTES, 'query database exceeds byte limit')
+            checksum.update(chunk)
+        require(count == info.st_size, 'query database changed while hashing')
+    return checksum.hexdigest()
+
+
+def write_query_db(path, index, index_hash):
+    # Use SQLite from the Python standard library (including on Python 3.10).
+    # All source/point identities are retained; all parameter lookups compare
+    # the exact typed argument strings, not SQLite-coerced numbers.
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.execute('PRAGMA page_size=4096')
+        db.execute(f'PRAGMA max_page_count={QUERY_DB_MAX_BYTES // 4096}')
+        db.execute(f'PRAGMA application_id={QUERY_APPLICATION_ID}')
+        db.execute(f'PRAGMA user_version={QUERY_SCHEMA_VERSION}')
+        db.execute('PRAGMA foreign_keys=ON')
+        with db:
+            db.executescript("""
+                CREATE TABLE metadata (
+                    index_sha256 TEXT NOT NULL, source_count INTEGER NOT NULL,
+                    point_count INTEGER NOT NULL
+                );
+                CREATE TABLE sources (id TEXT PRIMARY KEY NOT NULL);
+                CREATE TABLE points (
+                    ordinal INTEGER PRIMARY KEY,
+                    source TEXT NOT NULL REFERENCES sources(id),
+                    point TEXT NOT NULL, outcome TEXT NOT NULL,
+                    run_id TEXT, parameter_set_id TEXT,
+                    record TEXT NOT NULL, search_text TEXT NOT NULL,
+                    UNIQUE(source, point)
+                );
+                CREATE TABLE parameters (
+                    ordinal INTEGER NOT NULL REFERENCES points(ordinal),
+                    name TEXT NOT NULL, kind TEXT NOT NULL,
+                    argument TEXT NOT NULL, unit TEXT NOT NULL,
+                    PRIMARY KEY(ordinal, name)
+                );
+                CREATE INDEX points_source_order ON points(source, ordinal);
+                CREATE INDEX points_outcome_order ON points(outcome, ordinal);
+                CREATE INDEX points_run ON points(run_id);
+                CREATE INDEX points_parameter_set ON points(parameter_set_id, ordinal);
+                CREATE INDEX parameters_value ON parameters(name, kind, argument, unit, ordinal);
+            """)
+            ordinal = 0
+            for source in index['sources']:
+                db.execute('INSERT INTO sources VALUES (?)', (source['id'],))
+                for point in source['points']:
+                    item = point_record(source, point)
+                    record = canonical(item).decode('utf-8')
+                    search_text = json.dumps(item, ensure_ascii=False).casefold()
+                    db.execute('INSERT INTO points VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                               (ordinal, source['id'], point['id'], point['status'], point['run_id'],
+                                point['parameter_set_id'], record, search_text))
+                    db.executemany('INSERT INTO parameters VALUES (?, ?, ?, ?, ?)',
+                                   [(ordinal, name, value['type'], value['argument'], value['unit'])
+                                    for name, value in point['effective'].items()])
+                    ordinal += 1
+            db.execute('INSERT INTO metadata VALUES (?, ?, ?)', (index_hash, len(index['sources']), ordinal))
+        require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)],
+                'query database integrity check failed')
+    return ordinal
+
+
+def prepare_query(directory, root, output):
+    output = new_destination(output)
+    index, index_hash = validate(directory, root)
+    output.mkdir(mode=0o700)
+    try:
+        path = output / QUERY_DB
+        point_count = write_query_db(path, index, index_hash)
+        # Reconcile again before issuing the pin. A changed input is not a
+        # successful cache preparation. No bytes are added to the collection.
+        require(validate(directory, root) == (index, index_hash), 'collection changed while preparing query snapshot')
+        require({p.name for p in output.iterdir()} == {QUERY_DB}, 'unexpected query database sidecar')
+        pin = query_db_digest(path)
+        path.chmod(0o400)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return {'schema_version': QUERY_SCHEMA_VERSION, 'kind': 'vigilia-collection-query-snapshot',
+            'index_sha256': index_hash, 'snapshot_sha256': pin, 'source_count': len(index['sources']),
+            'point_count': point_count, 'source_validation': QUERY_VALIDATION}
+
+
+def query_index(directory, pin, source=None, outcome=None, parameters=(), search='', offset=0, limit=50,
+                point=None, run_id=None, parameter_set_id=None):
+    query_constraints(outcome, parameters, offset, limit)
+    require(source is None or SWEEP['POINT'].fullmatch(source), 'invalid source ID')
+    require(point is None or (source is not None and SWEEP['POINT'].fullmatch(point)),
+            'exact point selection requires source ID and valid point ID')
+    require(run_id is None or SWEEP['literal'](run_id), 'invalid run ID')
+    require(parameter_set_id is None or EXECUTION['SHA256'].fullmatch(parameter_set_id),
+            'invalid parameter-set ID')
+    require(isinstance(search, str) and len(search.encode('utf-8')) <= 4096, 'search text too large')
+    require(isinstance(pin, str) and EXECUTION['SHA256'].fullmatch(pin),
+            'query requires an independently retained SHA-256 snapshot pin')
+    require(directory.is_dir() and not directory.is_symlink()
+            and {p.name for p in directory.iterdir()} == {QUERY_DB}, 'invalid query snapshot directory')
+    path = directory / QUERY_DB
+    require(query_db_digest(path) == pin, 'query snapshot pin mismatch')
+    # No live source root, no writes, and no SQLite journal/WAL interaction.
+    # Parameters are data in bound queries; no user-supplied SQL.
+    uri = path.absolute().as_uri() + '?mode=ro&immutable=1'
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute('PRAGMA query_only=ON')
+        db.execute('PRAGMA trusted_schema=OFF')
+        require(db.execute('PRAGMA application_id').fetchone()[0] == QUERY_APPLICATION_ID
+                and db.execute('PRAGMA user_version').fetchone()[0] == QUERY_SCHEMA_VERSION,
+                'unsupported query snapshot format')
+        metadata = db.execute('SELECT index_sha256, source_count, point_count FROM metadata LIMIT 2').fetchall()
+        require(len(metadata) == 1, 'invalid query snapshot metadata')
+        index_hash, source_count, point_count = metadata[0]
+        require(isinstance(index_hash, str) and EXECUTION['SHA256'].fullmatch(index_hash)
+                and type(source_count) is int and 1 <= source_count <= MAX_SOURCES
+                and type(point_count) is int and 1 <= point_count <= MAX_SOURCES * SWEEP['MAX_RUNS'],
+                'invalid query snapshot identity or counts')
+        if source is not None:
+            require(db.execute('SELECT 1 FROM sources WHERE id=?', (source,)).fetchone() is not None,
+                    'unknown collection source')
+        if point is not None:
+            require(db.execute('SELECT 1 FROM points WHERE source=? AND point=?', (source, point)).fetchone() is not None,
+                    'unknown retained point')
+        clauses, bindings = [], []
+        for column, value in (('source', source), ('outcome', outcome), ('point', point),
+                              ('run_id', run_id), ('parameter_set_id', parameter_set_id)):
+            if value is not None:
+                clauses.append(column + '=?')
+                bindings.append(value)
+        for name, kind, argument, unit in parameters:
+            clauses.append('ordinal IN (SELECT ordinal FROM parameters WHERE name=? AND kind=? AND argument=? AND unit=?)')
+            bindings.extend((name, kind, argument, unit))
+        if search:
+            clauses.append('instr(search_text, ?) > 0')
+            bindings.append(search.casefold())
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        matched = db.execute('SELECT count(*) FROM points' + where, bindings).fetchone()[0]
+        # Bound SQLite's integer offset even if the caller supplied a huge
+        # Python integer. Preserve the requested offset in the response.
+        rows = db.execute('SELECT record FROM points' + where + ' ORDER BY ordinal LIMIT ? OFFSET ?',
+                          [*bindings, limit, min(offset, matched)]).fetchall()
+        records = [SWEEP['PROCESSING']['parse'](row[0]) for row in rows]
+    require(query_db_digest(path) == pin and {p.name for p in directory.iterdir()} == {QUERY_DB},
+            'query snapshot changed during retrieval')
+    return {'schema_version': QUERY_SCHEMA_VERSION, 'kind': 'vigilia-collection-query-result',
+            'snapshot_sha256': pin, 'index_sha256': index_hash, 'source_validation': QUERY_VALIDATION,
+            'source_count': source_count, 'point_count': point_count,
+            'matched_points': matched, 'offset': offset, 'limit': limit, 'points': records}
+
+
+# Fixed CSP-hashed script: browser-local selection of rows, not query
+# execution or loading of arbitrary data. All rows remain in static HTML.
+VIEW_SCRIPT = r"""(() => {
+  'use strict';
+  const controls = document.getElementById('collection-controls');
+  const rows = [...document.querySelectorAll('#collection-points tr')];
+  const search = document.getElementById('collection-search');
+  const source = document.getElementById('collection-source');
+  const outcome = document.getElementById('collection-outcome');
+  const size = document.getElementById('collection-size');
+  const previous = document.getElementById('collection-previous');
+  const next = document.getElementById('collection-next');
+  const message = document.getElementById('collection-matches');
+  let first = 0;
+  const refresh = () => {
+    const term = search.value.trim().toLowerCase();
+    const matches = rows.filter(row => (!source.value || row.dataset.source === source.value)
+      && (!outcome.value || row.dataset.outcome === outcome.value)
+      && (!term || row.textContent.toLowerCase().includes(term)));
+    const width = size.value === 'all' ? Math.max(matches.length, 1) : Number(size.value);
+    const page = matches.slice(first, first + width);
+    const visible = new Set(page);
+    rows.forEach(row => { row.hidden = !visible.has(row); });
+    previous.disabled = first === 0;
+    next.disabled = first + width >= matches.length;
+    message.textContent = matches.length
+      ? `${matches.length} of ${rows.length} retained points match; showing ${first + 1}–${first + page.length}.`
+      : 'No retained point matches this selection.';
+  };
+  const reset = () => { first = 0; refresh(); };
+  search.addEventListener('input', reset);
+  [source, outcome, size].forEach(input => input.addEventListener('change', reset));
+  previous.addEventListener('click', () => { first = Math.max(0, first - Number(size.value)); refresh(); });
+  next.addEventListener('click', () => { first += Number(size.value); refresh(); });
+  document.getElementById('collection-reset').addEventListener('click', () => {
+    search.value = source.value = outcome.value = ''; reset();
+  });
+  controls.hidden = false;
+  refresh();
+})();
+"""
+
+
+def collection_page(index, index_hash, included, interactive):
+    import base64
+
+    def esc(value):
+        return escape(str(value), quote=True)
+
+    def code(value):
+        return '<code>' + esc(value) + '</code>' if value is not None else '—'
+
+    def choices(values):
+        return '<option value="">All</option>' + ''.join(
+            f'<option value="{esc(value)}">{esc(value)}</option>' for value in values)
+
+    def typed(values):
+        return '<br>'.join(esc(name) + ' = ' + code(entry['type'] + ': ' +
+            json.dumps(entry['argument'], ensure_ascii=False)) +
+            (' ' + esc(entry['unit']) if entry['unit'] else '') for name, entry in values.items()) or 'No accepted inspection'
+
+    def counts(values):
+        return ' · '.join(esc(f'{name}: {n}') for name, n in values.items())
+
+    csp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    if interactive:
+        hash_value = base64.b64encode(hashlib.sha256(VIEW_SCRIPT.encode()).digest()).decode()
+        csp += f"; script-src 'sha256-{hash_value}'"
+    out = [f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
+<title>Vigilia retained experiment collection</title>
+<style>body{{font:16px/1.5 system-ui,sans-serif;color:#17283b;max-width:1350px;margin:2rem auto;padding:0 1rem}}
+h1,h2{{line-height:1.25}}a{{color:#174e83}}code,td{{overflow-wrap:anywhere}}table{{border-collapse:collapse;width:100%;font-size:.88rem}}
+td,th{{border:1px solid #c8d2dc;padding:.5rem;text-align:left;vertical-align:top}}th{{background:#e5edf5}}
+.scroll{{overflow:auto}}.passed{{color:#18633b}}.failed,.error,.timeout,.interrupted{{color:#913814}}.status{{font-weight:bold}}
+fieldset{{border:1px solid #c8d2dc;border-radius:.35rem;padding:1rem;margin:1rem 0}}label{{display:inline-flex;flex-direction:column;margin:.25rem .6rem .25rem 0}}
+input,select,button{{font:inherit;padding:.25rem .4rem;max-width:100%}}button{{margin:.25rem .5rem .25rem 0}}[hidden]{{display:none!important}}</style></head><body>
+<h1>Vigilia retained experiment collection</h1>
+<p>Independent retained sweeps and approved requests. Source outcomes are not merged into a new native report or a collection quality gate. Accepted parameter values are inspection evidence, not proof of execution.</p>
+<p>Collection index SHA-256: {code(index_hash)}</p><h2>Independent sources</h2>
+<p>{len(index['sources'])} sources · {sum(len(s['points']) for s in index['sources'])} retained point records. Detail publications are included only for explicitly selected sources.</p>
+<div class="scroll"><table><thead><tr><th>Source / kind</th><th>Module</th><th>Original inspection / verification</th><th>Manifest identities / approval</th><th>Publication</th></tr></thead><tbody>"""]
+    for entry in index['sources']:
+        id_ = entry['id']
+        publication = (f'<a href="sources/{id_}/index.html">Sweep publication</a>' if id_ in included
+                       else 'Not included in this package')
+        request = entry['request']
+        approval = (f'<br>Request: {code(request["request_id"])}<br>Approval pin: {code(request["approval_sha256"])}'
+                    if request else '')
+        out.append(f'<tr><th scope="row">{esc(id_)}<br>{esc(entry["kind"])}</th><td>{code(entry["module"])}</td>'
+                   f'<td>Inspection: {esc(entry["inspection_gate"])}<br>{counts(entry["inspection_counts"])}'
+                   f'<br>Exit: {esc(entry["exit_code"])}<br>{counts(entry["counts"])}</td>'
+                   f'<td>Source: {code(entry["manifest_sha256"])}<br>Sweep: {code(entry["sweep_manifest_sha256"])}'
+                   f'{approval}</td><td>{publication}</td></tr>')
+    out.append('</tbody></table></div><h2>Retained points</h2>')
+    if interactive:
+        out.append(f"""<fieldset id="collection-controls" hidden><legend>Find retained points</legend>
+<label>Search points and evidence identities<input id="collection-search" aria-label="Search points and evidence identities" type="search"></label>
+<label>Collection source<select id="collection-source" aria-label="Collection source">{choices(s['id'] for s in index['sources'])}</select></label>
+<label>Verification outcome<select id="collection-outcome" aria-label="Verification outcome">{choices(OUTCOMES)}</select></label>
+<label>Points per page<select id="collection-size" aria-label="Points per page"><option>10</option><option selected>25</option><option>50</option><option>100</option><option value="all">All</option></select></label>
+<button type="button" id="collection-reset">Reset filters</button><button type="button" id="collection-previous">Previous page</button><button type="button" id="collection-next">Next page</button>
+</fieldset><p role="status" id="collection-matches"></p><noscript>All retained points are shown.</noscript>""")
+    out.append('<div class="scroll"><table><thead><tr><th>Source / point</th><th>Effective typed values</th>'
+               '<th>Inspection</th><th>Verification</th><th>Case and evidence identities</th><th>Detail</th></tr>'
+               '</thead><tbody id="collection-points">')
+    for entry in index['sources']:
+        id_ = entry['id']
+        for point in entry['points']:
+            status, point_id = point['status'], point['id']
+            if status not in ('passed', 'failed'):
+                detail = 'No verified processing result'
+            elif id_ in included:
+                detail = f'<a href="sources/{id_}/points/{point_id}/index.html">Processing evidence</a>'
+            else:
+                detail = 'Not included in this package'
+            out.append(f'<tr data-source="{esc(id_)}" data-outcome="{esc(status)}">'
+                       f'<th scope="row">{esc(id_)} / {esc(point_id)}</th>'
+                       f'<td>{typed(point["effective"])}</td><td>{esc(point["inspection_status"])}</td>'
+                       f'<td class="status {esc(status)}">{esc(status)}</td>'
+                       f'<td>Case: {code(point["case"])}<br>Parameter set: {code(point["parameter_set_id"])}'
+                       f'<br>Native run: {code(point["run_id"])}<br>Native seal: {code(point["native_manifest_sha256"])}</td>'
+                       f'<td>{detail}</td></tr>')
+    out.append('</tbody></table></div><p>Validate the collection against its source evidence separately. The publication inventory is not a signature, approval or native evidence seal.</p>')
+    if interactive:
+        out.append('<script>' + VIEW_SCRIPT + '</script>')
+    return ''.join(out) + '</body></html>\n'
+
+
+def publish(directory, root, output, include=(), interactive=False, media_assets=False):
+    output = new_destination(output)
+    index, index_hash = validate(directory, root)
+    ids = {s['id'] for s in index['sources']}
+    require(len(include) <= MAX_INCLUDED and len(set(include)) == len(include) and set(include) <= ids,
+            f'choose at most {MAX_INCLUDED} distinct existing source IDs')
+    require(not media_assets or include, '--media-assets requires an included source')
+    root = EXECUTION['workspace_root'](root)
+    output.mkdir(mode=0o700)
+    try:
+        if include:
+            (output / 'sources').mkdir()
+        for entry in index['catalog']['sources']:
+            if entry['id'] not in include:
+                continue
+            source = source_directory(root, entry)
+            sweep = source / 'sweep' if entry['kind'] == 'request' else source
+            SWEEP['publish'](sweep, output / 'sources' / entry['id'], interactive, media_assets)
+        (output / 'index.html').write_text(collection_page(index, index_hash, include, interactive), encoding='utf-8')
+        require(validate(directory, root) == (index, index_hash), 'collection changed while publishing')
+        PUBLICATION['create_manifest'](output)
+        PUBLICATION['validate'](output)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return output
+
+
+# An on-demand view is anchored to one independently pinned collection
+# and one revalidated source envelope. It is not a new native report and
+# deliberately makes no current validity claim about unselected sources.
+DETAIL_FILE = 'detail.json'
+DETAIL_VALIDATION = 'selected-source-reconciled-only'
+DETAIL_SCHEMA = 1
+DETAIL_TOOLS = ('vigilia-collection', 'vigilia-sweep', 'vigilia-execute',
+                'vigilia-publish-processing', 'vigilia-validate-processing',
+                'vigilia-validate-run-metadata', 'vigilia-evidence', 'vigilia-validate-publication')
+
+
+def pinned_collection(directory, pin):
+    require(isinstance(pin, str) and EXECUTION['SHA256'].fullmatch(pin),
+            'an independently retained collection index SHA-256 pin is required')
+    content, index = load_collection(directory)
+    require(digest(content) == pin, 'collection index pin mismatch')
+    validate_catalog(index['catalog'])
+    require(isinstance(index['sources'], list)
+            and [record.get('id') for record in index['sources']] ==
+            [entry['id'] for entry in index['catalog']['sources']],
+            'collection source identities disagree with catalog')
+    require(content == canonical(index), 'noncanonical pinned collection')
+    return index
+
+
+def selected_detail(directory, root, pin, source_id, point_id):
+    require(SWEEP['POINT'].fullmatch(source_id) and SWEEP['POINT'].fullmatch(point_id),
+            'invalid source or point ID')
+    index = pinned_collection(directory, pin)
+    selected = next(((entry, record) for entry, record in zip(index['catalog']['sources'], index['sources'])
+                     if entry['id'] == source_id), None)
+    require(selected is not None, 'unknown collection source')
+    entry, record = selected
+    # Revalidate the whole selected sweep/request envelope, including its
+    # independent approval pin and native evidence inventories. Do not
+    # access any other catalog-relative source directory.
+    current = source_record(root, entry)
+    require(canonical(current) == canonical(record), 'selected source differs from pinned collection')
+    point = next((p for p in current['points'] if p['id'] == point_id), None)
+    require(point is not None, 'unknown retained point')
+    require(point['status'] in ('passed', 'failed') and point['run_id'] is not None
+            and point['native_manifest_sha256'] is not None,
+            'selected point has no completed native verification detail')
+    return entry, current, point
+
+
+def detail_binding(pin, source, point, interactive, media_assets):
+    # A new collection epoch, native point identity, presentation option or
+    # rendering implementation gets a different cache key. The key is not
+    # itself a fingerprint of the resulting publication bytes.
+    return {
+        'schema_version': DETAIL_SCHEMA, 'kind': 'vigilia-retained-point-detail',
+        'source_validation': DETAIL_VALIDATION, 'index_sha256': pin,
+        'source': source['id'], 'source_kind': source['kind'],
+        'source_manifest_sha256': source['manifest_sha256'],
+        'sweep_manifest_sha256': source['sweep_manifest_sha256'],
+        'request': ({key: source['request'][key] for key in ('request_id', 'approval_sha256')}
+                    if source['request'] else None),
+        'point': point_record(source, point),
+        'presentation': {'interactive': interactive, 'media_assets': media_assets},
+        'renderer': {name: digest(read_bounded(BIN / name, MAX_MANIFEST_BYTES)) for name in DETAIL_TOOLS},
+        'python': '.'.join(map(str, sys.version_info[:3])),
+    }
+
+
+def render_detail(root, entry, point, output, binding, interactive, media_assets):
+    source = source_directory(root, entry)
+    sweep = source / 'sweep' if entry['kind'] == 'request' else source
+    plan = SWEEP['read_json'](sweep / 'plan.json', SWEEP['MAX_PLAN_BYTES'])
+    publisher = runpy.run_path(str(BIN / 'vigilia-publish-processing'))
+    run, cases = publisher['observed_cases'](sweep / 'runs' / point['id'],
+                                             plan.get('require_snapshots', False))
+    case = point['case']
+    require(set(cases) == {case} and run['run_id'] == point['run_id']
+            and cases[case].assertion['status'] == point['status'],
+            'native publication identity or verdict differs from collection')
+    page = publisher['render'](run, {}, cases, [case], {},
+                               publisher['Assets'](output) if media_assets else None,
+                               interactive, detail_context=binding)
+    (output / 'index.html').write_text(page, encoding='utf-8')
+    (output / DETAIL_FILE).write_bytes(canonical(binding))
+
+
+def detail_publication_pin(output, binding, expected_pin=None):
+    require(output.is_dir() and not output.is_symlink(), 'unsafe detail publication directory')
+    path = output / PUBLICATION['MANIFEST']
+    first = read_bounded(path, MAX_MANIFEST_BYTES)
+    pin = digest(first)
+    if expected_pin is not None:
+        require(pin == expected_pin, 'detail publication manifest pin mismatch')
+    require(read_bounded(output / DETAIL_FILE, MAX_INDEX_BYTES) == canonical(binding),
+            'detail binding differs from selected retained point or presentation')
+    PUBLICATION['validate'](output)
+    require(read_bounded(path, MAX_MANIFEST_BYTES) == first
+            and read_bounded(output / DETAIL_FILE, MAX_INDEX_BYTES) == canonical(binding),
+            'detail publication changed while validating')
+    return pin
+
+
+def detail(directory, root, pin, source_id, point_id, cache, interactive=False, media_assets=False,
+           publication_pin=None):
+    if publication_pin is not None:
+        require(isinstance(publication_pin, str) and EXECUTION['SHA256'].fullmatch(publication_pin),
+                'invalid independently retained publication manifest SHA-256 pin')
+    root = EXECUTION['workspace_root'](root)
+    cache = EXECUTION['workspace_root'](cache)
+    for parent in (cache, *cache.parents):
+        require(not SWEEP['protected_evidence_directory'](parent)
+                and not SWEEP['present'](parent / PUBLICATION['MANIFEST']),
+                'detail cache must be outside retained evidence, collections, snapshots and publications')
+    entry, source, point = selected_detail(directory, root, pin, source_id, point_id)
+    binding = detail_binding(pin, source, point, interactive, media_assets)
+    key = digest(canonical(binding))
+    binding = dict(binding, cache_key=key)
+    output = cache / key
+    hit = SWEEP['present'](output)
+
+    def recheck():
+        require(selected_detail(directory, root, pin, source_id, point_id) == (entry, source, point),
+                'selected source changed while preparing detail publication')
+        require(detail_binding(pin, source, point, interactive, media_assets) == {
+                    k: v for k, v in binding.items() if k != 'cache_key'},
+                'detail renderer changed while preparing publication')
+
+    if hit:
+        require(publication_pin is not None, 'existing detail cache entry requires its independently retained publication pin')
+        actual_pin = detail_publication_pin(output, binding, publication_pin)
+        recheck()
+        # A cache hit is not a cached source-validation verdict. Ensure the
+        # exact pinned package is still present after source revalidation.
+        require(detail_publication_pin(output, binding, publication_pin) == actual_pin,
+                'detail cache changed during retrieval')
+    else:
+        require(publication_pin is None, 'pinned detail cache entry is missing; prepare in a new destination without a reuse pin')
+        output = new_destination(output)
+        output.mkdir(mode=0o700)
+        try:
+            render_detail(root, entry, point, output, binding, interactive, media_assets)
+            recheck()
+            PUBLICATION['create_manifest'](output)
+            actual_pin = detail_publication_pin(output, binding)
+        except BaseException:
+            shutil.rmtree(output)
+            raise
+    return {'schema_version': DETAIL_SCHEMA, 'kind': 'vigilia-retained-point-detail-receipt',
+            'source_validation': DETAIL_VALIDATION, 'index_sha256': pin,
+            'source': source_id, 'point': point_id, 'run_id': point['run_id'],
+            'parameter_set_id': point['parameter_set_id'], 'native_outcome': point['status'],
+            'cache_key': key, 'cache_hit': hit, 'directory': str(output),
+            'publication_manifest_sha256': actual_pin}
+
+
+# Comparative views are intentionally small, explicit and independent of the
+# native comparison policy. Never derive data from an unverified preview.
+MAX_COMPARE_POINTS = 8
+MAX_COMPARE_BYTES = 512 * 1024
+MAX_COMPARE_ROWS = 1024
+COMPARE_SCRIPT = """(() => {
+  const panel = document.getElementById('series-controls');
+  panel.hidden = false;
+  function update() {
+    for (const input of panel.querySelectorAll('input')) {
+      for (const group of document.querySelectorAll('[data-series="' + input.value + '"]'))
+        group.style.display = input.checked ? '' : 'none';
+    }
+  }
+  panel.addEventListener('change', update);
+  panel.querySelector('button').addEventListener('click', () => {
+    for (const input of panel.querySelectorAll('input')) input.checked = true;
+    update();
+  });
+  update();
+})();"""
+
+
+def decimal_cell(value):
+    require(len(value) <= 128 and re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', value),
+            'selected CSV cells must be bounded finite decimal numbers')
+    number = Decimal(value)
+    require(abs(number.as_tuple().exponent) <= 300 and abs(number.adjusted()) <= 300,
+            'selected CSV numeric magnitude or precision exceeds comparison bounds')
+    return number
+
+
+def numeric_csv(publisher, case, entry, columns):
+    require(entry['retention'] != 'digest-only' and 0 < entry['size'] <= MAX_COMPARE_BYTES,
+            'complete retained comparison input required, within byte limit')
+    content = publisher['retained'](case.base, entry, MAX_COMPARE_BYTES)
+    require(content is not None and len(content) == entry['size'], 'comparison input missing or incomplete')
+    rows = csv.reader(io.StringIO(content.decode('utf-8'), newline=''), strict=True)
+    header = next(rows, [])
+    require(bool(header) and len(header) <= 128 and len(set(header)) == len(header)
+            and all(header) and set(columns) <= set(header), 'invalid CSV header or missing selected column')
+    indices = [header.index(column) for column in columns]
+    values = []
+    for row in rows:
+        require(len(values) < MAX_COMPARE_ROWS and len(row) == len(header),
+                'CSV is nonrectangular or exceeds comparison row limit')
+        values.append([decimal_cell(row[i]) for i in indices])
+    require(values, 'empty comparison input')
+    return header, values
+
+
+def comparison_data(index, pin, root, points, checkpoint, domain, y_column, x_column, match_columns,
+                    vary, x_unit, y_unit):
+    require(2 <= len(points) <= MAX_COMPARE_POINTS and len(set(map(tuple, points))) == len(points),
+            f'choose 2..{MAX_COMPARE_POINTS} distinct source/point pairs')
+    columns = ([x_column] if x_column is not None else []) + list(match_columns) + [y_column]
+    require(len(columns) == len(set(columns)) and 1 <= len(columns) <= 16,
+            'choose distinct coordinate, match and value columns (maximum 16)')
+    require(len(vary) == len(set(vary)), 'duplicate varied parameter')
+    require(x_column is not None or not x_unit, 'row ordinals have no physical unit')
+    require(all(isinstance(value, str) and len(value) <= 256 and not re.search(r'[\x00-\x1f\x7f]', value)
+                for value in [checkpoint, domain, *columns, *vary, x_unit, y_unit]),
+            'invalid comparison label, coordinate or parameter name')
+    publisher = runpy.run_path(str(BIN / 'vigilia-publish-processing'))
+    sources = {source['id']: source for source in index['sources']}
+    baseline = None
+    series = []
+    for source_id, point_id in points:
+        require(source_id in sources, f'unknown source: {source_id}')
+        source = sources[source_id]
+        point = next((p for p in source['points'] if p['id'] == point_id), None)
+        require(point is not None and point['status'] in ('passed', 'failed'),
+                f'point has no completed native verification: {source_id}/{point_id}')
+        directory = source_directory(root, source)
+        sweep = directory / 'sweep' if source['kind'] == 'request' else directory
+        run, cases = publisher['observed_cases'](sweep / 'runs' / point_id, False)
+        require(run['run_id'] == point['run_id'] and point['case'] in cases, 'collection/native identity mismatch')
+        case = cases[point['case']]
+        require(case.assertion['status'] == point['status'], 'native assertion outcome mismatch')
+        step = next((s for s in case.record['steps'] if s['kind'] == 'comparison' and s['name'] == checkpoint), None)
+        recorded = next((p for p in case.checkpoints.get('comparisons', []) if p['name'] == checkpoint), None)
+        require(step is not None and recorded is not None and step['status'] in ('passed', 'failed')
+                and recorded['status'] == step['status'] == step.get('verdict'),
+                f'checkpoint not completed: {source_id}/{point_id}/{checkpoint}')
+        subject = recorded['subject']
+        artifact = case.artifacts.get(subject)
+        require(artifact is not None and artifact['domain'] == domain
+                and step.get('details', {}).get('subject') == subject, 'comparison subject/domain mismatch')
+        expected, actual = (step['inputs'][name] for name in ('expected', 'actual'))
+        require(actual['path'] == artifact['path']
+                and publisher['fingerprint'](actual) == publisher['fingerprint'](case.outputs[artifact['path']]),
+                'observed input does not match indexed subject')
+        expected_header, e = numeric_csv(publisher, case, expected, columns)
+        actual_header, a = numeric_csv(publisher, case, actual, columns)
+        require(expected_header == actual_header and len(e) == len(a), 'comparison CSV schema or row count differs')
+        coordinates = [row[:-1] for row in e]
+        require(coordinates == [row[:-1] for row in a], 'expected/observed coordinates differ')
+        x = [row[0] for row in e] if x_column is not None else [Decimal(i) for i in range(len(e))]
+        require(all(left < right for left, right in zip(x, x[1:])), 'x coordinates must strictly increase')
+        params = point['effective']
+        require(set(vary) <= set(params), 'unknown varied parameter')
+        # A declared variation permits only the argument to differ, not type/unit.
+        fixed = {name: {key: val for key, val in value.items() if key != 'argument' or name not in vary}
+                 for name, value in params.items()}
+        contract = (source['module'], point['case'], subject, expected_header, coordinates, fixed)
+        if baseline is None:
+            baseline = contract
+        else:
+            require(contract == baseline, 'incompatible module, case, subject, schema, coordinates or fixed parameters')
+        with localcontext() as context:
+            context.prec = 800
+            values = [{'coordinates': [str(v) for v in coordinate], 'x': str(xx), 'expected': str(ee[-1]),
+                       'observed': str(aa[-1]), 'residual': str(aa[-1] - ee[-1])}
+                      for coordinate, xx, ee, aa in zip(coordinates, x, e, a)]
+        series.append({'source': source_id, 'point': point_id, 'source_manifest_sha256': source['manifest_sha256'],
+                       'source_kind': source['kind'], 'request': (
+                           {k: source['request'][k] for k in ('request_id', 'approval_sha256')}
+                           if source['request'] else None),
+                       'native_manifest_sha256': point['native_manifest_sha256'], 'run_id': point['run_id'],
+                       'parameter_set_id': point['parameter_set_id'], 'parameters': params,
+                       'native_outcome': point['status'], 'checkpoint_outcome': step['verdict'],
+                       'inputs': {name: {k: entry[k] for k in ('sha256', 'size', 'retention', 'path')}
+                                  for name, entry in [('expected', expected), ('actual', actual)]}, 'rows': values})
+    return {'schema_version': 1, 'kind': 'vigilia-retained-comparison', 'collection_sha256': pin,
+            'module': baseline[0], 'case': baseline[1], 'checkpoint': checkpoint, 'subject': baseline[2],
+            'domain': domain, 'x_column': x_column, 'y_column': y_column, 'match_columns': list(match_columns),
+            'x_unit': x_unit, 'y_unit': y_unit, 'vary_parameters': list(vary), 'series': series}
+
+
+COMPARE_COLORS = ('#1764aa', '#b53832', '#287346', '#7544a5', '#986000', '#236c75', '#9c3076', '#515151')
+
+
+def comparison_chart(data, residual=False):
+    series = data['series']
+    xs = [Decimal(row['x']) for row in series[0]['rows']]
+    keys = ('residual',) if residual else ('expected', 'observed')
+    ys = [Decimal(row[key]) for item in series for row in item['rows'] for key in keys]
+    lo, hi = min(ys), max(ys)
+    if residual:
+        lo, hi = min(lo, Decimal(0)), max(hi, Decimal(0))
+    def coordinate(v, low, high, start, span):
+        return start + span / 2 if low == high else start + span * float((v - low) / (high - low))
+    x = lambda v: coordinate(v, xs[0], xs[-1], 125, 660)
+    y = lambda v: coordinate(v, lo, hi, 225, -190)
+    title = 'Descriptive residual (observed minus consumed expected)' if residual else 'Consumed expected and observed input'
+    out = [f'<h2>{title}</h2><svg viewBox="0 0 820 280" role="img" aria-label="{title}">',
+           '<path d="M125 35V225H785" stroke="#64748b" fill="none"/>']
+    # Format axis extremes merely for display; complete decimal strings are in JSON.
+    for value, px, py in [(hi, 4, 39), (lo, 4, 225), (xs[0], 125, 250), (xs[-1], 700, 250)]:
+        out.append(f'<text x="{px}" y="{py}">{escape(format(value, ".4g"))}</text>')
+    if residual:
+        out.append(f'<path d="M125 {y(Decimal(0)):.2f}H785" stroke="#a3a3a3" stroke-dasharray="3 3"/>')
+    for i, item in enumerate(series):
+        color = COMPARE_COLORS[i]
+        out.append(f'<g data-series="{i}">')
+        for key in keys:
+            coords = [(x(xx), y(Decimal(row[key]))) for xx, row in zip(xs, item['rows'])]
+            pairs = ' '.join(f'{xx:.2f},{yy:.2f}' for xx, yy in coords)
+            dash = ' stroke-dasharray="7 5"' if key == 'expected' else ''
+            label = escape(f'{item["source"]}/{item["point"]}: {key}')
+            out.append(f'<polyline points="{pairs}" stroke="{color}" stroke-width="2" fill="none"{dash}><title>{label}</title></polyline>')
+            for xx, yy in coords:
+                fill = 'white' if key == 'expected' else color
+                out.append(f'<circle cx="{xx:.2f}" cy="{yy:.2f}" r="2.5" stroke="{color}" fill="{fill}"><title>{label}</title></circle>')
+        out.append('</g>')
+    axis = data['x_column'] or 'Zero-based row ordinal'
+    out.append(f'<text x="400" y="273" text-anchor="middle">{escape(axis)} {escape(data["x_unit"])}</text></svg>')
+    return ''.join(out)
+
+
+def comparison_page(data, interactive):
+    import base64
+    script = ("; script-src 'sha256-" + base64.b64encode(hashlib.sha256(COMPARE_SCRIPT.encode()).digest()).decode() + "'"
+              if interactive else '')
+    out = [f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'{script}">
+<title>Retained comparison</title><style>body{{font:16px system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#203040}}
+svg{{width:100%;max-width:900px;background:#fff;border:1px solid #ccd5de}}code{{overflow-wrap:anywhere}}table{{border-collapse:collapse;width:100%}}
+th,td{{text-align:left;padding:.6rem;border-bottom:1px solid #ccd5de;vertical-align:top}}label{{display:inline-block;padding:.5rem}}.scroll{{overflow:auto}}</style>
+<h1>Comparative view of retained evidence</h1>
+<p>Presentation only. These are separate native verifications. No new comparison verdict is computed. No interpolation, resampling or application execution.</p>
+<p>Case: <code>{escape(data['case'])}</code> · Checkpoint: <code>{escape(data['checkpoint'])}</code> · Domain: <code>{escape(data['domain'])}</code></p>
+<p>Value column: <strong>{escape(data['y_column'])}</strong> ({escape(data['y_unit'] or 'unit not declared')}). Units are analyst labels, not validated dimensional metadata. Coordinate matching is exact; row ordinals are not physical time.</p>
+<p>Allowed parameter variations: {escape(', '.join(data['vary_parameters']) or 'none')}. Additional matched columns: {escape(', '.join(data['match_columns']) or 'none')}.</p>
+<p>Collection index SHA-256: <code>{data['collection_sha256']}</code>. <a href="comparison.json">Exact values and source identities (JSON)</a>.</p>"""]
+    if interactive:
+        out.append('<fieldset id="series-controls" hidden><legend>Visible series</legend>')
+        for i, item in enumerate(data['series']):
+            out.append(f'<label><input type="checkbox" value="{i}" checked>{escape(item["source"] + "/" + item["point"])}</label>')
+        out.append('<button type="button">Reset series</button></fieldset><noscript>All selected series are displayed.</noscript>')
+    out.append('<ul>')
+    for i, item in enumerate(data['series']):
+        out.append(f'<li style="color:{COMPARE_COLORS[i]}">{escape(item["source"] + "/" + item["point"])} — native {escape(item["native_outcome"])}, checkpoint {escape(item["checkpoint_outcome"])}</li>')
+    out.append('</ul><p>Dashed/open points: consumed expected. Solid/filled points: observed. Axis ranges remain fixed when a series is hidden.</p>')
+    with localcontext() as context:
+        context.prec = 800
+        out.extend([comparison_chart(data), comparison_chart(data, residual=True)])
+    out.append('<h2>Independent identities and effective parameters</h2><div class="scroll"><table><thead><tr><th>Source / point</th><th>Effective parameters</th><th>Evidence</th></tr></thead><tbody>')
+    for item in data['series']:
+        params = '<br>'.join(escape(f'{name}: {v["argument"]} {v["unit"]} ({v["type"]})') for name, v in item['parameters'].items())
+        identities = '<br>'.join(f'{escape(key)}: <code>{escape(item[key])}</code>' for key in
+                                 ('run_id', 'parameter_set_id', 'native_manifest_sha256', 'source_manifest_sha256'))
+        fingerprints = '<br>'.join(f'{name}: <code>{entry["sha256"]}</code>' for name, entry in item['inputs'].items())
+        out.append(f'<tr><th scope="row">{escape(item["source"] + "/" + item["point"])}</th><td>{params}</td><td>{identities}<br>{fingerprints}</td></tr>')
+    out.append('</tbody></table></div><p>Publication inventory protects the package bytes; independently reconcile the collection against original retained evidence for provenance.</p>')
+    if interactive:
+        out.append('<script>' + COMPARE_SCRIPT + '</script>')
+    return ''.join(out) + '</html>\n'
+
+
+def compare(directory, root, output, points, checkpoint, domain, y_column,
+            x_column=None, match_columns=(), vary=(), x_unit='', y_unit='', interactive=False):
+    output = new_destination(output)
+    index, pin = validate(directory, root)
+    data = comparison_data(index, pin, EXECUTION['workspace_root'](root), points, checkpoint, domain,
+                           y_column, x_column, match_columns, vary, x_unit, y_unit)
+    output.mkdir(mode=0o700)
+    try:
+        (output / 'comparison.json').write_bytes(canonical(data))
+        (output / 'index.html').write_text(comparison_page(data, interactive), encoding='utf-8')
+        require(validate(directory, root) == (index, pin), 'collection changed while building comparison')
+        PUBLICATION['create_manifest'](output)
+        PUBLICATION['validate'](output)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return output
+
+
+# Local trusted-operator explorer. It never accepts a project, command,
+# evidence path or output path from HTTP. All retained identities and output
+# locations are bound by the launching CLI; no background execution broker.
+EXPLORER_MAX_FORM = 16 * 1024
+EXPLORER_MAX_PAGE = 8 * 1024 * 1024
+EXPLORER_MAX_PUBLICATION = 32 * 1024 * 1024
+EXPLORER_PAGE_SIZES = (10, 25, 50)
+EXPLORER_ERRORS = SWEEP['INVALID'] + (RecursionError, csv.Error, sqlite3.Error)
+
+
+def explorer_fields(encoded, allowed):
+    from urllib.parse import parse_qs
+    require(len(encoded) <= EXPLORER_MAX_FORM, 'request fields exceed byte limit')
+    # A bare GET (initial overview or Reset) has no query fields. Older
+    # Python versions can reject '' with strict_parsing=True. Handle only
+    # the exactly empty query here; nonempty fields remain strictly parsed.
+    if encoded == '':
+        return {}
+    fields = parse_qs(encoded, keep_blank_values=True, strict_parsing=True,
+                      max_num_fields=64, encoding='utf-8', errors='strict')
+    require(set(fields) <= set(allowed), 'unknown request field')
+    return fields
+
+
+def explorer_field(fields, name, default=''):
+    values = fields.get(name, [default])
+    require(len(values) == 1, 'repeated scalar request field')
+    return values[0]
+
+
+def explorer_page(title, body, base):
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'">
+<title>{escape(title)}</title><style>
+:root{{font:16px/1.5 system-ui,sans-serif;color:#142536;background:#f6f8fa}}body{{max-width:1280px;margin:2rem auto;padding:0 1.25rem}}h1{{line-height:1.15}}section,form.filters{{background:white;border:1px solid #d5dce3;padding:1rem;margin:1rem 0;border-radius:6px}}fieldset{{border:1px solid #d5dce3;margin:0.6rem 0}}label{{display:inline-flex;flex-direction:column;margin:0.3rem;gap:0.15rem;vertical-align:bottom}}input,select,button{{font:inherit;padding:0.35rem;border:1px solid #778899;border-radius:4px}}button{{background:#174e77;color:white;cursor:pointer}}a{{color:#174e77}}table{{width:100%;border-collapse:collapse;background:white}}th,td{{text-align:left;vertical-align:top;padding:0.65rem;border-bottom:1px solid #d5dce3}}thead{{background:#e8eef3}}code{{overflow-wrap:anywhere}}pre{{white-space:pre-wrap;overflow-wrap:anywhere}}.scroll{{overflow-x:auto}}.passed{{color:#176037}}.failed,.error{{color:#a12727}}.note{{color:#43586a}}nav{{display:flex;gap:1rem;align-items:center}}@media(max-width:700px){{body{{margin:1rem auto}}}}
+</style></head><body><nav><a href="{base}">Collection explorer</a></nav><h1>{escape(title)}</h1>{body}</body></html>\n'''
+
+
+def explorer_input(label, name, value='', **attrs):
+    return ('<label>' + escape(label) + '<input name="' + escape(name) + '" value="' +
+            escape(value, quote=True) + '" ' + ' '.join(f'{k}="{escape(str(v), quote=True)}"' for k, v in attrs.items()) + '></label>')
+
+
+def explorer_select(label, name, choices, current):
+    return ('<label>' + escape(label) + '<select name="' + escape(name) + '">' + ''.join(
+        f'<option value="{escape(str(value), quote=True)}"' + (' selected' if str(value) == str(current) else '') +
+        f'>{escape(str(caption))}</option>' for value, caption in choices) + '</select></label>')
+
+
+class CollectionExplorer:
+    def __init__(self, directory, root, index_pin, snapshot, snapshot_pin, output, maximum, approval_path=None, approval_pin=None, workspace=None,
+                 execution_trusted=False, execution_output=None, max_executions=None, epoch_output=None):
+        require(type(maximum) is int and 1 <= maximum <= 64, 'max-publications must be in 1..64')
+        self.directory = EXECUTION['workspace_root'](directory)
+        self.root = EXECUTION['workspace_root'](root)
+        self.snapshot = EXECUTION['workspace_root'](snapshot)
+        self.index_pin, self.snapshot_pin = index_pin, snapshot_pin
+        index = pinned_collection(self.directory, index_pin)
+        self.sources = [entry['id'] for entry in index['sources']]
+        self.query(limit=1)
+        self.output = new_destination(output)
+        self.maximum = maximum
+        # Pins are retained independently of the files served, for this
+        # session only. A restart always takes a new empty destination.
+        self.details, self.publications = {}, {}
+        settings = (approval_path, approval_pin, workspace)
+        require(all(value is None for value in settings) or all(value is not None for value in settings),
+                'execution preparation requires approval, independent pin and workspace together')
+        self.approval = None
+        self.proposal = None
+        if approval_path is not None:
+            workspace = EXECUTION['workspace_root'](workspace)
+            EXECUTION['new_destination'](self.output, workspace)
+            # Startup checks do not authorize execution. Recheck on review.
+            _, _, points = EXECUTION['reviewed_approval'](approval_path, approval_pin, workspace)
+            self.approval = (approval_path.absolute(), approval_pin, workspace)
+            self.approved_points = points
+        self.execution_output = None
+        self.jobs = []
+        self.review_token = None
+        require(execution_trusted == (execution_output is not None),
+                'execution requires explicit --execution-trusted and a separate output directory together')
+        require(execution_trusted or max_executions is None, 'execution limit requires trusted execution provisioning')
+        if execution_trusted:
+            require(self.approval is not None, 'execution requires all three approval preparation options')
+            self.execution_output = EXECUTION['new_destination'](execution_output, workspace)
+            require(self.execution_output != self.output and
+                    not self.execution_output.is_relative_to(self.output) and
+                    not self.output.is_relative_to(self.execution_output), 'execution and publication destinations must be separate')
+            self.max_executions = 1 if max_executions is None else max_executions
+            require(type(self.max_executions) is int and 1 <= self.max_executions <= 8,
+                    'max-executions must be in 1..8')
+        self.epoch_output = None
+        self.epoch_result = None
+        if epoch_output is not None:
+            require(self.execution_output is not None, 'epoch creation requires trusted execution provisioning')
+            require(self.execution_output.is_relative_to(self.root),
+                    'session requests must be inside the catalog source root for epoch creation')
+            self.epoch_output = EXECUTION['new_destination'](epoch_output, workspace)
+            require(all(not self.epoch_output.is_relative_to(other) and not other.is_relative_to(self.epoch_output)
+                        for other in (self.output, self.execution_output)),
+                    'epoch, execution and publication destinations must be separate')
+
+    def query(self, **filters):
+        result = query_index(self.snapshot, self.snapshot_pin, **filters)
+        require(result['index_sha256'] == self.index_pin, 'query snapshot belongs to a different collection index')
+        return result
+
+    def page(self, encoded, base):
+        from urllib.parse import urlencode
+        names = ('source', 'outcome', 'search', 'point', 'run_id', 'parameter_set_id', 'offset', 'limit')
+        typed = tuple(f'{part}{i}' for i in range(1, 4) for part in ('name', 'kind', 'argument', 'unit'))
+        fields = explorer_fields(encoded, names + typed)
+        values = {name: explorer_field(fields, name) for name in names + typed}
+        require(all(len(value.encode('utf-8')) <= 4096 for value in values.values()), 'request value too long')
+        offset, limit = int(values['offset'] or 0), int(values['limit'] or 25)
+        require(0 <= offset <= MAX_SOURCES * SWEEP['MAX_RUNS'] and limit in EXPLORER_PAGE_SIZES, 'invalid page offset or size')
+        parameters = []
+        for i in range(1, 4):
+            row = tuple(values[f'{part}{i}'] for part in ('name', 'kind', 'argument', 'unit'))
+            if any(row):
+                require(row[0] and row[1], 'parameter name and type are required')
+                parameters.append(row)
+        result = self.query(source=values['source'] or None, outcome=values['outcome'] or None,
+                            search=values['search'], point=values['point'] or None, run_id=values['run_id'] or None,
+                            parameter_set_id=values['parameter_set_id'] or None, parameters=parameters,
+                            offset=offset, limit=limit)
+        out = ['<p class="note">Historical metadata from the pinned query snapshot; not live evidence validation or a quality gate. Detail requests revalidate only the selected source. Comparisons reconcile the entire collection. These operations do not execute applications.</p>',
+               '<details><summary>Integrity identities and session limits</summary><p>Collection index: <code>',
+               escape(self.index_pin), '</code><br>Query snapshot: <code>', escape(self.snapshot_pin),
+               f'</code><br>Publications in this session: {len(self.publications)} / {self.maximum}. Up to 32 MiB retained per publication. Media assets are not served.</p></details>',
+               f'<form class="filters" method="get" action="{base}"><h2>Find retained observations</h2>',
+               explorer_input('Search', 'search', values['search'], maxlength=4096),
+               explorer_select('Source', 'source', [('', 'All sources')] + [(s, s) for s in self.sources], values['source']),
+               explorer_select('Outcome', 'outcome', [('', 'All outcomes')] + [(s, s) for s in OUTCOMES], values['outcome']),
+               explorer_input('Exact point (requires source)', 'point', values['point']),
+               explorer_input('Native run ID', 'run_id', values['run_id']),
+               explorer_input('Parameter-set ID', 'parameter_set_id', values['parameter_set_id']),
+               '<fieldset><legend>Exact typed parameter filters (AND)</legend>']
+        if getattr(self, 'approval', None) is not None:
+            out.insert(1, f'<p><a href="{base}prepare">Prepare approved experiment</a> (preparation does not execute)</p>')
+        if getattr(self, 'execution_output', None) is not None:
+            out.insert(2, f'<p class="note">Trusted local execution enabled for explicit one-point confirmations only. '
+                          f'<a href="{base}executions">Execution requests</a> ({len(self.jobs)} / {self.max_executions} admitted).</p>')
+        for i in range(1, 4):
+            out.extend((explorer_input(f'Parameter {i}', f'name{i}', values[f'name{i}']),
+                        explorer_select('Type', f'kind{i}', [('', 'Select type')] + [(s, s) for s in ('integer', 'number', 'boolean', 'enum', 'string')], values[f'kind{i}']),
+                        explorer_input('Argument', f'argument{i}', values[f'argument{i}']),
+                        explorer_input('Unit (empty if absent)', f'unit{i}', values[f'unit{i}']), '<br>'))
+        out.extend(('</fieldset>', explorer_select('Rows per page', 'limit', [(s, s) for s in EXPLORER_PAGE_SIZES], limit),
+                    '<button type="submit">Search</button> <a href="' + base + '">Reset</a></form>',
+                    f'<h2>Retained observations</h2><p id="matches">{result["matched_points"]} of {result["point_count"]} points match; offset {offset}, showing {len(result["points"])}.</p>'))
+        def page_link(new_offset, caption):
+            params = {name: value for name, value in values.items() if value and name != 'offset'}
+            params.update(offset=new_offset, limit=limit)
+            return f'<a href="{base}?{escape(urlencode(params), quote=True)}">{caption}</a>'
+        out.append('<nav>' + (page_link(max(0, offset-limit), 'Previous page') if offset else '') +
+                   (page_link(offset+limit, 'Next page') if offset+limit < result['matched_points'] else '') + '</nav>')
+        out.append('<div class="scroll"><table><thead><tr><th>Compare</th><th>Source / point</th><th>Original outcome</th><th>Effective parameters</th><th>Native identities</th><th>Details</th></tr></thead><tbody>')
+        for point in result['points']:
+            identity = escape(point['source'] + '/' + point['id'], quote=True)
+            complete = point['status'] in ('passed', 'failed')
+            params = '<br>'.join(escape(name) + ': <code>' + escape(item['type'] + ' ' + json.dumps(item['argument'], ensure_ascii=False)) + '</code> ' + escape(item['unit']) for name, item in point['effective'].items())
+            out.extend(('<tr><td>' + (f'<input type="checkbox" form="compare" name="observation" value="{identity}" aria-label="Compare {identity}">' if complete else '—') + '</td>',
+                        f'<th scope="row">{identity}</th><td class="{escape(point["status"])}">{escape(point["status"])}</td><td>{params or "No accepted inspection"}</td>',
+                        '<td>Run: <code>' + escape(point['run_id'] or '—') + '</code><br>Parameter set: <code>' + escape(point['parameter_set_id'] or '—') + '</code></td>',
+                        f'<td><form method="post" action="{base}detail"><button name="observation" value="{identity}">Open detail</button></form></td></tr>' if complete else '<td>Not available</td></tr>'))
+        out.extend(('</tbody></table></div>', f'<form id="compare" method="post" action="{base}compare"><section><h2>Compare selected observations</h2>',
+                    '<p>Choose 2–8 completed observations on this page. Specify exact recorded comparison fields; no interpolation or new verdict.</p>',
+                    explorer_input('Checkpoint', 'checkpoint', required='required'), explorer_input('Domain', 'domain', required='required'),
+                    explorer_input('Y column', 'y_column', required='required'),
+                    explorer_select('Alignment', 'alignment', [('', 'Choose alignment'), ('row', 'Row ordinal'), ('column', 'Coordinate column')], ''),
+                    explorer_input('X column (coordinate alignment)', 'x_column'),
+                    explorer_input('Additional match columns (comma-separated)', 'match_columns'),
+                    explorer_input('Allowed varied parameters (comma-separated)', 'vary'),
+                    explorer_input('X unit label', 'x_unit'), explorer_input('Y unit label', 'y_unit'),
+                    '<button type="submit">Publish comparison</button></section></form>'))
+        return explorer_page('Retained collection', ''.join(out), base)
+
+    def preparation_page(self, base):
+        require(self.approval is not None, 'no provisioned approval')
+        choices = [('', 'Choose an exact point')] + [(point['id'], point['id']) for point in self.approved_points]
+        body = ['<p>Choose an exact catalog point. Requested arguments below are not independently inspected effective values. '
+                'Review does not execute, authorize, or verify an application.</p>',
+                '<p>Approval pin: <code>' + escape(self.approval[1]) + '</code></p>',
+                '<table><thead><tr><th>Approved point</th><th>Requested arguments</th></tr></thead><tbody>']
+        for point in self.approved_points:
+            body.append('<tr><th scope="row">' + escape(point['id']) + '</th><td><pre>' +
+                        escape(json.dumps(point['parameters'], ensure_ascii=False, sort_keys=True, indent=2)) + '</pre></td></tr>')
+        body.extend(('</tbody></table>', f'<form method="post" action="{base}prepare">',
+                     explorer_select('Approved point', 'point', choices, ''),
+                     '<button type="submit">Review proposal</button></form>'))
+        return explorer_page('Prepare approved experiment', ''.join(body), base)
+
+    def prepare(self, encoded, base):
+        # Only the point ID crosses the HTTP boundary. The operator fixes
+        # all paths, the catalog bytes and workspace before startup.
+        self.proposal = None
+        self.review_token = None
+        fields = explorer_fields(encoded, ('point',))
+        point = explorer_field(fields, 'point')
+        require(point, 'select one exact approved point')
+        path, pin, workspace = self.approval
+        result = EXECUTION['prepare'](path, pin, point, workspace)
+        raw = canonical(result)
+        proposal_pin = digest(raw)
+        body = ('<p class="note">Prepared, not authorized. No project configuration was loaded, no application was '
+                'started, and no new verification verdict was computed. Workspace and approval matched at review time.</p>'
+                '<p>Proposal SHA-256: <code>' + proposal_pin + '</code></p>'
+                f'<p><a href="{base}proposal/{proposal_pin}/proposal.json" download="proposal.json">Download proposal JSON</a></p>'
+                '<p>Retain the digest independently. This is a review record, not an execution credential. '
+                'A new review replaces the session download.</p><pre>' +
+                escape(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2)) + '</pre>')
+        if self.execution_output is not None and len(self.jobs) < self.max_executions:
+            import secrets
+            self.review_token = secrets.token_urlsafe(32)
+            body += (f'<section><h2>Authorize this exact proposal</h2>'
+                     '<p>Runs the reviewed local project with your operating-system privileges, in a fresh private copy, '
+                     'not a sandbox. One inspection and at most one verification, using the approved timeout for each. '
+                     'The request will block until completion. The historical collection will not be updated.</p>'
+                     f'<form method="post" action="{base}execute">'
+                     f'<input type="hidden" name="proposal_sha256" value="{proposal_pin}">'
+                     f'<input type="hidden" name="review_token" value="{self.review_token}">'
+                     '<label><input type="checkbox" name="confirm" value="yes" required>'
+                     'I authorize local execution of this exact reviewed proposal</label>'
+                     '<button type="submit">Authorize and execute</button></form></section>')
+        elif self.execution_output is not None:
+            body += '<p>Execution admission limit reached; review and download only.</p>'
+        page = explorer_page('Review execution proposal', body, base)
+        require(len(page.encode('utf-8')) <= EXPLORER_MAX_PAGE, 'proposal page exceeds response limit')
+        self.proposal = (proposal_pin, raw)
+        return page
+
+    def proposal_file(self, route):
+        require(self.proposal is not None and
+                route == 'proposal/' + self.proposal[0] + '/proposal.json', 'unknown session proposal')
+        return self.proposal[1]
+
+
+    def authorize_execution(self, encoded, base):
+        fields = explorer_fields(encoded, ('proposal_sha256', 'review_token', 'confirm'))
+        pin = explorer_field(fields, 'proposal_sha256')
+        token = explorer_field(fields, 'review_token')
+        require(self.execution_output is not None, 'execution not enabled')
+        require(explorer_field(fields, 'confirm') == 'yes', 'explicit confirmation is required')
+        require(self.proposal is not None and pin == self.proposal[0] and
+                self.review_token is not None and token == self.review_token,
+                'stale, unknown or already consumed review')
+        require(len(self.jobs) < self.max_executions, 'execution admission limit reached')
+        # Consume authorization before staging, including refused/incomplete
+        # attempts. A fresh review nonce is required even for the same point.
+        self.review_token = None
+        raw = self.proposal[1]
+        point = json.loads(raw)['point']
+        output = self.execution_output / f'request-{len(self.jobs) + 1:04d}'
+        job = {'point': point, 'proposal_sha256': pin, 'approval_sha256': self.approval[1],
+               'path': str(output), 'status': 'admitted'}
+        self.jobs.append(job)
+        path, approval_pin, workspace = self.approval
+        try:
+            require(self.execution_output.is_dir() and not self.execution_output.is_symlink(),
+                    'execution destination is missing or unsafe')
+            code = EXECUTION['submit'](path, approval_pin, raw, pin, workspace, output,
+                                       authorization='local-explorer-confirmation')
+            record, result = EXECUTION['validate'](output, approval_pin, pin)
+            require(code == result['exit_code'], 'execution result differs from retained evidence')
+            row, = result['points']
+            job.update(status='retained', request_id=record['request_id'], exit_code=code,
+                       inspection_gate=result['inspection_gate'], inspection_status=row['inspection_status'],
+                       outcome=row['status'],
+                       manifest_sha256=digest(read_bounded(output / EXECUTION['MANIFEST'], MAX_MANIFEST_BYTES)))
+            if row['accepted'] is not None:
+                job['parameter_set_id'] = row['accepted']['parameter_set_id']
+            if row['run_id'] is not None:
+                job['native_run_id'] = row['run_id']
+        except EXPLORER_ERRORS as error:
+            # No credit for an incomplete envelope. Do not retry on a lost
+            # response; the admission remains visible in this session.
+            job.update(status='incomplete' if SWEEP['present'](output) else 'refused',
+                       diagnostic=str(error)[:1024])
+        return self.executions_page(base)
+
+    def executions_page(self, base):
+        require(self.execution_output is not None, 'execution not enabled')
+        body = [f'<p>Admissions: {len(self.jobs)} / {self.max_executions}. '
+                'Results are separate from the pinned collection and remain on disk. '
+                'A retained request is not necessarily a passing verification. '
+                'Closing the browser does not cancel an admitted local request.</p>']
+        for job in self.jobs:
+            body.append('<section><h2>' + escape(job['point']) + ': ' + escape(job['status']) + '</h2><dl>')
+            for key, value in job.items():
+                if key not in ('point', 'status'):
+                    body.append('<dt>' + escape(key.replace('_', ' ')) + '</dt><dd><code>' +
+                                escape(str(value)) + '</code></dd>')
+            body.append('</dl></section>')
+        if self.epoch_result is not None:
+            body.append(f'<p><a href="{base}epoch">Open new collection epoch receipt</a></p>')
+        elif self.can_extend():
+            body.append(f'<section><h2>Create a separate collection epoch</h2>'
+                        '<p>Select validated retained requests. The current collection and snapshot remain unchanged; '
+                        'no application will be executed.</p>'
+                        f'<form method="post" action="{base}epoch">')
+            for job in self.jobs:
+                if job['status'] == 'retained':
+                    body.append('<label><input type="checkbox" name="request" value="' +
+                                escape(job['request_id'], quote=True) + '">' +
+                                escape(job['point'] + ' — ' + job['outcome'] + ' — ' + job['request_id']) + '</label>')
+            body.append('<button type="submit">Create collection epoch</button></form></section>')
+        body.append(f'<p><a href="{base}prepare">Prepare another approved experiment</a></p>')
+        return explorer_page('Execution requests', ''.join(body), base)
+
+    def can_extend(self):
+        return (self.epoch_output is not None and self.epoch_result is None and
+                any(job['status'] == 'retained' for job in self.jobs))
+
+    def extend_epoch(self, encoded, base):
+        require(self.can_extend(), 'epoch creation not available or already completed')
+        fields = explorer_fields(encoded, ('request',))
+        selected = fields.get('request', [])
+        require(1 <= len(selected) <= len(self.jobs) and len(set(selected)) == len(selected),
+                'select distinct retained session requests')
+        known = {job['request_id']: job for job in self.jobs if job['status'] == 'retained'}
+        require(all(value in known for value in selected), 'unknown or unvalidated session request')
+        # Preserve admission order. Browser supplies only request identities;
+        # all paths and pins come from independently validated session state.
+        admissions = []
+        for job in self.jobs:
+            if job.get('request_id') in selected:
+                path = Path(job['path']).relative_to(self.root).as_posix()
+                admissions.append(('request-' + job['request_id'], path, job['approval_sha256'],
+                                   job['proposal_sha256'], job['manifest_sha256']))
+        self.epoch_result = extend(self.directory, self.root, self.index_pin, admissions, self.epoch_output)
+        return self.epoch_page(base)
+
+    def epoch_page(self, base):
+        require(self.epoch_result is not None, 'no completed session epoch')
+        receipt = self.epoch_result
+        # The new explorer uses fresh pins and its own private URL. Never
+        # silently switch the original explorer to a different index.
+        command = shlex.join(['automation-workflow', 'documentation', 'collection_serve',
+                              str(self.epoch_output / 'collection'), '--', '--source-root', str(self.root),
+                              '--index-sha256', receipt['index_sha256'], '--query-snapshot',
+                              str(self.epoch_output / 'query-snapshot'), '--snapshot-sha256', receipt['snapshot_sha256'],
+                              '--output-directory', str(self.epoch_output.with_name(self.epoch_output.name + '-publications'))])
+        body = ('<p>The original explorer still uses the previous collection. The new epoch has ' +
+                str(receipt['source_count']) + ' independent sources and ' + str(receipt['point_count']) +
+                ' observations.</p><p>New epoch: <code>' + escape(str(self.epoch_output)) + '</code></p>'
+                '<p>Stop this service and run the following command from the source checkout to explore and compare '
+                'the new and previous observations in a fresh read-only session.</p><pre>' + escape(command) + '</pre>'
+                '<p>Choose matching typed parameters, select old and new completed observations, and publish '
+                'a comparison using explicit checkpoint and coordinate fields. Retain the receipt pin independently.</p>'
+                '<h2>Epoch receipt</h2><pre>' +
+                escape(json.dumps(receipt, ensure_ascii=False, sort_keys=True, indent=2)) + '</pre>')
+        return explorer_page('New collection epoch', body, base)
+
+
+    def admit(self):
+        require(len(self.publications) < self.maximum, 'session publication limit reached; start a new session with a new output directory')
+
+    def register(self, path, pin, data_file):
+        manifest_path = path / PUBLICATION['MANIFEST']
+        raw = read_bounded(manifest_path, MAX_MANIFEST_BYTES)
+        require(digest(raw) == pin, 'publication manifest pin mismatch')
+        manifest = SWEEP['PROCESSING']['parse'](raw.decode('utf-8'))
+        files = {entry['path']: entry for entry in manifest['files']}
+        require(set(files) == {'index.html', data_file}, 'unsupported session publication files')
+        require(len(raw) + sum(entry['size'] for entry in files.values()) <= EXPLORER_MAX_PUBLICATION,
+                'publication exceeds session byte limit')
+        require(PUBLICATION['validate'](path) == manifest, 'publication validation failed')
+        self.publications[path.name] = (path, pin, files)
+
+    def select(self, fields):
+        pairs = [tuple(value.split('/')) for value in fields.get('observation', [])]
+        require(all(len(pair) == 2 and all(SWEEP['POINT'].fullmatch(value) for value in pair) for pair in pairs), 'invalid observation ID')
+        return pairs
+
+    def materialize(self, encoded):
+        fields = explorer_fields(encoded, ('observation',))
+        pairs = self.select(fields)
+        require(len(pairs) == 1, 'select one completed observation')
+        pair = pairs[0]
+        prior = self.details.get(pair)
+        if prior is None:
+            self.admit()
+        receipt = detail(self.directory, self.root, self.index_pin, *pair, self.output, True,
+                         publication_pin=prior['publication_manifest_sha256'] if prior else None)
+        path = Path(receipt['directory'])
+        if prior is None:
+            try:
+                self.register(path, receipt['publication_manifest_sha256'], DETAIL_FILE)
+            except BaseException:
+                shutil.rmtree(path)
+                raise
+        else:
+            require(receipt == dict(prior, cache_hit=True), 'unexpected session detail identity')
+        self.details[pair] = receipt
+        return path.name, 'Reused pinned publication' if receipt['cache_hit'] else 'Generated detail publication', receipt['publication_manifest_sha256']
+
+    def comparative(self, encoded):
+        import secrets
+        fields = explorer_fields(encoded, ('observation', 'checkpoint', 'domain', 'y_column', 'alignment',
+                                           'x_column', 'match_columns', 'vary', 'x_unit', 'y_unit'))
+        pairs = self.select(fields)
+        require(2 <= len(pairs) <= MAX_COMPARE_POINTS and len(set(pairs)) == len(pairs), 'choose 2..8 distinct observations')
+        self.admit()
+        get = lambda name: explorer_field(fields, name)
+        checkpoint, domain, y_column = (get(name) for name in ('checkpoint', 'domain', 'y_column'))
+        alignment, x_column = get('alignment'), get('x_column')
+        require(checkpoint and domain and y_column and ((alignment == 'row' and not x_column) or
+                (alignment == 'column' and x_column)), 'specify checkpoint, domain, y column and consistent alignment')
+        split = lambda name: [item.strip() for item in get(name).split(',') if item.strip()]
+        # The existing comparison contract reconciles the entire collection.
+        # Check the session's independently pinned epoch before and after.
+        pinned_collection(self.directory, self.index_pin)
+        path = self.output / ('comparison-' + secrets.token_hex(16))
+        compare(self.directory, self.root, path, pairs, checkpoint, domain, y_column,
+                x_column or None, split('match_columns'), split('vary'), get('x_unit'), get('y_unit'), True)
+        try:
+            _, data = load_json(path / 'comparison.json', EXPLORER_MAX_PUBLICATION)
+            require(data['collection_sha256'] == self.index_pin, 'comparison belongs to a different collection index')
+            pinned_collection(self.directory, self.index_pin)
+            pin = digest(read_bounded(path / PUBLICATION['MANIFEST'], MAX_MANIFEST_BYTES))
+            self.register(path, pin, 'comparison.json')
+        except BaseException:
+            shutil.rmtree(path)
+            raise
+        return path.name, 'Generated comparative publication', pin
+
+    def file(self, key, name):
+        require(key in self.publications, 'unknown session publication')
+        path, pin, files = self.publications[key]
+        require(path.is_dir() and not path.is_symlink() and
+                {p.name for p in path.iterdir()} == set(files) | {PUBLICATION['MANIFEST']}, 'publication inventory changed')
+        manifest = read_bounded(path / PUBLICATION['MANIFEST'], MAX_MANIFEST_BYTES)
+        require(digest(manifest) == pin, 'session publication manifest pin mismatch')
+        if name == PUBLICATION['MANIFEST']:
+            return manifest, 'application/json; charset=utf-8'
+        require(name in files, 'unknown session publication file')
+        entry = files[name]
+        content = read_bounded(path / name, EXPLORER_MAX_PUBLICATION)
+        require(len(content) == entry['size'] and digest(content) == entry['sha256'], 'session publication file changed')
+        return content, 'text/html; charset=utf-8' if name == 'index.html' else 'application/json; charset=utf-8'
+
+
+def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output, port=0, maximum=16,
+                     approval_path=None, approval_pin=None, workspace=None,
+                     execution_trusted=False, execution_output=None, max_executions=None, epoch_output=None):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import secrets
+    from urllib.parse import urlsplit
+
+    require(0 <= port <= 65535, 'invalid loopback port')
+    explorer = CollectionExplorer(directory, root, index_pin, snapshot, snapshot_pin, output, maximum,
+                                  approval_path, approval_pin, workspace,
+                                  execution_trusted, execution_output, max_executions, epoch_output)
+    base = '/' + secrets.token_urlsafe(32) + '/'
+
+    class Handler(BaseHTTPRequestHandler):
+        # Serial requests, short idle socket timeout, limited form size.
+        timeout = 5
+        def log_message(self, *args):
+            pass  # Never log the bearer URL or query values.
+
+        def respond(self, status, content, mime='text/html; charset=utf-8', *, referrer_policy='no-referrer'):
+            if isinstance(content, str):
+                content = content.encode('utf-8')
+            if len(content) > EXPLORER_MAX_PUBLICATION:
+                status, content, mime = 413, b'Response exceeds session byte limit', 'text/plain; charset=utf-8'
+            self.send_response(status)
+            for name, value in (('Content-Type', mime), ('Content-Length', str(len(content))),
+                                ('Cache-Control', 'no-store'), ('Referrer-Policy', referrer_policy),
+                                ('X-Content-Type-Options', 'nosniff'), ('X-Frame-Options', 'DENY'),
+                                ('Cross-Origin-Resource-Policy', 'same-origin'),
+                                ('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")):
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(content)
+
+        def dispatch(self, post):
+            host = f'127.0.0.1:{self.server.server_port}'
+            origin = 'http://' + host
+            # A random bearer path plus strict Host and Origin checks block
+            # cross-site requests and DNS rebinding. Not user authentication.
+            if (self.headers.get_all('Host') != [host] or len(self.path) > EXPLORER_MAX_FORM
+                    or self.headers.get('Sec-Fetch-Site') == 'cross-site'
+                    or (post and self.headers.get_all('Origin') != [origin])
+                    or (not post and self.headers.get('Origin') not in (None, origin))):
+                self.respond(403, b'Local explorer request refused', 'text/plain')
+                return
+            url = urlsplit(self.path)
+            if url.scheme or url.netloc or url.fragment or not url.path.startswith(base):
+                self.respond(404, b'Not found', 'text/plain')
+                return
+            route = url.path[len(base):]
+            if not post and route == '':
+                page = explorer.page(url.query, base)
+                require(len(page.encode('utf-8')) <= EXPLORER_MAX_PAGE, 'query page exceeds response limit')
+                # A navigation/form POST from a no-referrer document can
+                # carry Origin: null even on the same origin. Preserve the
+                # actual same-origin value on the form-bearing page while
+                # withholding the session URL on cross-origin navigation.
+                # Other responses retain no-referrer; never accept null
+                # (or absent) Origin in dispatch.
+                self.respond(200, page, referrer_policy='same-origin')
+            elif not post and route == 'prepare' and not url.query and explorer.approval is not None:
+                page = explorer.preparation_page(base)
+                require(len(page.encode('utf-8')) <= EXPLORER_MAX_PAGE, 'catalog page exceeds response limit')
+                self.respond(200, page, referrer_policy='same-origin')
+            elif not post and route.startswith('proposal/') and not url.query and explorer.approval is not None:
+                self.respond(200, explorer.proposal_file(route), 'application/json; charset=utf-8')
+            elif not post and route == 'executions' and not url.query and explorer.execution_output is not None:
+                self.respond(200, explorer.executions_page(base),
+                             referrer_policy='same-origin' if explorer.can_extend() else 'no-referrer')
+            elif not post and route == 'epoch' and not url.query and explorer.epoch_result is not None:
+                self.respond(200, explorer.epoch_page(base))
+            elif post and (route in ('detail', 'compare') or
+                           (route == 'prepare' and explorer.approval is not None) or
+                           (route == 'execute' and explorer.execution_output is not None) or
+                           (route == 'epoch' and explorer.epoch_output is not None)) and not url.query:
+                require(not self.headers.get_all('Transfer-Encoding') and
+                        self.headers.get_all('Content-Type') == ['application/x-www-form-urlencoded'], 'unsupported form encoding')
+                lengths = self.headers.get_all('Content-Length') or []
+                require(len(lengths) == 1 and re.fullmatch(r'[0-9]{1,6}', lengths[0]), 'invalid form length')
+                length = int(lengths[0])
+                require(0 < length <= EXPLORER_MAX_FORM, 'form exceeds byte limit')
+                data = self.rfile.read(length)
+                require(len(data) == length, 'incomplete form body')
+                if route == 'prepare':
+                    page = explorer.prepare(data.decode('ascii'), base)
+                    self.respond(200, page, referrer_policy='same-origin' if explorer.review_token else 'no-referrer')
+                    return
+                if route == 'execute':
+                    page = explorer.authorize_execution(data.decode('ascii'), base)
+                    self.respond(200, page, referrer_policy='same-origin' if explorer.can_extend() else 'no-referrer')
+                    return
+                if route == 'epoch':
+                    self.respond(200, explorer.extend_epoch(data.decode('ascii'), base))
+                    return
+                operation = explorer.materialize if route == 'detail' else explorer.comparative
+                key, title, pin = operation(data.decode('ascii'))
+                self.respond(200, explorer_page(title, f'<p>Publication manifest: <code>{escape(pin)}</code></p><p><a href="{base}publication/{key}/index.html">Open retained publication</a></p><p class="note">This package records validation at preparation or retrieval time, not an ongoing live check. No new verification was performed.</p>', base))
+            elif not post and route.startswith('publication/') and not url.query:
+                parts = route.split('/')
+                require(len(parts) == 3, 'unknown publication route')
+                content, mime = explorer.file(parts[1], parts[2])
+                self.respond(200, content, mime)
+            else:
+                self.respond(404, b'Not found', 'text/plain')
+
+        def handle_request(self, post):
+            try:
+                self.dispatch(post)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                pass
+            except EXPLORER_ERRORS + (UnicodeError,) as error:
+                self.respond(400, explorer_page('Request refused', '<p>' + escape(str(error)[:1024]) + '</p>', base))
+
+        def do_GET(self):
+            self.handle_request(False)
+
+        def do_POST(self):
+            self.handle_request(True)
+
+    # No externally configurable host, TLS proxy or multi-user execution.
+    with HTTPServer(('127.0.0.1', port), Handler) as server:
+        explorer.output.mkdir(mode=0o700)
+        if explorer.execution_output is not None:
+            try:
+                explorer.execution_output.mkdir(mode=0o700)
+            except BaseException:
+                explorer.output.rmdir()
+                raise
+        print(f'Collection explorer: http://127.0.0.1:{server.server_port}{base}', flush=True)
+        print(f'Session publications retained in {explorer.output}; stop with Ctrl-C.', flush=True)
+        if explorer.execution_output is not None:
+            print(f'TRUSTED local execution enabled (not a sandbox); at most {explorer.max_executions} admissions; '
+                  f'new requests retained in {explorer.execution_output}', flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest='operation', required=True)
+    for operation, description in (
+            ('build', 'build a new index from an explicit retained-source catalog'),
+            ('extend', 'append pinned reviewed requests to a new collection epoch and query snapshot'),
+            ('validate-epoch', 'validate a pinned epoch receipt, evidence and query snapshot'),
+            ('validate', 'reconcile the index with all original source evidence'),
+            ('query', 'list a bounded selection of exact retained point records'),
+            ('prepare-query', 'reconcile a collection and create a pinned query snapshot'),
+            ('query-index', 'query pinned snapshot metadata without reading source evidence'),
+            ('publish', 'publish an index with optional selected detail publications'),
+            ('detail', 'publish or reuse one revalidated retained point on demand'),
+            ('compare', 'publish aligned retained numerical comparison inputs'),
+            ('serve', 'explore pinned retained metadata and publications on loopback')):
+        command = commands.add_parser(operation, help=description, allow_abbrev=False)
+        if operation == 'prepare-query':
+            command.description = ('Reconcile original evidence before and after creating a new SQLite '
+                                   'metadata snapshot. Retain the emitted JSON pin independently.')
+        elif operation == 'query-index':
+            command.description = ('Read pinned preparation-time metadata only. This is not live source '
+                                   'validation, a new verdict, or execution authorization.')
+        command.add_argument('catalog' if operation == 'build' else 'directory', type=Path)
+        if operation != 'query-index':
+            command.add_argument('--source-root', type=Path, required=True, help='root of catalog-relative source paths')
+        if operation in ('build', 'publish', 'compare', 'prepare-query', 'serve', 'extend'):
+            command.add_argument('--output-directory', type=Path, required=True, help='new directory outside evidence and collections')
+        if operation == 'extend':
+            command.add_argument('--index-sha256', required=True, help='independently retained parent index pin')
+            command.add_argument('--request', nargs=5, action='append', required=True,
+                                 metavar=('ID', 'PATH', 'APPROVAL_PIN', 'PROPOSAL_PIN', 'MANIFEST_PIN'),
+                                 help='exact source ID, source-root-relative request path and independent pins (repeat)')
+        if operation == 'validate-epoch':
+            command.add_argument('--receipt-sha256', required=True, help='independently retained epoch receipt pin')
+        if operation in ('query', 'query-index'):
+            command.add_argument('--source', help='exact source ID')
+            command.add_argument('--outcome', choices=OUTCOMES)
+            command.add_argument('--parameter', action='append', nargs=4, default=[],
+                                 metavar=('NAME', 'TYPE', 'ARGUMENT', 'UNIT'),
+                                 help='exact effective typed argument; use empty string for no unit')
+            command.add_argument('--search', default='', help='case-insensitive substring in point record')
+            command.add_argument('--offset', type=int, default=0)
+            command.add_argument('--limit', type=int, default=50, help='maximum rows (1..256)')
+        if operation == 'query-index':
+            command.add_argument('--snapshot-sha256', required=True, help='independently retained snapshot byte pin')
+            command.add_argument('--point', help='exact point ID (requires --source)')
+            command.add_argument('--run-id', help='exact native run ID')
+            command.add_argument('--parameter-set-id', help='exact effective parameter-set identity')
+        if operation == 'publish':
+            command.add_argument('--include-source', action='append', default=[], metavar='ID',
+                                 help='include this source’s sweep publication (repeat, maximum 8)')
+            command.add_argument('--interactive', action='store_true', help='enable browser-local filters and pagination')
+            command.add_argument('--media-assets', action='store_true', help='include retained media of selected sources')
+        if operation == 'detail':
+            command.description = ('Revalidate only the selected source against a pinned collection and '
+                                   'publish one completed native point. Existing cache entries require a separately retained manifest pin.')
+            command.add_argument('--index-sha256', required=True, help='independently retained collection index byte pin')
+            command.add_argument('--source', required=True, help='exact source ID')
+            command.add_argument('--point', required=True, help='exact completed retained point ID')
+            command.add_argument('--cache-directory', type=Path, required=True, help='existing dedicated cache root outside evidence and publications')
+            command.add_argument('--publication-sha256', help='independently retained publication manifest pin, required for reuse')
+            command.add_argument('--interactive', action='store_true')
+            command.add_argument('--media-assets', action='store_true')
+        if operation == 'serve':
+            command.description = 'Start a bounded local explorer. Read-only unless explicitly provisioned for trusted proposal execution. Stop with Ctrl-C.'
+            command.add_argument('--index-sha256', required=True, help='independently retained collection index byte pin')
+            command.add_argument('--query-snapshot', type=Path, required=True, help='prepared SQLite query snapshot directory')
+            command.add_argument('--snapshot-sha256', required=True, help='independently retained snapshot byte pin')
+            command.add_argument('--port', type=int, default=0, help='IPv4 loopback port (0 selects a free port)')
+            command.add_argument('--max-publications', type=int, default=16, help='maximum retained session publications (1..64)')
+            command.add_argument('--execution-approval', type=Path, help='optional reviewed approval JSON; preparation without explicit trusted execution')
+            command.add_argument('--execution-approval-sha256', help='independently retained approval pin')
+            command.add_argument('--execution-workspace', type=Path, help='reviewed dedicated workspace; all three preparation options required together')
+            command.add_argument('--execution-trusted', action='store_true', help='enable explicit browser authorization of reviewed local code (not a sandbox)')
+            command.add_argument('--execution-output-directory', type=Path, help='new separate request evidence directory; requires --execution-trusted')
+            command.add_argument('--max-executions', type=int, help='maximum one-shot execution admissions (1..8; default 1 when enabled)')
+            command.add_argument('--epoch-output-directory', type=Path, help='optional new separate epoch destination for selected retained session requests')
+        if operation == 'compare':
+            command.add_argument('--point', nargs=2, action='append', required=True, metavar=('SOURCE', 'POINT'))
+            command.add_argument('--checkpoint', required=True)
+            command.add_argument('--domain', required=True)
+            command.add_argument('--y-column', required=True)
+            axis = command.add_mutually_exclusive_group(required=True)
+            axis.add_argument('--x-column')
+            axis.add_argument('--row-index', action='store_true', help='explicitly align zero-based row ordinals')
+            command.add_argument('--match-column', action='append', default=[])
+            command.add_argument('--vary-parameter', action='append', default=[])
+            command.add_argument('--x-unit', default='')
+            command.add_argument('--y-unit', default='')
+            command.add_argument('--interactive', action='store_true')
+    args = parser.parse_args(argv)
+    try:
+        if args.operation == 'build':
+            index = build(args.catalog, args.source_root, args.output_directory.absolute())
+            print(f'Collection indexed: {len(index["sources"])} independent sources; {args.output_directory / INDEX}')
+        elif args.operation == 'extend':
+            receipt = extend(args.directory, args.source_root, args.index_sha256, args.request, args.output_directory.absolute())
+            print(canonical(receipt).decode(), end='')
+        elif args.operation == 'validate-epoch':
+            print(canonical(validate_epoch(args.directory, args.source_root, args.receipt_sha256)).decode(), end='')
+        elif args.operation == 'prepare-query':
+            receipt = prepare_query(args.directory, args.source_root, args.output_directory.absolute())
+            print(canonical(receipt).decode(), end='')
+        elif args.operation == 'query-index':
+            result = query_index(args.directory, args.snapshot_sha256, args.source, args.outcome, args.parameter,
+                                 args.search, args.offset, args.limit, args.point, args.run_id, args.parameter_set_id)
+            print(canonical(result).decode(), end='')
+        elif args.operation == 'publish':
+            output = publish(args.directory, args.source_root, args.output_directory.absolute(),
+                             args.include_source, args.interactive, args.media_assets)
+            print(f'Collection publication: {output / "index.html"}\nxdg-open {shlex.quote(str(output / "index.html"))}')
+        elif args.operation == 'detail':
+            receipt = detail(args.directory, args.source_root, args.index_sha256, args.source, args.point,
+                             args.cache_directory, args.interactive, args.media_assets, args.publication_sha256)
+            print(canonical(receipt).decode(), end='')
+        elif args.operation == 'serve':
+            serve_collection(args.directory, args.source_root, args.index_sha256, args.query_snapshot,
+                             args.snapshot_sha256, args.output_directory.absolute(), args.port, args.max_publications,
+                             args.execution_approval, args.execution_approval_sha256, args.execution_workspace,
+                             args.execution_trusted, args.execution_output_directory, args.max_executions, args.epoch_output_directory)
+        elif args.operation == 'compare':
+            output = compare(args.directory, args.source_root, args.output_directory.absolute(), args.point,
+                             args.checkpoint, args.domain, args.y_column, args.x_column, args.match_column,
+                             args.vary_parameter, args.x_unit, args.y_unit, args.interactive)
+            print(f'Comparative publication: {output / "index.html"}')
+        else:
+            index, index_hash = validate(args.directory, args.source_root)
+            if args.operation == 'query':
+                result = query(index, args.source, args.outcome, args.parameter, args.search, args.offset, args.limit)
+                print(canonical(dict(result, index_sha256=index_hash)).decode(), end='')
+            else:
+                print(f'Collection index reconciled (unsigned): {len(index["sources"])} independent sources; SHA-256 {index_hash}')
+        return 0
+    except SWEEP['INVALID'] + (RecursionError, csv.Error, sqlite3.Error) as error:
+        print(f'Vigilia collection: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

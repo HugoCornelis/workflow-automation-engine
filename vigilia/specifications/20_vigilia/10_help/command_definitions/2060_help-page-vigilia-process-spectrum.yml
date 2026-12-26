@@ -1,0 +1,18 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-process spectrum --help
+command_tests:
+  - description: Help page of vigilia-process spectrum
+    exit_code: 0
+    read: |
+      usage: vigilia-process spectrum [options]
+
+      Compute a one-sided amplitude spectrum using a radix-2 FFT.
+
+      options:
+        -h, --help                show this help message and exit
+        --input INPUT             input artifact file
+        --output OUTPUT           output artifact file
+        --column COLUMN           numeric column name
+        --sample-rate SAMPLE_RATE
+                                  sampling frequency in Hz
+description: Help page of vigilia-process spectrum

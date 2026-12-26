@@ -390,13 +390,15 @@ def native_failure_excerpt(bundle, info, record, args):
     anchors = {}
     for error in record['errors']:
         if error['id'] is not None and error['error']:
-            anchors[str(error['id'])] = f"*** Error {error['id']}: {error['error']}"
+            anchors[str(error['id'])] = tuple(
+                f"*** {label} {error['id']}: {str(error['error']).splitlines()[0]}"
+                for label in ('Error', 'Failure'))
     matched_ids = set()
 
     def matches(line):
         line = line.rstrip('\r\n')
-        for identifier, anchor in anchors.items():
-            if line == anchor or line.startswith(anchor + ' ('):
+        for identifier, candidates in anchors.items():
+            if any(line == anchor or line.startswith(anchor + ' (') for anchor in candidates):
                 matched_ids.add(identifier)
                 return True
         return False
@@ -410,7 +412,8 @@ def native_failure_excerpt(bundle, info, record, args):
             return result | {'selection': 'native-assertion-anchors',
                              'matched_assertion_ids': sorted(matched_ids),
                              'unmatched_assertion_ids': sorted(set(anchors) - matched_ids)}
-    result = log_excerpt(bundle, info, args.tail, '*** Error', args.context or 0)
+    result = log_excerpt(bundle, info, args.tail, context=args.context or 0,
+                         matcher=lambda line: '*** Error' in line or '*** Failure' in line)
     if not result['text']:
         result = log_excerpt(bundle, info, args.tail)
     return result | {'selection': 'unattributed-harness-context',

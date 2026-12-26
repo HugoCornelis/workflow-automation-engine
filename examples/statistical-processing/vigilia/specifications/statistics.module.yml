@@ -1,0 +1,68 @@
+---
+name: statistics.module.yml
+description: Synthetic service latency distribution verification
+tags: [example, manual]
+command_definitions:
+  - command: python3 produce.py
+    description: Generate four service latency samples
+    command_tests:
+      - description: Descriptive statistics and histogram match the reference distribution
+        exit_code: 0
+        conversion:
+          id: latency-characterization
+          input: reference.csv
+          provenance:
+            inputs: {application-script: produce.py}
+          source_domain: measurements-with-build-metadata
+          graph:
+            - name: select-latency
+              program: vigilia-process
+              inputs:
+                data: {artifact: source, consumes: measurements-with-build-metadata}
+              outputs:
+                selected: {produces: latency-samples, extension: csv}
+              args: [select, --input, '{input.data}', --output, '{output.selected}', --columns, latency_ms]
+            - name: normalize-latency
+              program: vigilia-process
+              inputs:
+                data: {artifact: selected, consumes: latency-samples}
+              outputs:
+                normalized: {produces: normalized-latency, extension: csv}
+              args: [normalize, --input, '{input.data}', --output, '{output.normalized}', --quantum, '0.1']
+            - name: summarize
+              program: vigilia-process
+              inputs:
+                data: {artifact: normalized, consumes: normalized-latency}
+              outputs:
+                statistics: {produces: latency-statistics, extension: csv, benchmark: true}
+              args: [statistics, --input, '{input.data}', --output, '{output.statistics}', --column, latency_ms]
+            - name: bin-latency
+              program: vigilia-process
+              inputs:
+                data: {artifact: normalized, consumes: normalized-latency}
+              outputs:
+                histogram: {produces: latency-histogram, extension: csv, benchmark: true}
+              args: [histogram, --input, '{input.data}', --output, '{output.histogram}', --column, latency_ms, --lower, '0', --upper, '4', --bins, '4']
+            - name: residual
+              observed_only: true
+              program: vigilia-process
+              inputs:
+                data: {artifact: statistics-check, consumes: comparison-json}
+              outputs:
+                statistics-residual: {produces: statistics-residual, extension: csv}
+              args: [residual, --input, '{input.data}', --output, '{output.statistics-residual}']
+          actual:
+            fetch:
+              - {from: observed.csv, to: observed.csv, input: true}
+          comparisons:
+            - name: statistics-check
+              subject: statistics
+              program: vigilia-process
+              args: [compare, --expected, '{expected}', --actual, '{actual}', --output, '{output}', --absolute, '0.01']
+              output: {produces: comparison-json, extension: json}
+              on_mismatch: continue
+            - name: histogram-check
+              subject: histogram
+              program: cmp
+              args: ['{expected}', '{actual}']
+              on_mismatch: continue

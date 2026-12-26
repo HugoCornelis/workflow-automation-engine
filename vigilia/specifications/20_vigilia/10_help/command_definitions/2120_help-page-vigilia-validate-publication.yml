@@ -1,0 +1,18 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-validate-publication --help
+command_tests:
+  - description: Help page of vigilia-validate-publication
+    exit_code: 0
+    read: |
+      usage: vigilia-validate-publication DIR [--create-manifest | --package FILE]
+
+      Check a publication inventory and ordinary local HTML file links.
+
+      positional arguments:
+        DIR                publication directory
+
+      options:
+        -h, --help         show this help message and exit
+        --create-manifest  explicitly inventory a new publication
+        --package FILE     validate and write a new ZIP archive
+description: Help page of vigilia-validate-publication

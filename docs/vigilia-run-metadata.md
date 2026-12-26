@@ -27,6 +27,27 @@ mistaken for a valid one. It does **not** provide durability against sudden
 power loss, authenticity, remote attestation, or cryptographic tamper
 resistance. Those properties require separate work.
 
+### Console terminology and legacy report counters
+
+A behavioral mismatch is a **failure**; an execution or processing problem
+preventing successful verification is an **error**. The console uses `Failure`
+and `Error` diagnostic labels, separate failure/error counts in the linear and
+live status summaries, and a `Last Issue` field in the progress layout. A
+completed runtime assertion has the same outcome in its diagnostic and its
+structured result record. Disabled or blocked assertions can have `skipped`
+records; excluded specifications are outside the execution selection. An
+interrupted run is not a successful completed run.
+
+The native YAML report retains its historical aggregate `global.error_count`
+for compatibility with quality gates and report consumers. The additive fields
+`global.failure_count` and `global.execution_error_count` partition that
+aggregate; the latter includes infrastructure diagnostics. Diagnostic IDs and
+legacy error directories remain unchanged. `errors.error_reports` entries
+carry an `outcome` field (`failed` or `error`). The journal and `run.json`
+remain the authoritative per-assertion execution record, including skips.
+The console split follows the existing runtime outcome classification; it does
+not redefine every historical direct assertion's comparison semantics.
+
 ## Version 1 structure
 
 The example values below are illustrative:
