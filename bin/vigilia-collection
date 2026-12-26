@@ -981,7 +981,7 @@ def explorer_page(title, body, base):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'">
 <title>{escape(title)}</title><style>
-:root{{font:16px/1.5 system-ui,sans-serif;color:#142536;background:#f6f8fa}}body{{max-width:1280px;margin:2rem auto;padding:0 1.25rem}}h1{{line-height:1.15}}section,form.filters{{background:white;border:1px solid #d5dce3;padding:1rem;margin:1rem 0;border-radius:6px}}fieldset{{border:1px solid #d5dce3;margin:0.6rem 0}}label{{display:inline-flex;flex-direction:column;margin:0.3rem;gap:0.15rem;vertical-align:bottom}}input,select,button{{font:inherit;padding:0.35rem;border:1px solid #778899;border-radius:4px}}button{{background:#174e77;color:white;cursor:pointer}}a{{color:#174e77}}table{{width:100%;border-collapse:collapse;background:white}}th,td{{text-align:left;vertical-align:top;padding:0.65rem;border-bottom:1px solid #d5dce3}}thead{{background:#e8eef3}}code{{overflow-wrap:anywhere}}.scroll{{overflow-x:auto}}.passed{{color:#176037}}.failed,.error{{color:#a12727}}.note{{color:#43586a}}nav{{display:flex;gap:1rem;align-items:center}}@media(max-width:700px){{body{{margin:1rem auto}}}}
+:root{{font:16px/1.5 system-ui,sans-serif;color:#142536;background:#f6f8fa}}body{{max-width:1280px;margin:2rem auto;padding:0 1.25rem}}h1{{line-height:1.15}}section,form.filters{{background:white;border:1px solid #d5dce3;padding:1rem;margin:1rem 0;border-radius:6px}}fieldset{{border:1px solid #d5dce3;margin:0.6rem 0}}label{{display:inline-flex;flex-direction:column;margin:0.3rem;gap:0.15rem;vertical-align:bottom}}input,select,button{{font:inherit;padding:0.35rem;border:1px solid #778899;border-radius:4px}}button{{background:#174e77;color:white;cursor:pointer}}a{{color:#174e77}}table{{width:100%;border-collapse:collapse;background:white}}th,td{{text-align:left;vertical-align:top;padding:0.65rem;border-bottom:1px solid #d5dce3}}thead{{background:#e8eef3}}code{{overflow-wrap:anywhere}}pre{{white-space:pre-wrap;overflow-wrap:anywhere}}.scroll{{overflow-x:auto}}.passed{{color:#176037}}.failed,.error{{color:#a12727}}.note{{color:#43586a}}nav{{display:flex;gap:1rem;align-items:center}}@media(max-width:700px){{body{{margin:1rem auto}}}}
 </style></head><body><nav><a href="{base}">Collection explorer</a></nav><h1>{escape(title)}</h1>{body}</body></html>\n'''
 
 
@@ -997,7 +997,7 @@ def explorer_select(label, name, choices, current):
 
 
 class CollectionExplorer:
-    def __init__(self, directory, root, index_pin, snapshot, snapshot_pin, output, maximum):
+    def __init__(self, directory, root, index_pin, snapshot, snapshot_pin, output, maximum, approval_path=None, approval_pin=None, workspace=None):
         require(type(maximum) is int and 1 <= maximum <= 64, 'max-publications must be in 1..64')
         self.directory = EXECUTION['workspace_root'](directory)
         self.root = EXECUTION['workspace_root'](root)
@@ -1011,6 +1011,18 @@ class CollectionExplorer:
         # Pins are retained independently of the files served, for this
         # session only. A restart always takes a new empty destination.
         self.details, self.publications = {}, {}
+        settings = (approval_path, approval_pin, workspace)
+        require(all(value is None for value in settings) or all(value is not None for value in settings),
+                'execution preparation requires approval, independent pin and workspace together')
+        self.approval = None
+        self.proposal = None
+        if approval_path is not None:
+            workspace = EXECUTION['workspace_root'](workspace)
+            EXECUTION['new_destination'](self.output, workspace)
+            # Startup checks do not authorize execution. Recheck on review.
+            _, _, points = EXECUTION['reviewed_approval'](approval_path, approval_pin, workspace)
+            self.approval = (approval_path.absolute(), approval_pin, workspace)
+            self.approved_points = points
 
     def query(self, **filters):
         result = query_index(self.snapshot, self.snapshot_pin, **filters)
@@ -1048,6 +1060,8 @@ class CollectionExplorer:
                explorer_input('Native run ID', 'run_id', values['run_id']),
                explorer_input('Parameter-set ID', 'parameter_set_id', values['parameter_set_id']),
                '<fieldset><legend>Exact typed parameter filters (AND)</legend>']
+        if getattr(self, 'approval', None) is not None:
+            out.insert(1, f'<p><a href="{base}prepare">Prepare approved experiment</a> (review only; no execution)</p>')
         for i in range(1, 4):
             out.extend((explorer_input(f'Parameter {i}', f'name{i}', values[f'name{i}']),
                         explorer_select('Type', f'kind{i}', [('', 'Select type')] + [(s, s) for s in ('integer', 'number', 'boolean', 'enum', 'string')], values[f'kind{i}']),
@@ -1082,6 +1096,50 @@ class CollectionExplorer:
                     explorer_input('X unit label', 'x_unit'), explorer_input('Y unit label', 'y_unit'),
                     '<button type="submit">Publish comparison</button></section></form>'))
         return explorer_page('Retained collection', ''.join(out), base)
+
+    def preparation_page(self, base):
+        require(self.approval is not None, 'no provisioned approval')
+        choices = [('', 'Choose an exact point')] + [(point['id'], point['id']) for point in self.approved_points]
+        body = ['<p>Choose an exact catalog point. Requested arguments below are not independently inspected effective values. '
+                'Review does not execute, authorize, or verify an application.</p>',
+                '<p>Approval pin: <code>' + escape(self.approval[1]) + '</code></p>',
+                '<table><thead><tr><th>Approved point</th><th>Requested arguments</th></tr></thead><tbody>']
+        for point in self.approved_points:
+            body.append('<tr><th scope="row">' + escape(point['id']) + '</th><td><pre>' +
+                        escape(json.dumps(point['parameters'], ensure_ascii=False, sort_keys=True, indent=2)) + '</pre></td></tr>')
+        body.extend(('</tbody></table>', f'<form method="post" action="{base}prepare">',
+                     explorer_select('Approved point', 'point', choices, ''),
+                     '<button type="submit">Review proposal</button></form>'))
+        return explorer_page('Prepare approved experiment', ''.join(body), base)
+
+    def prepare(self, encoded, base):
+        # Only the point ID crosses the HTTP boundary. The operator fixes
+        # all paths, the catalog bytes and workspace before startup.
+        self.proposal = None
+        fields = explorer_fields(encoded, ('point',))
+        point = explorer_field(fields, 'point')
+        require(point, 'select one exact approved point')
+        path, pin, workspace = self.approval
+        result = EXECUTION['prepare'](path, pin, point, workspace)
+        raw = canonical(result)
+        proposal_pin = digest(raw)
+        body = ('<p class="note">Prepared, not authorized. No project configuration was loaded, no application was '
+                'started, and no new verification verdict was computed. Workspace and approval matched at review time.</p>'
+                '<p>Proposal SHA-256: <code>' + proposal_pin + '</code></p>'
+                f'<p><a href="{base}proposal/{proposal_pin}/proposal.json" download="proposal.json">Download proposal JSON</a></p>'
+                '<p>Retain the digest independently. This is a review record, not an execution credential. '
+                'A new review replaces the session download.</p><pre>' +
+                escape(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2)) + '</pre>')
+        page = explorer_page('Review execution proposal', body, base)
+        require(len(page.encode('utf-8')) <= EXPLORER_MAX_PAGE, 'proposal page exceeds response limit')
+        self.proposal = (proposal_pin, raw)
+        return page
+
+    def proposal_file(self, route):
+        require(self.proposal is not None and
+                route == 'proposal/' + self.proposal[0] + '/proposal.json', 'unknown session proposal')
+        return self.proposal[1]
+
 
     def admit(self):
         require(len(self.publications) < self.maximum, 'session publication limit reached; start a new session with a new output directory')
@@ -1171,13 +1229,15 @@ class CollectionExplorer:
         return content, 'text/html; charset=utf-8' if name == 'index.html' else 'application/json; charset=utf-8'
 
 
-def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output, port=0, maximum=16):
+def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output, port=0, maximum=16,
+                     approval_path=None, approval_pin=None, workspace=None):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     import secrets
     from urllib.parse import urlsplit
 
     require(0 <= port <= 65535, 'invalid loopback port')
-    explorer = CollectionExplorer(directory, root, index_pin, snapshot, snapshot_pin, output, maximum)
+    explorer = CollectionExplorer(directory, root, index_pin, snapshot, snapshot_pin, output, maximum,
+                                  approval_path, approval_pin, workspace)
     base = '/' + secrets.token_urlsafe(32) + '/'
 
     class Handler(BaseHTTPRequestHandler):
@@ -1227,7 +1287,14 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
                 # Other responses retain no-referrer; never accept null
                 # (or absent) Origin in dispatch.
                 self.respond(200, page, referrer_policy='same-origin')
-            elif post and route in ('detail', 'compare') and not url.query:
+            elif not post and route == 'prepare' and not url.query and explorer.approval is not None:
+                page = explorer.preparation_page(base)
+                require(len(page.encode('utf-8')) <= EXPLORER_MAX_PAGE, 'catalog page exceeds response limit')
+                self.respond(200, page, referrer_policy='same-origin')
+            elif not post and route.startswith('proposal/') and not url.query and explorer.approval is not None:
+                self.respond(200, explorer.proposal_file(route), 'application/json; charset=utf-8')
+            elif post and (route in ('detail', 'compare') or
+                           (route == 'prepare' and explorer.approval is not None)) and not url.query:
                 require(not self.headers.get_all('Transfer-Encoding') and
                         self.headers.get_all('Content-Type') == ['application/x-www-form-urlencoded'], 'unsupported form encoding')
                 lengths = self.headers.get_all('Content-Length') or []
@@ -1236,6 +1303,9 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
                 require(0 < length <= EXPLORER_MAX_FORM, 'form exceeds byte limit')
                 data = self.rfile.read(length)
                 require(len(data) == length, 'incomplete form body')
+                if route == 'prepare':
+                    self.respond(200, explorer.prepare(data.decode('ascii'), base))
+                    return
                 operation = explorer.materialize if route == 'detail' else explorer.comparative
                 key, title, pin = operation(data.decode('ascii'))
                 self.respond(200, explorer_page(title, f'<p>Publication manifest: <code>{escape(pin)}</code></p><p><a href="{base}publication/{key}/index.html">Open retained publication</a></p><p class="note">This package records validation at preparation or retrieval time, not an ongoing live check. No new verification was performed.</p>', base))
@@ -1327,12 +1397,15 @@ def main(argv=None):
             command.add_argument('--interactive', action='store_true')
             command.add_argument('--media-assets', action='store_true')
         if operation == 'serve':
-            command.description = 'Start a bounded read-only local explorer. No application execution. Stop with Ctrl-C.'
+            command.description = 'Start a bounded local explorer, optionally preparing approved points for review. No application execution. Stop with Ctrl-C.'
             command.add_argument('--index-sha256', required=True, help='independently retained collection index byte pin')
             command.add_argument('--query-snapshot', type=Path, required=True, help='prepared SQLite query snapshot directory')
             command.add_argument('--snapshot-sha256', required=True, help='independently retained snapshot byte pin')
             command.add_argument('--port', type=int, default=0, help='IPv4 loopback port (0 selects a free port)')
             command.add_argument('--max-publications', type=int, default=16, help='maximum retained session publications (1..64)')
+            command.add_argument('--execution-approval', type=Path, help='optional reviewed approval JSON; preparation only')
+            command.add_argument('--execution-approval-sha256', help='independently retained approval pin')
+            command.add_argument('--execution-workspace', type=Path, help='reviewed dedicated workspace; all three options required together')
         if operation == 'compare':
             command.add_argument('--point', nargs=2, action='append', required=True, metavar=('SOURCE', 'POINT'))
             command.add_argument('--checkpoint', required=True)
@@ -1368,7 +1441,8 @@ def main(argv=None):
             print(canonical(receipt).decode(), end='')
         elif args.operation == 'serve':
             serve_collection(args.directory, args.source_root, args.index_sha256, args.query_snapshot,
-                             args.snapshot_sha256, args.output_directory.absolute(), args.port, args.max_publications)
+                             args.snapshot_sha256, args.output_directory.absolute(), args.port, args.max_publications,
+                             args.execution_approval, args.execution_approval_sha256, args.execution_workspace)
         elif args.operation == 'compare':
             output = compare(args.directory, args.source_root, args.output_directory.absolute(), args.point,
                              args.checkpoint, args.domain, args.y_column, args.x_column, args.match_column,

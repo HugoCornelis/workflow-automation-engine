@@ -2843,6 +2843,9 @@ class CollectionTests(unittest.TestCase):
             page = request()
             self.assertIn('4 of 4 points match', page)
             self.assertIn('Historical metadata', page)
+            self.assertNotIn('Prepare approved experiment', page)
+            request('prepare', status=404)
+            request('prepare', {'point': 'case-1'}, status=404)
             self.assertIn('first/case-2', page)
             self.assertIn('refused/case-1', page)
             self.assertIn('Not available', page)
@@ -2983,6 +2986,145 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(len(list(output.iterdir())), 2)
         # A previous session cache is never silently adopted.
         self.assertEqual(run(args).returncode, 1)
+
+
+    def test_local_explorer_execution_proposal_is_nonexecuting(self):
+        import http.client
+        import re
+        import select
+        import shlex
+        import signal
+        from urllib.parse import urlencode, urlsplit
+
+        self.prepare_sources()
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        snapshot = self.root / 'snapshot'
+        receipt = json.loads(self.call('prepare-query', None, '--output-directory', snapshot).stdout)
+        project = self.root / 'reviewed project'
+        project.mkdir()
+        plan_path = project / 'sweep.json'
+        plan = self.fixture.plan('3', '4', require_snapshots=True)
+        literal = '<script>alert(987654321)</script>&"'
+        plan['sets'][1]['parameters']['application.text'] = literal
+        plan_path.write_text(json.dumps(plan))
+        # A project that must not be loaded or executed by the review operation.
+        marker = self.root / 'application-started'
+        (project / 'producer').write_text('#!/bin/sh\ntouch ' + shlex.quote(str(marker)) + '\n')
+        (project / 'producer').chmod(0o755)
+        approval = self.root / 'reviewed.json'
+        pin = self.execution['approve'](plan_path, project, approval)
+        before = self.execution['manifest'](self.root)
+        output = self.root / 'review session'
+        args = [self.tool, 'serve', self.output, '--source-root', self.sources,
+                '--index-sha256', receipt['index_sha256'], '--query-snapshot', snapshot,
+                '--snapshot-sha256', receipt['snapshot_sha256'], '--output-directory', output]
+        provision = ['--execution-approval', approval, '--execution-approval-sha256', pin,
+                     '--execution-workspace', project]
+        for extra in (provision[:2], provision[:2] + ['--execution-approval-sha256', '0' * 64] + provision[4:]):
+            self.assertEqual(run(args + extra).returncode, 1)
+            self.assertFalse(output.exists())
+        wrong = list(args)
+        wrong[wrong.index('--output-directory') + 1] = project / 'nested'
+        self.assertEqual(run(wrong + provision).returncode, 1)
+        self.assertFalse((project / 'nested').exists())
+        proc = subprocess.Popen([str(x) for x in args + provision], cwd=ROOT, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([proc.stdout], [], [], 20)[0], 'explorer did not announce URL')
+            line = proc.stdout.readline()
+            self.assertTrue(line.startswith('Collection explorer: '), line)
+            url = urlsplit(line.split(': ', 1)[1].strip())
+            base, origin = url.path, f'http://{url.netloc}'
+
+            def request(route='', form=None, status=200, origin_header=origin):
+                connection = http.client.HTTPConnection(url.hostname, url.port, timeout=30)
+                try:
+                    headers = {} if form is None else {'Content-Type': 'application/x-www-form-urlencoded'}
+                    if form is not None and origin_header is not None:
+                        headers['Origin'] = origin_header
+                    body = None if form is None else urlencode(form, doseq=True)
+                    connection.request('GET' if form is None else 'POST', base + route, body, headers)
+                    response = connection.getresponse()
+                    content = response.read()
+                    self.assertEqual(response.status, status, content[:1500])
+                    self.assertEqual(response.getheader('Cache-Control'), 'no-store')
+                    self.assertEqual(response.getheader('Referrer-Policy'),
+                                     'same-origin' if status == 200 and form is None and route in ('', 'prepare')
+                                     else 'no-referrer')
+                    return content
+                finally:
+                    connection.close()
+
+            self.assertIn(b'Prepare approved experiment', request())
+            catalog = request('prepare')
+            self.assertIn(b'case-1', catalog)
+            self.assertIn(b'case-2', catalog)
+            self.assertIn(pin.encode(), catalog)
+            self.assertNotIn(b'<script>alert(987654321)</script>', catalog)
+            self.assertIn(b'&lt;script&gt;alert(987654321)&lt;/script&gt;', catalog)
+            for form in ({'point': 'unknown'}, {'point': ['case-1', 'case-2']},
+                         {'point': 'case-2', 'trusted': 'true'}, {'point': 'case-2', 'workspace': '/etc'},
+                         {'point': 'case-2', 'parameter': 'processing.count=9'}):
+                request('prepare', form, status=400)
+            for foreign in (None, 'null', 'http://example.org'):
+                request('prepare', {'point': 'case-2'}, status=403, origin_header=foreign)
+            request('request', {'point': 'case-2'}, status=404)
+            request('prepare?point=case-2', status=404)
+            review = request('prepare', {'point': 'case-2'})
+            self.assertIn(b'Prepared, not authorized', review)
+            self.assertNotIn(b'<script>alert(987654321)</script>', review)
+            self.assertIn(b'&lt;script&gt;alert(987654321)&lt;/script&gt;', review)
+            proposal_route = re.search(rb'href="' + base.encode() + rb'(proposal/[a-f0-9]{64}/proposal.json)"', review)[1].decode()
+            raw = request(proposal_route)
+            self.assertEqual(self.collection['digest'](raw), proposal_route.split('/')[1])
+            proposal = json.loads(raw)
+            self.assertEqual(proposal['status'], 'prepared-not-authorized')
+            self.assertFalse(proposal['execution_authorized'])
+            self.assertEqual(proposal['plan']['sets'], [{'id': 'case-2', 'parameters': {'processing.count': '4', 'application.text': literal}}])
+            self.assertEqual(raw, self.execution['canonical'](self.execution['prepare'](approval, pin, 'case-2', project)))
+            if os.environ.get('WV_PUBLICATION_BROWSER') == '1':
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(executable_path=os.environ.get('WV_PUBLICATION_CHROMIUM') or None)
+                    try:
+                        page = browser.new_page()
+                        page.goto(origin + base)
+                        page.get_by_role('link', name='Prepare approved experiment').click()
+                        page.locator('select[name=point]').select_option('case-2')
+                        with page.expect_response(lambda response: response.request.method == 'POST' and
+                                                  urlsplit(response.url).path == base + 'prepare') as pending:
+                            page.get_by_role('button', name='Review proposal').click()
+                        response = pending.value
+                        self.assertEqual(response.status, 200, response.text()[-1000:])
+                        self.assertEqual(response.request.all_headers().get('origin'), origin)
+                        self.assertIn(proposal_route, page.get_by_role('link', name='Download proposal JSON').get_attribute('href'))
+                        self.assertIn('Prepared, not authorized', page.locator('body').inner_text())
+                    finally:
+                        browser.close()
+            # A different review invalidates the first download and creates
+            # no persistent authorization or evidence directory.
+            request('prepare', {'point': 'case-1'})
+            request(proposal_route, status=400)
+            prior = plan_path.read_bytes()
+            plan_path.write_text('mutated')
+            request('prepare', {'point': 'case-2'}, status=400)
+            plan_path.write_bytes(prior)
+            original = approval.read_bytes()
+            approval.write_bytes(original + b' ')
+            request('prepare', {'point': 'case-2'}, status=400)
+            approval.write_bytes(original)
+            self.assertEqual(list(output.iterdir()), [])
+            self.assertFalse(marker.exists())
+        finally:
+            proc.send_signal(signal.SIGINT)
+            try:
+                stdout, stderr = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                stdout, stderr = proc.communicate()
+            self.assertEqual(proc.returncode, 0, stdout + stderr)
+        output.rmdir()
+        self.assertEqual(self.execution['manifest'](self.root), before)
 
 
     def test_on_demand_detail_cache_identity_and_selected_source_validation(self):
@@ -3675,6 +3817,39 @@ class ExecutionTests(unittest.TestCase):
         self.assertNotEqual(run([self.tool, 'list', self.approval, '--approval-sha256', pin]).returncode, 0)
         self.approval.write_bytes(saved)
         self.assertEqual(self.approval.read_bytes(), saved)
+        self.assertFalse(any(self.root.glob('.vigilia-execution-*')))
+
+    def test_prepare_proposal_pin_and_workspace_identity_nonexecuting(self):
+        from unittest import mock
+        pin = self.approve()
+        before = self.execution['inventory'](self.project)
+        command = [self.tool, 'prepare', self.approval, '--approval-sha256', pin,
+                   '--point', 'case-2', '--workspace', self.project]
+        result = run(command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        proposal = json.loads(result.stdout)
+        self.assertEqual(proposal['approval_sha256'], pin)
+        self.assertEqual(proposal['workspace_inventory_sha256'],
+                         self.execution['sha'](self.execution['canonical'](before)))
+        self.assertEqual(proposal['plan_sha256'], self.execution['sha'](self.execution['canonical'](proposal['plan'])))
+        self.assertEqual(proposal['plan']['timeout_seconds'], 17)
+        self.assertEqual(proposal['plan']['max_runs'], 1)
+        self.assertEqual(proposal['plan']['sets'], [{'id': 'case-2', 'parameters': {'processing.count': '4'}}])
+        self.assertFalse(proposal['execution_authorized'])
+        execute = mock.Mock(side_effect=AssertionError('execution must not occur'))
+        with mock.patch.dict(self.execution['SWEEP'], {'execute': execute}):
+            self.assertEqual(self.execution['prepare'](self.approval, pin, 'case-2', self.project), proposal)
+        execute.assert_not_called()
+        self.assertEqual(run(command).stdout, result.stdout)
+        for option, value in (('--point', 'unknown'), ('--approval-sha256', '0' * 64)):
+            wrong = list(command)
+            wrong[wrong.index(option) + 1] = value
+            self.assertNotEqual(run(wrong).returncode, 0)
+        self.assertNotEqual(run(command + ['--trusted']).returncode, 0)
+        (self.project / 'reference').write_text('mutated')
+        self.assertNotEqual(run(command).returncode, 0)
+        (self.project / 'reference').write_text('independent reference\n')
+        self.assertEqual(self.execution['inventory'](self.project), before)
         self.assertFalse(any(self.root.glob('.vigilia-execution-*')))
 
     def test_source_inventory_and_destinations_are_checked_before_execution(self):

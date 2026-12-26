@@ -194,6 +194,27 @@ def selected_plan(plan, points, point_id):
     return result
 
 
+def reviewed_approval(approval_path, expected, workspace):
+    """Read the pinned catalog and attest the reviewed workspace; never execute it."""
+    require(isinstance(expected, str) and SHA256.fullmatch(expected), 'an operator approval pin is required')
+    content, approval, points = load_approval(approval_path, expected)
+    workspace = workspace_root(workspace)
+    require(inventory(workspace) == approval['workspace'], 'workspace differs from approved inventory')
+    require(read_bounded(approval_path, MAX_APPROVAL_BYTES) == content, 'approval changed during preparation')
+    return content, approval, points
+
+
+def prepare(approval_path, expected, point_id, workspace):
+    """Create reviewable bytes for one approved point, with no execution authority."""
+    content, approval, points = reviewed_approval(approval_path, expected, workspace)
+    plan = selected_plan(approval['plan'], points, point_id)
+    return {'schema_version': 1, 'kind': 'vigilia-local-execution-proposal',
+            'status': 'prepared-not-authorized', 'execution_authorized': False,
+            'approval_sha256': sha(content),
+            'workspace_inventory_sha256': sha(canonical(approval['workspace'])),
+            'point': point_id, 'plan': plan, 'plan_sha256': sha(canonical(plan))}
+
+
 def manifest(root):
     files = []
     for name in EVIDENCE['inventory'](root, excluded={MANIFEST}):
@@ -280,6 +301,12 @@ def main(argv=None):
                                     allow_abbrev=False)
     listing.add_argument('approval', type=Path)
     listing.add_argument('--approval-sha256', required=True, help='independently retained operator pin')
+    proposal = operations.add_parser('prepare', help='prepare one approved point for review without execution',
+                                    allow_abbrev=False)
+    proposal.add_argument('approval', type=Path)
+    proposal.add_argument('--approval-sha256', required=True, help='independently retained operator pin')
+    proposal.add_argument('--point', required=True, help='exact approved point ID')
+    proposal.add_argument('--workspace', type=Path, required=True)
     execute = operations.add_parser('request', help='execute one exact approved point in a fresh private copy',
                                     allow_abbrev=False)
     execute.add_argument('approval', type=Path)
@@ -303,6 +330,10 @@ def main(argv=None):
             content, data, points = load_approval(args.approval, args.approval_sha256)
             sys.stdout.buffer.write(canonical({'schema_version': 1, 'approval_sha256': sha(content),
                                                'module': data['plan']['module'], 'points': points}))
+            return 0
+        if args.operation == 'prepare':
+            sys.stdout.buffer.write(canonical(prepare(args.approval, args.approval_sha256,
+                                                       args.point, args.workspace)))
             return 0
         if args.operation == 'request':
             require(args.trusted, 'request requires explicit --trusted authorization')
