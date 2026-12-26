@@ -83,6 +83,8 @@ EXTRA_DIST = \
 	ci/tests/test-workflow-native-colour.py \
 	README.md \
 	docs/document-workflows.md \
+	docs/demos/README.md \
+	docs/demos/signal-parameter-sweep.md \
 	docs/tutorials/README.md \
 	docs/tutorials/workflow-extension-programming.md \
 	docs/tutorials/workflow-execution-and-composition.md \
@@ -126,6 +128,8 @@ EXTRA_DIST = \
 	configured-workflows/automation-commands-tutorials.py \
 	configured-workflows/automation-commands-sweeps.py \
 	configured-workflows/automation-commands-execution.py \
+	configured-workflows/automation-commands-demos.py \
+	configured-workflows/demo-workflows.py \
 	configured-workflows/tutorial-workflows.py \
 	configured-workflows/automation-commands-documentation \
 	configured-workflows/automation-commands-git-rewrite.py \
