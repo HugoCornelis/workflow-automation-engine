@@ -1473,12 +1473,22 @@ collection index and D11c comparative publication from D11d indexed metadata ret
 reviewed reference applicability.
 
 D12b.1 introduces explicitly provisioned browser review of a pinned approved
-point without execution. Before a browser can request a new run (D12b.2),
-a service still needs independent
-server-side catalog enforcement, origin/CSRF protection and authentication
-as appropriate, job admission and concurrency limits, OS-level execution
-isolation and a separate request/evidence namespace. Static exported
-publications remain unable to initiate new execution by default.
+point without execution. D12b.2 adds a separate explicit trusted-local
+authorization step: a CLI submission with independent proposal and approval
+pins, or a separately enabled loopback session and one-shot confirmation of
+the latest proposal. The request broker reconstructs the proposal rather
+than trusting client plan fields, stages a fresh private workspace and
+retains a version-2 request envelope binding the proposal to the native
+sweep. The original D12a version-1 envelopes remain valid. The service runs
+one request at a time, admits at most eight attempts per session (default
+one), and uses the existing approved per-invocation timeout. This is
+explicitly trusted local execution, not OS-level sandboxing. Authentication,
+hard resource quotas and OS-level isolation are prerequisites for any
+future untrusted or hosted execution service. Static publications remain
+unable to initiate a run. D12b.3 will provide explicit new collection epochs
+for retained new requests; no automatic change to an existing index or
+snapshot occurs in D12b.2.
+
 
 ## 6. Implementation roadmap D0–D12
 
@@ -1583,8 +1593,10 @@ historical indexed queries and evidence-validated selected publications. It
 passed local acceptance at `d99b7bc`: 43 focused processing tests, configured
 workflow tests, installed and native demo integration, actual Chromium form
 submissions, installation and smoke. D12a and the demo target have passed local
-acceptance. D12b.1 delivers nonexecuting proposal preparation and review
-for local acceptance; D12b.2 and D12b.3 remain planned.
+acceptance. D12b.1 passed local acceptance at `6051639`: 45 processing tests,
+21 workflow tests, both Chromium tests, installed configuration and native
+collection demo, installation, manual generation and smoke. D12b.2 delivers
+trusted-local proposal execution for acceptance; D12b.3 remains planned.
 
 Each increment should be delivered as reviewable Git commits with targeted
 unit/native tests and local smoke acceptance. The regression and full profiles
@@ -1622,7 +1634,7 @@ Keep compatibility fixtures throughout the migration.
 | D11d.3 | Read-only local interactive exploration | Loopback-only, session-bound indexed queries, exact typed filters, bounded detail and comparative publications; in-memory cache pins, explicit resource ceilings and no application execution. |
 | D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
 | D12b.1 | Approved experiment proposal preparation | Explicit optional operator provisioning; verify the approval pin and workspace, select one catalog point, review and download canonical proposal bytes. No execution or authorization. |
-| D12b.2 | Explicitly authorized controlled execution | Independently revalidate the proposal, approval and workspace, require explicit operator authorization, job admission, bounded resources and an appropriate isolation boundary; no arbitrary commands from published HTML. |
+| D12b.2 | Explicitly authorized controlled execution | Independently revalidate proposal, approval and workspace; explicit trusted-local submission or one-shot browser confirmation, serial bounded admissions and native timeouts, private staging and version-2 evidence. No arbitrary commands from published HTML; not an OS sandbox. |
 | D12b.3 | New evidence integration | Reconcile separately retained execution results and add them to a new collection/query epoch with explicit provenance; preserve old evidence and verdicts. |
 
 D0–D2 establish correctness and compatibility boundaries; D3–D4 extend the

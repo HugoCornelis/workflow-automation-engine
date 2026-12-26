@@ -272,8 +272,8 @@ automation-workflow documentation collection_serve "$work/collection" -- \
    download is replaced.
 5. Return to the collection. All historical observations and independent
    outcomes are unchanged: you have prepared a proposal, not a run.
-6. Stop the service with Ctrl-C. There is intentionally no execution
-   button in this increment.
+6. Stop the service with Ctrl-C. With only preparation options, there is
+   no execution button.
 
 The same proposal can be prepared from the CLI without starting a browser:
 
@@ -285,3 +285,69 @@ automation-workflow test execution_prepare "$work/approved/approval.json" -- \
 
 See the [proposal contract](../vigilia-processing-publication.md#approved-experiment-proposal-review-d12b1)
 for the scope of its integrity checks and what the record does not authorize.
+
+## Optional explicitly authorized execution
+
+After the previous preparation-only exercise, restart with the same
+independently retained pins, but explicitly enable trusted local execution
+and a new separate evidence directory. Review the project before doing so.
+The browser is a local bearer-capability interface, not authentication or
+a sandbox.
+
+```bash
+session_id="$(date +%Y%m%d-%H%M%S)-$$"
+requests="$work/explorer-requests-$session_id"
+automation-workflow documentation collection_serve "$work/collection" -- \
+    --source-root "$work" --index-sha256 "$index_pin" \
+    --query-snapshot "$work/query-snapshot" --snapshot-sha256 "$snapshot_pin" \
+    --output-directory "$work/explorer-publications-$session_id" \
+    --execution-approval "$work/approved/approval.json" \
+    --execution-approval-sha256 "$approval_pin" \
+    --execution-workspace "$work/approved/signal" \
+    --execution-trusted --execution-output-directory "$requests" \
+    --max-executions 2
+```
+
+1. Open the private printed URL and prepare `unit`. Confirm that the
+   proposal is still **Prepared, not authorized** and that no request
+   evidence directory exists yet inside the new request root.
+2. Review the proposal and retain its displayed digest independently.
+   Only if you agree, check **I authorize local execution of this exact
+   reviewed proposal** and select **Authorize and execute**.
+3. Wait for the synchronous request to return. The **Execution requests**
+   page shows its independent request ID, available native run and parameter-set
+   identities, native outcome, exit status, evidence path, proposal and manifest digest. A completed mismatch
+   remains a mismatch; completion does not mean passing verification.
+4. Return to the original collection. Its five historic observations and
+   old native identities are unchanged. Reloading the result or resubmitting
+   the same review does not repeat the run. Prepare and confirm `half`
+   separately to use the second admission.
+5. Stop the service with Ctrl-C. Independently validate the new request
+   with the displayed proposal pin (substitute the actual digest):
+
+```bash
+proposal_pin=YOUR_RETAINED_PROPOSAL_SHA256
+automation-workflow test execution_validate "$requests/request-0001" -- \
+    --approval-sha256 "$approval_pin" --proposal-sha256 "$proposal_pin" --require-pass
+```
+
+An equivalent offline sequence is to prepare a new proposal JSON file,
+retain its digest independently, then explicitly submit it. Choose a new
+request directory:
+
+```bash
+proposal="$work/proposal-unit-$session_id.json"
+automation-workflow test execution_prepare "$work/approved/approval.json" -- \
+    --approval-sha256 "$approval_pin" --workspace "$work/approved/signal" \
+    --point unit > "$proposal"
+proposal_pin=$(sha256sum "$proposal" | cut -d' ' -f1)
+# Review the file and approve the exact proposal before submission.
+cat "$proposal"
+automation-workflow test execution_submit "$work/approved/approval.json" -- \
+    --approval-sha256 "$approval_pin" --proposal "$proposal" \
+    --proposal-sha256 "$proposal_pin" --workspace "$work/approved/signal" \
+    --output-directory "$work/submitted-$session_id" --trusted
+```
+
+See the [trusted execution contract](../vigilia-processing-publication.md#trusted-local-execution-of-reviewed-proposals-d12b2).
+The original collection is not updated by this operation.

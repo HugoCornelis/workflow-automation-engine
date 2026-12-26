@@ -46,7 +46,7 @@ The manual resides in the automation configuration's volatile data, under
 | `demo statistical_verification` | Metadata filtering, latency statistics, histograms and interactive tables | [Statistical processing](../tutorials/statistical-verification.md) |
 | `demo signal_sweep` | Indexed references, two sweeps (pass and verified mismatch), exact retained configuration navigation, portable packages | [Signal sweep](signal-parameter-sweep.md) |
 | `demo approved_execution` | Reviewed catalog and workspace, approved point selection, fresh request verification, publication | [Approved execution](signal-parameter-sweep.md#4-alternative-sequence-explicitly-approve-and-request-a-fresh-run) |
-| `demo retained_collection` | Index and explore independent passing, failing and approved experiments; optionally use the local browser explorer and prepare an approved proposal without execution | [Collection demo](retained-collection.md) |
+| `demo retained_collection` | Index and explore independent passing, failing and approved experiments; optionally use the local browser explorer, review an approved proposal and explicitly authorize trusted local execution | [Collection demo](retained-collection.md) |
 
 All demonstrations require explicit `--trusted` authorization after reviewing
 the corresponding code. This is ordinary local execution, not a sandbox.

@@ -1218,8 +1218,8 @@ pinned SQLite snapshot to on-demand publication generation. The launch
 arguments specify the existing collection directory, source root, query
 snapshot directory, independently retained collection and snapshot byte
 pins, and a **new** dedicated output directory. No browser request can
-select a filesystem path, executable, project, arbitrary command or
-execution authorization.
+select a filesystem path, executable, project or arbitrary command. In
+the default read-only mode there is no execution authorization.
 
 The command binds exclusively to IPv4 loopback (`127.0.0.1`), chooses
 an available port by default, prints a private random session URL and
@@ -1295,8 +1295,9 @@ eviction or refresh of prior-session packages is performed. Retain the
 displayed manifest pin independently if a detail must later be reused
 through the CLI. This service does not provide any code execution
 endpoint, generate reference artifacts, invoke comparators, or calculate
-new verification verdicts. D12b.1 adds optional preparation and review,
-not an execution endpoint.
+new verification verdicts in the default read-only mode. D12b.1 adds
+optional preparation and review. Execution is a separate, explicitly
+trusted-local mode (D12b.2), described below.
 
 ## Approved experiment proposal review (D12b.1)
 
@@ -1349,10 +1350,99 @@ place. The existing loopback, bearer URL and same-origin protections
 remain unchanged. A reviewed workspace must remain quiescent during
 inventory checks.
 
-The next increment must require separate explicit authorization and
-fresh validation before execution. The final increment must integrate
-new separately retained evidence without altering earlier collection
-epochs. Static exported HTML remains unable to start applications.
+D12b.2 requires separate explicit authorization and fresh validation before
+execution. D12b.3 will integrate new separately retained evidence without
+altering earlier collection epochs. Static exported HTML remains unable to
+start applications.
+
+## Trusted local execution of reviewed proposals (D12b.2)
+
+The CLI accepts the downloaded canonical proposal only with an independent
+proposal byte pin, independent approval byte pin, reviewed workspace,
+new destination and explicit `--trusted` authorization:
+
+```bash
+vigilia-execute submit APPROVAL.json --approval-sha256 APPROVAL_PIN \
+    --proposal PROPOSAL.json --proposal-sha256 PROPOSAL_PIN \
+    --workspace DIRECTORY --output-directory NEW_REQUEST --trusted
+vigilia-execute validate NEW_REQUEST --approval-sha256 APPROVAL_PIN \
+    --proposal-sha256 PROPOSAL_PIN
+```
+
+The same commands are available through `automation-workflow test
+execution_submit` and `execution_validate`. The submission operation
+has no arbitrary parameter, command, timeout or project selection options.
+Reconstruction from the pinned approval must reproduce the exact canonical
+proposal bytes before staging. The existing execution broker checks the
+workspace inventory and copies only the reviewed files into a fresh private
+workspace. It rechecks the approval and workspace before invoking the
+native sweep. The proposal stays `prepared-not-authorized`: the execution
+decision is a separate record.
+
+With all three preparation options, the local collection explorer can
+additionally be started with **both** `--execution-trusted` and
+`--execution-output-directory NEW_DIRECTORY`. The new private request
+directory is separate from the new session publication directory and all
+protected evidence, collections and the approved workspace. Use
+`--max-executions N` (1..8, default 1) to limit admissions. Without the
+explicit execution options, the execution routes are absent. Review alone
+never consumes an admission or invokes the application.
+
+The review page displays the proposal digest and one explicit confirmation
+checkbox and button. The browser POST carries only the server-generated
+one-use review nonce, the exact proposal digest and confirmation. A fresh
+review replaces the nonce even when the proposal bytes are identical.
+Wrong, missing, stale or consumed values and extra fields are refused.
+The existing private loopback bearer URL, exact Host/Origin checks and
+same-origin form policy still apply. The session URL is a sensitive local
+capability, not user authentication. Whoever can use that capability can
+confirm a reviewed point. Do not share it or proxy the service.
+
+Admission consumes the nonce and an attempt slot before staging, including
+an admitted request whose workspace later fails reconciliation. Execution
+is synchronous and serial; there is no queue or concurrent execution.
+The native sweep uses the declared timeout separately for inspection and
+verification (each at most 600 seconds under the approved plan). Mismatch,
+failure, timeout and interruption are retained with their actual native
+status rather than translated into a pass. A lost browser response does
+not cancel or replay a request; return to **Execution requests** to inspect
+the session status. The list distinguishes refused admissions, incomplete
+outputs and independently validated retained results. Status history lives
+in session memory; retained request evidence remains on disk after shutdown.
+Ctrl-C while a native child is running uses the existing native interruption
+and process-group cleanup path; after finalization stop the service with
+Ctrl-C if necessary.
+
+Version-2 request envelopes contain the unchanged `proposal.json`,
+`approval.json`, `request.json`, nested `sweep/` and
+`execution-manifest.json`. Alongside the original request identity and
+sweep status, the request record contains `proposal_sha256` and
+`authorization` (`explicit-cli-trust` or
+`local-explorer-confirmation`). Independent validation reconstructs the
+proposal from the retained approval and checks its byte digest, selected
+point, plan and native sweep. Optional independently retained proposal
+and approval pins establish matches to the reviewed inputs. The authorization
+field records the broker's mode, not a signature, authenticated operator
+identity or proof of human consent. Version-1 requests remain supported.
+Use `--require-pass` separately to require a passing native outcome.
+Incomplete directories are not valid request sources.
+
+This is a **trusted local operator interface, not a sandbox**. The private
+workspace copy, serial admission and process-group timeout bound the
+normal lifecycle, not malicious code. No hard CPU, memory, disk, process
+or network quotas are imposed; a locally executed project has the
+operator's privileges and may access resources outside the copy. Review
+the project, checkout, toolchain and environment before starting the
+trusted session, and keep the relevant directories quiescent. Do not use
+this capability for untrusted projects, shared or hosted services.
+Such uses require independently enforced OS isolation and authentication.
+Only the explicitly provisioned point catalog is reachable, not arbitrary
+browser-supplied code or filesystem paths.
+
+The original collection and query snapshot are **not** changed or
+automatically refreshed. New validated request envelopes may be inspected
+using the existing CLI and are eligible for a separately declared new
+collection; the explicit integrated new-epoch workflow is D12b.3.
 
 ## Scaling parameter-space exploration
 
