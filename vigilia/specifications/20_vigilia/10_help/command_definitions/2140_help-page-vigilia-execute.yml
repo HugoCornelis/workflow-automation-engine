@@ -4,18 +4,20 @@ command_tests:
   - description: Help page of vigilia-execute
     exit_code: 0
     read: |
-      usage: vigilia-execute [-h] {approve,list,prepare,request,validate} ...
+      usage: vigilia-execute [-h] {approve,list,prepare,request,submit,validate} ...
 
       Approve and execute one reviewed parameter point through a local broker.
 
       positional arguments:
-        {approve,list,prepare,request,validate}
+        {approve,list,prepare,request,submit,validate}
           approve             inventory a reviewed catalog and dedicated workspace
           list                list the exact approved point IDs without execution
           prepare             prepare one approved point for review without
                               execution
           request             execute one exact approved point in a fresh private
                               copy
+          submit              authorize and execute one independently pinned
+                              reviewed proposal
           validate            independently validate retained request and sweep
                               evidence
 

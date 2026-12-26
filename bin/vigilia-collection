@@ -997,7 +997,8 @@ def explorer_select(label, name, choices, current):
 
 
 class CollectionExplorer:
-    def __init__(self, directory, root, index_pin, snapshot, snapshot_pin, output, maximum, approval_path=None, approval_pin=None, workspace=None):
+    def __init__(self, directory, root, index_pin, snapshot, snapshot_pin, output, maximum, approval_path=None, approval_pin=None, workspace=None,
+                 execution_trusted=False, execution_output=None, max_executions=None):
         require(type(maximum) is int and 1 <= maximum <= 64, 'max-publications must be in 1..64')
         self.directory = EXECUTION['workspace_root'](directory)
         self.root = EXECUTION['workspace_root'](root)
@@ -1023,6 +1024,21 @@ class CollectionExplorer:
             _, _, points = EXECUTION['reviewed_approval'](approval_path, approval_pin, workspace)
             self.approval = (approval_path.absolute(), approval_pin, workspace)
             self.approved_points = points
+        self.execution_output = None
+        self.jobs = []
+        self.review_token = None
+        require(execution_trusted == (execution_output is not None),
+                'execution requires explicit --execution-trusted and a separate output directory together')
+        require(execution_trusted or max_executions is None, 'execution limit requires trusted execution provisioning')
+        if execution_trusted:
+            require(self.approval is not None, 'execution requires all three approval preparation options')
+            self.execution_output = EXECUTION['new_destination'](execution_output, workspace)
+            require(self.execution_output != self.output and
+                    not self.execution_output.is_relative_to(self.output) and
+                    not self.output.is_relative_to(self.execution_output), 'execution and publication destinations must be separate')
+            self.max_executions = 1 if max_executions is None else max_executions
+            require(type(self.max_executions) is int and 1 <= self.max_executions <= 8,
+                    'max-executions must be in 1..8')
 
     def query(self, **filters):
         result = query_index(self.snapshot, self.snapshot_pin, **filters)
@@ -1048,7 +1064,7 @@ class CollectionExplorer:
                             search=values['search'], point=values['point'] or None, run_id=values['run_id'] or None,
                             parameter_set_id=values['parameter_set_id'] or None, parameters=parameters,
                             offset=offset, limit=limit)
-        out = ['<p class="note">Historical metadata from the pinned query snapshot; not live evidence validation or a quality gate. Detail requests revalidate only the selected source. Comparisons reconcile the entire collection. No application execution.</p>',
+        out = ['<p class="note">Historical metadata from the pinned query snapshot; not live evidence validation or a quality gate. Detail requests revalidate only the selected source. Comparisons reconcile the entire collection. These operations do not execute applications.</p>',
                '<details><summary>Integrity identities and session limits</summary><p>Collection index: <code>',
                escape(self.index_pin), '</code><br>Query snapshot: <code>', escape(self.snapshot_pin),
                f'</code><br>Publications in this session: {len(self.publications)} / {self.maximum}. Up to 32 MiB retained per publication. Media assets are not served.</p></details>',
@@ -1061,7 +1077,10 @@ class CollectionExplorer:
                explorer_input('Parameter-set ID', 'parameter_set_id', values['parameter_set_id']),
                '<fieldset><legend>Exact typed parameter filters (AND)</legend>']
         if getattr(self, 'approval', None) is not None:
-            out.insert(1, f'<p><a href="{base}prepare">Prepare approved experiment</a> (review only; no execution)</p>')
+            out.insert(1, f'<p><a href="{base}prepare">Prepare approved experiment</a> (preparation does not execute)</p>')
+        if getattr(self, 'execution_output', None) is not None:
+            out.insert(2, f'<p class="note">Trusted local execution enabled for explicit one-point confirmations only. '
+                          f'<a href="{base}executions">Execution requests</a> ({len(self.jobs)} / {self.max_executions} admitted).</p>')
         for i in range(1, 4):
             out.extend((explorer_input(f'Parameter {i}', f'name{i}', values[f'name{i}']),
                         explorer_select('Type', f'kind{i}', [('', 'Select type')] + [(s, s) for s in ('integer', 'number', 'boolean', 'enum', 'string')], values[f'kind{i}']),
@@ -1116,6 +1135,7 @@ class CollectionExplorer:
         # Only the point ID crosses the HTTP boundary. The operator fixes
         # all paths, the catalog bytes and workspace before startup.
         self.proposal = None
+        self.review_token = None
         fields = explorer_fields(encoded, ('point',))
         point = explorer_field(fields, 'point')
         require(point, 'select one exact approved point')
@@ -1130,6 +1150,21 @@ class CollectionExplorer:
                 '<p>Retain the digest independently. This is a review record, not an execution credential. '
                 'A new review replaces the session download.</p><pre>' +
                 escape(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2)) + '</pre>')
+        if self.execution_output is not None and len(self.jobs) < self.max_executions:
+            import secrets
+            self.review_token = secrets.token_urlsafe(32)
+            body += (f'<section><h2>Authorize this exact proposal</h2>'
+                     '<p>Runs the reviewed local project with your operating-system privileges, in a fresh private copy, '
+                     'not a sandbox. One inspection and at most one verification, using the approved timeout for each. '
+                     'The request will block until completion. The historical collection will not be updated.</p>'
+                     f'<form method="post" action="{base}execute">'
+                     f'<input type="hidden" name="proposal_sha256" value="{proposal_pin}">'
+                     f'<input type="hidden" name="review_token" value="{self.review_token}">'
+                     '<label><input type="checkbox" name="confirm" value="yes" required>'
+                     'I authorize local execution of this exact reviewed proposal</label>'
+                     '<button type="submit">Authorize and execute</button></form></section>')
+        elif self.execution_output is not None:
+            body += '<p>Execution admission limit reached; review and download only.</p>'
         page = explorer_page('Review execution proposal', body, base)
         require(len(page.encode('utf-8')) <= EXPLORER_MAX_PAGE, 'proposal page exceeds response limit')
         self.proposal = (proposal_pin, raw)
@@ -1139,6 +1174,65 @@ class CollectionExplorer:
         require(self.proposal is not None and
                 route == 'proposal/' + self.proposal[0] + '/proposal.json', 'unknown session proposal')
         return self.proposal[1]
+
+
+    def authorize_execution(self, encoded, base):
+        fields = explorer_fields(encoded, ('proposal_sha256', 'review_token', 'confirm'))
+        pin = explorer_field(fields, 'proposal_sha256')
+        token = explorer_field(fields, 'review_token')
+        require(self.execution_output is not None, 'execution not enabled')
+        require(explorer_field(fields, 'confirm') == 'yes', 'explicit confirmation is required')
+        require(self.proposal is not None and pin == self.proposal[0] and
+                self.review_token is not None and token == self.review_token,
+                'stale, unknown or already consumed review')
+        require(len(self.jobs) < self.max_executions, 'execution admission limit reached')
+        # Consume authorization before staging, including refused/incomplete
+        # attempts. A fresh review nonce is required even for the same point.
+        self.review_token = None
+        raw = self.proposal[1]
+        point = json.loads(raw)['point']
+        output = self.execution_output / f'request-{len(self.jobs) + 1:04d}'
+        job = {'point': point, 'proposal_sha256': pin, 'path': str(output), 'status': 'admitted'}
+        self.jobs.append(job)
+        path, approval_pin, workspace = self.approval
+        try:
+            require(self.execution_output.is_dir() and not self.execution_output.is_symlink(),
+                    'execution destination is missing or unsafe')
+            code = EXECUTION['submit'](path, approval_pin, raw, pin, workspace, output,
+                                       authorization='local-explorer-confirmation')
+            record, result = EXECUTION['validate'](output, approval_pin, pin)
+            require(code == result['exit_code'], 'execution result differs from retained evidence')
+            row, = result['points']
+            job.update(status='retained', request_id=record['request_id'], exit_code=code,
+                       inspection_gate=result['inspection_gate'], inspection_status=row['inspection_status'],
+                       outcome=row['status'],
+                       manifest_sha256=digest(read_bounded(output / EXECUTION['MANIFEST'], MAX_MANIFEST_BYTES)))
+            if row['accepted'] is not None:
+                job['parameter_set_id'] = row['accepted']['parameter_set_id']
+            if row['run_id'] is not None:
+                job['native_run_id'] = row['run_id']
+        except EXPLORER_ERRORS as error:
+            # No credit for an incomplete envelope. Do not retry on a lost
+            # response; the admission remains visible in this session.
+            job.update(status='incomplete' if SWEEP['present'](output) else 'refused',
+                       diagnostic=str(error)[:1024])
+        return self.executions_page(base)
+
+    def executions_page(self, base):
+        require(self.execution_output is not None, 'execution not enabled')
+        body = [f'<p>Admissions: {len(self.jobs)} / {self.max_executions}. '
+                'Results are separate from the pinned collection and remain on disk. '
+                'A retained request is not necessarily a passing verification. '
+                'Closing the browser does not cancel an admitted local request.</p>']
+        for job in self.jobs:
+            body.append('<section><h2>' + escape(job['point']) + ': ' + escape(job['status']) + '</h2><dl>')
+            for key, value in job.items():
+                if key not in ('point', 'status'):
+                    body.append('<dt>' + escape(key.replace('_', ' ')) + '</dt><dd><code>' +
+                                escape(str(value)) + '</code></dd>')
+            body.append('</dl></section>')
+        body.append(f'<p><a href="{base}prepare">Prepare another approved experiment</a></p>')
+        return explorer_page('Execution requests', ''.join(body), base)
 
 
     def admit(self):
@@ -1230,14 +1324,16 @@ class CollectionExplorer:
 
 
 def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output, port=0, maximum=16,
-                     approval_path=None, approval_pin=None, workspace=None):
+                     approval_path=None, approval_pin=None, workspace=None,
+                     execution_trusted=False, execution_output=None, max_executions=None):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     import secrets
     from urllib.parse import urlsplit
 
     require(0 <= port <= 65535, 'invalid loopback port')
     explorer = CollectionExplorer(directory, root, index_pin, snapshot, snapshot_pin, output, maximum,
-                                  approval_path, approval_pin, workspace)
+                                  approval_path, approval_pin, workspace,
+                                  execution_trusted, execution_output, max_executions)
     base = '/' + secrets.token_urlsafe(32) + '/'
 
     class Handler(BaseHTTPRequestHandler):
@@ -1293,8 +1389,11 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
                 self.respond(200, page, referrer_policy='same-origin')
             elif not post and route.startswith('proposal/') and not url.query and explorer.approval is not None:
                 self.respond(200, explorer.proposal_file(route), 'application/json; charset=utf-8')
+            elif not post and route == 'executions' and not url.query and explorer.execution_output is not None:
+                self.respond(200, explorer.executions_page(base))
             elif post and (route in ('detail', 'compare') or
-                           (route == 'prepare' and explorer.approval is not None)) and not url.query:
+                           (route == 'prepare' and explorer.approval is not None) or
+                           (route == 'execute' and explorer.execution_output is not None)) and not url.query:
                 require(not self.headers.get_all('Transfer-Encoding') and
                         self.headers.get_all('Content-Type') == ['application/x-www-form-urlencoded'], 'unsupported form encoding')
                 lengths = self.headers.get_all('Content-Length') or []
@@ -1304,7 +1403,11 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
                 data = self.rfile.read(length)
                 require(len(data) == length, 'incomplete form body')
                 if route == 'prepare':
-                    self.respond(200, explorer.prepare(data.decode('ascii'), base))
+                    page = explorer.prepare(data.decode('ascii'), base)
+                    self.respond(200, page, referrer_policy='same-origin' if explorer.review_token else 'no-referrer')
+                    return
+                if route == 'execute':
+                    self.respond(200, explorer.authorize_execution(data.decode('ascii'), base))
                     return
                 operation = explorer.materialize if route == 'detail' else explorer.comparative
                 key, title, pin = operation(data.decode('ascii'))
@@ -1334,8 +1437,17 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
     # No externally configurable host, TLS proxy or multi-user execution.
     with HTTPServer(('127.0.0.1', port), Handler) as server:
         explorer.output.mkdir(mode=0o700)
+        if explorer.execution_output is not None:
+            try:
+                explorer.execution_output.mkdir(mode=0o700)
+            except BaseException:
+                explorer.output.rmdir()
+                raise
         print(f'Collection explorer: http://127.0.0.1:{server.server_port}{base}', flush=True)
         print(f'Session publications retained in {explorer.output}; stop with Ctrl-C.', flush=True)
+        if explorer.execution_output is not None:
+            print(f'TRUSTED local execution enabled (not a sandbox); at most {explorer.max_executions} admissions; '
+                  f'new requests retained in {explorer.execution_output}', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -1397,15 +1509,18 @@ def main(argv=None):
             command.add_argument('--interactive', action='store_true')
             command.add_argument('--media-assets', action='store_true')
         if operation == 'serve':
-            command.description = 'Start a bounded local explorer, optionally preparing approved points for review. No application execution. Stop with Ctrl-C.'
+            command.description = 'Start a bounded local explorer. Read-only unless explicitly provisioned for trusted proposal execution. Stop with Ctrl-C.'
             command.add_argument('--index-sha256', required=True, help='independently retained collection index byte pin')
             command.add_argument('--query-snapshot', type=Path, required=True, help='prepared SQLite query snapshot directory')
             command.add_argument('--snapshot-sha256', required=True, help='independently retained snapshot byte pin')
             command.add_argument('--port', type=int, default=0, help='IPv4 loopback port (0 selects a free port)')
             command.add_argument('--max-publications', type=int, default=16, help='maximum retained session publications (1..64)')
-            command.add_argument('--execution-approval', type=Path, help='optional reviewed approval JSON; preparation only')
+            command.add_argument('--execution-approval', type=Path, help='optional reviewed approval JSON; preparation without explicit trusted execution')
             command.add_argument('--execution-approval-sha256', help='independently retained approval pin')
-            command.add_argument('--execution-workspace', type=Path, help='reviewed dedicated workspace; all three options required together')
+            command.add_argument('--execution-workspace', type=Path, help='reviewed dedicated workspace; all three preparation options required together')
+            command.add_argument('--execution-trusted', action='store_true', help='enable explicit browser authorization of reviewed local code (not a sandbox)')
+            command.add_argument('--execution-output-directory', type=Path, help='new separate request evidence directory; requires --execution-trusted')
+            command.add_argument('--max-executions', type=int, help='maximum one-shot execution admissions (1..8; default 1 when enabled)')
         if operation == 'compare':
             command.add_argument('--point', nargs=2, action='append', required=True, metavar=('SOURCE', 'POINT'))
             command.add_argument('--checkpoint', required=True)
@@ -1442,7 +1557,8 @@ def main(argv=None):
         elif args.operation == 'serve':
             serve_collection(args.directory, args.source_root, args.index_sha256, args.query_snapshot,
                              args.snapshot_sha256, args.output_directory.absolute(), args.port, args.max_publications,
-                             args.execution_approval, args.execution_approval_sha256, args.execution_workspace)
+                             args.execution_approval, args.execution_approval_sha256, args.execution_workspace,
+                             args.execution_trusted, args.execution_output_directory, args.max_executions)
         elif args.operation == 'compare':
             output = compare(args.directory, args.source_root, args.output_directory.absolute(), args.point,
                              args.checkpoint, args.domain, args.y_column, args.x_column, args.match_column,

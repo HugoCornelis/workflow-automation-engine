@@ -3069,6 +3069,8 @@ class CollectionTests(unittest.TestCase):
             for foreign in (None, 'null', 'http://example.org'):
                 request('prepare', {'point': 'case-2'}, status=403, origin_header=foreign)
             request('request', {'point': 'case-2'}, status=404)
+            request('execute', {'confirm': 'yes'}, status=404)
+            request('executions', status=404)
             request('prepare?point=case-2', status=404)
             review = request('prepare', {'point': 'case-2'})
             self.assertIn(b'Prepared, not authorized', review)
@@ -3125,6 +3127,183 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, stdout + stderr)
         output.rmdir()
         self.assertEqual(self.execution['manifest'](self.root), before)
+
+
+    def test_local_explorer_explicit_one_shot_authorization(self):
+        import http.client
+        import re
+        import select
+        import signal
+        from urllib.parse import urlencode, urlsplit
+
+        self.prepare_sources()
+        source_before = self.execution['manifest'](self.sources)
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        snapshot = self.root / 'snapshot'
+        receipt = json.loads(self.call('prepare-query', None, '--output-directory', snapshot).stdout)
+        collection_before = self.execution['manifest'](self.output)
+        snapshot_before = self.execution['manifest'](snapshot)
+        project = self.root / 'reviewed'
+        project.mkdir()
+        plan_path = project / 'sweep.json'
+        plan_path.write_text(json.dumps(self.fixture.plan('3', '4', require_snapshots=True)))
+        approval = self.root / 'approval.json'
+        pin = self.execution['approve'](plan_path, project, approval)
+        fixture = self.fixture.fixture(self.root / 'new-native-fixture', '4', mismatch=True)
+        publication = self.root / 'publications'
+        requests = self.root / 'requests'
+        args = [self.tool, 'serve', self.output, '--source-root', self.sources,
+                '--index-sha256', receipt['index_sha256'], '--query-snapshot', snapshot,
+                '--snapshot-sha256', receipt['snapshot_sha256'], '--output-directory', publication,
+                '--execution-approval', approval, '--execution-approval-sha256', pin,
+                '--execution-workspace', project]
+        for extra in (['--execution-trusted'], ['--execution-output-directory', requests],
+                      ['--max-executions', '2'], ['--execution-trusted', '--execution-output-directory', publication],
+                      ['--execution-trusted', '--execution-output-directory', self.output / 'nested'],
+                      ['--execution-trusted', '--execution-output-directory', requests, '--max-executions', '9']):
+            result = run(args + extra)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertFalse(publication.exists())
+            self.assertFalse(requests.exists())
+        args += ['--execution-trusted', '--execution-output-directory', requests, '--max-executions', '2']
+        # Normal HTTP and broker paths run in a separate process. Substitute
+        # only the native invocation with real sealed native fixtures.
+        program = """
+import runpy, sys
+from pathlib import Path
+tool, inspection, report, code, test, *args = sys.argv[1:]
+ns = runpy.run_path(tool)
+fixture = runpy.run_path(test)['SweepTests']()
+runner = fixture.runner({'case-2': (Path(inspection), Path(report), int(code))}, [])
+submit = ns['EXECUTION']['submit']
+ns['EXECUTION']['submit'] = lambda *a, **kw: submit(*a, **kw, runner=runner)
+sys.exit(ns['main'](args))
+"""
+        proc = subprocess.Popen([sys.executable, '-c', program, str(self.tool),
+                                 str(fixture[0]), str(fixture[1]), str(fixture[2]), str(Path(__file__).resolve()),
+                                 *map(str, args[1:])], cwd=ROOT, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([proc.stdout], [], [], 20)[0], 'explorer did not announce URL')
+            line = proc.stdout.readline()
+            self.assertTrue(line.startswith('Collection explorer: '), line)
+            url = urlsplit(line.split(': ', 1)[1].strip())
+            base, origin = url.path, f'http://{url.netloc}'
+
+            def request(route='', form=None, status=200, origin_header=origin):
+                conn = http.client.HTTPConnection(url.hostname, url.port, timeout=30)
+                try:
+                    headers = {} if form is None else {'Content-Type': 'application/x-www-form-urlencoded'}
+                    if form is not None and origin_header is not None:
+                        headers['Origin'] = origin_header
+                    conn.request('GET' if form is None else 'POST', base + route,
+                                 None if form is None else urlencode(form, doseq=True), headers)
+                    response = conn.getresponse()
+                    content = response.read().decode()
+                    self.assertEqual(response.status, status, content[:1500])
+                    return content, response.getheader('Referrer-Policy')
+                finally:
+                    conn.close()
+
+            def review():
+                page, policy = request('prepare', {'point': 'case-2'})
+                self.assertEqual(policy, 'same-origin')
+                form = {key: re.search(r'name="' + key + r'" value="([^"]+)"', page)[1]
+                        for key in ('proposal_sha256', 'review_token')}
+                return dict(form, confirm='yes')
+
+            self.assertIn('0 / 2 admitted', request()[0])
+            self.assertIn('Admissions: 0 / 2', request('executions')[0])
+            self.assertEqual(list(requests.iterdir()), [])
+            request('execute', status=404)
+            first = review()
+            second = review()
+            self.assertEqual(first['proposal_sha256'], second['proposal_sha256'])
+            self.assertNotEqual(first['review_token'], second['review_token'])
+            request('execute', first, status=400)
+            request('execute', dict(second, confirm=''), status=400)
+            request('execute', dict(second, proposal_sha256='0'*64), status=400)
+            request('execute', dict(second, point='case-1'), status=400)
+            request('execute', dict(second, confirm=['yes', 'yes']), status=400)
+            for foreign in (None, 'null', 'http://example.org'):
+                request('execute', second, status=403, origin_header=foreign)
+            self.assertEqual(list(requests.iterdir()), [])
+
+            # A fresh workspace check is mandatory even after review.
+            original = plan_path.read_bytes()
+            plan_path.write_text('changed')
+            page, _ = request('execute', second)
+            self.assertIn('case-2: refused', page)
+            self.assertIn('Admissions: 1 / 2', page)
+            self.assertEqual(list(requests.iterdir()), [])
+            plan_path.write_bytes(original)
+            request('execute', second, status=400)
+
+            if os.environ.get('WV_PUBLICATION_BROWSER') == '1':
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(executable_path=os.environ.get('WV_PUBLICATION_CHROMIUM') or None)
+                    try:
+                        page = browser.new_page()
+                        page.goto(origin + base + 'prepare')
+                        page.locator('select[name=point]').select_option('case-2')
+                        page.get_by_role('button', name='Review proposal').click()
+                        self.assertIn('Prepared, not authorized', page.locator('body').inner_text())
+                        page.get_by_role('checkbox', name='I authorize local execution of this exact reviewed proposal').check()
+                        with page.expect_response(lambda response: response.request.method == 'POST' and
+                                                  urlsplit(response.url).path == base + 'execute') as pending:
+                            page.get_by_role('button', name='Authorize and execute').click()
+                        response = pending.value
+                        self.assertEqual(response.status, 200, response.text()[-1000:])
+                        self.assertEqual(response.request.all_headers().get('origin'), origin)
+                        self.assertIn('case-2: retained', page.locator('body').inner_text())
+                    finally:
+                        browser.close()
+            else:
+                token = review()
+                page, _ = request('execute', token)
+                self.assertIn('case-2: retained', page)
+                request('execute', token, status=400)
+            out = requests / 'request-0002'
+            record, result = self.execution['validate'](out, pin, second['proposal_sha256'])
+            self.assertEqual(record['authorization'], 'local-explorer-confirmation')
+            self.assertEqual(result['points'][0]['status'], 'failed')
+            self.assertEqual(result['exit_code'], 1)
+            self.assertEqual(list(requests.iterdir()), [out])
+            page, _ = request('executions')
+            self.assertIn(record['request_id'], page)
+            self.assertIn(result['points'][0]['run_id'], page)
+            self.assertIn(result['points'][0]['accepted']['parameter_set_id'], page)
+            self.assertIn('Admissions: 2 / 2', page)
+            self.assertIn('failed', page)
+            page, policy = request('prepare', {'point': 'case-2'})
+            self.assertEqual(policy, 'no-referrer')
+            self.assertNotIn('Authorize and execute', page)
+            self.assertIn('Execution admission limit reached', page)
+            request('execute', second, status=400)
+            self.assertEqual(list(publication.iterdir()), [])
+            self.assertEqual(self.execution['manifest'](self.sources), source_before)
+            self.assertEqual(self.execution['manifest'](self.output), collection_before)
+            self.assertEqual(self.execution['manifest'](snapshot), snapshot_before)
+            # V2 envelopes are usable by the existing collection reader.
+            # No previous collection is modified or implicitly refreshed.
+            catalog = self.root / 'new-catalog.json'
+            catalog.write_text(json.dumps({'schema_version': 1, 'sources': [
+                {'id': 'new', 'kind': 'request', 'path': out.name, 'approval_sha256': pin}]}))
+            separate = self.root / 'new-collection'
+            self.call('build', catalog, '--output-directory', separate, root=requests)
+            indexed = json.loads((separate / self.collection['INDEX']).read_text())
+            self.assertEqual(indexed['sources'][0]['request']['proposal_sha256'], second['proposal_sha256'])
+            self.assertEqual(indexed['sources'][0]['points'][0]['status'], 'failed')
+            self.assertEqual(self.execution['manifest'](self.output), collection_before)
+        finally:
+            proc.send_signal(signal.SIGINT)
+            try:
+                stdout, stderr = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                stdout, stderr = proc.communicate()
+            self.assertEqual(proc.returncode, 0, stdout + stderr)
 
 
     def test_on_demand_detail_cache_identity_and_selected_source_validation(self):
@@ -3852,6 +4031,97 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(self.execution['inventory'](self.project), before)
         self.assertFalse(any(self.root.glob('.vigilia-execution-*')))
 
+    def test_submit_revalidates_exact_proposal_and_retains_independent_binding(self):
+        pin = self.approve()
+        proposal = self.execution['prepare'](self.approval, pin, 'case-2', self.project)
+        raw = self.execution['canonical'](proposal)
+        digest = self.execution['sha'](raw)
+        proposal_path = self.root / 'proposal.json'
+        proposal_path.write_bytes(raw)
+        output = self.root / 'submitted'
+        command = [self.tool, 'submit', self.approval, '--approval-sha256', pin, '--proposal', proposal_path,
+                   '--proposal-sha256', digest, '--workspace', self.project, '--output-directory', output]
+        self.assertNotEqual(run(command).returncode, 0)
+        self.assertFalse(output.exists())
+        fixture = self.fixture.fixture(self.root / 'native-fixture', '4', mismatch=True)
+        calls = []
+        runner = self.fixture.runner({'case-2': fixture}, calls)
+
+        def submit(data=raw, proposal_pin=digest, mode='explicit-cli-trust'):
+            return self.execution['submit'](self.approval, pin, data, proposal_pin, self.project, output,
+                                            authorization=mode, runner=runner)
+
+        with self.assertRaises(ValueError):
+            submit(mode=None)
+        with self.assertRaises(ValueError):
+            submit(proposal_pin='a' * 64)
+        for changes in (dict(execution_authorized=True), dict(point='case-1'),
+                        dict(plan=dict(proposal['plan'], timeout_seconds=18)),
+                        dict(workspace_inventory_sha256='0' * 64)):
+            altered = self.execution['canonical'](dict(proposal, **changes))
+            with self.assertRaises(ValueError):
+                submit(altered, self.execution['sha'](altered))
+        reference = self.project / 'reference'
+        reference.write_text('mutated')
+        with self.assertRaises(ValueError):
+            submit()
+        reference.write_text('independent reference\n')
+        self.assertEqual(calls, [])
+        self.assertFalse(output.exists())
+        # A retained mismatch is not a successful verdict, but has a valid
+        # v2 request envelope and exact proposal bytes.
+        self.assertEqual(submit(), 1)
+        self.assertEqual([x[:2] for x in calls], [('case-2', True), ('case-2', False)])
+        record, result = self.execution['validate'](output, pin, digest)
+        self.assertEqual(record['schema_version'], 2)
+        self.assertEqual(record['authorization'], 'explicit-cli-trust')
+        self.assertEqual(record['proposal_sha256'], digest)
+        self.assertEqual((output / 'proposal.json').read_bytes(), raw)
+        self.assertEqual(result['counts']['failed'], 1)
+        verify = [self.tool, 'validate', output, '--approval-sha256', pin, '--proposal-sha256', digest]
+        self.assertEqual(run(verify).returncode, 0)
+        self.assertNotEqual(run(verify + ['--require-pass']).returncode, 0)
+        with self.assertRaises(ValueError):
+            self.execution['validate'](output, pin, 'b' * 64)
+        # Re-sealing an altered proposal and request digest cannot make
+        # the altered plan agree with the approval and nested sweep.
+        forged = self.execution['canonical'](dict(proposal, execution_authorized=True))
+        (output / 'proposal.json').write_bytes(forged)
+        (output / 'request.json').write_bytes(self.execution['canonical'](
+            dict(record, proposal_sha256=self.execution['sha'](forged))))
+        (output / self.execution['MANIFEST']).write_bytes(
+            self.execution['canonical'](self.execution['manifest'](output)))
+        with self.assertRaisesRegex(ValueError, 'does not match the exact approved point'):
+            self.execution['validate'](output, pin)
+
+
+    def test_submit_timeout_and_partial_never_credit_passing_evidence(self):
+        pin = self.approve()
+        raw = self.execution['canonical'](self.execution['prepare'](self.approval, pin, 'case-2', self.project))
+        proposal_pin = self.execution['sha'](raw)
+        fixture = self.fixture.fixture(self.root / 'native-fixture', '4')
+        output = self.root / 'timeout'
+        runner = self.fixture.runner({'case-2': fixture}, [], {('case-2', False): 'timeout'})
+        self.assertEqual(self.execution['submit'](self.approval, pin, raw, proposal_pin, self.project, output,
+                         authorization='local-explorer-confirmation', runner=runner), 1)
+        record, result = self.execution['validate'](output, pin, proposal_pin)
+        self.assertEqual(record['sweep_exit_code'], 1)
+        self.assertEqual(result['counts']['timeout'], 1)
+        self.assertEqual((output / 'proposal.json').read_bytes(), raw)
+        partial = self.root / 'partial'
+
+        def broken(*args):
+            raise OSError('fixture interruption')
+
+        with self.assertRaises(OSError):
+            self.execution['submit'](self.approval, pin, raw, proposal_pin, self.project, partial,
+                                    authorization='local-explorer-confirmation', runner=broken)
+        self.assertTrue((partial / self.execution['INCOMPLETE']).exists())
+        self.assertEqual((partial / 'proposal.json').read_bytes(), raw)
+        with self.assertRaises(ValueError):
+            self.execution['validate'](partial, pin, proposal_pin)
+
+
     def test_source_inventory_and_destinations_are_checked_before_execution(self):
         pin = self.approve()
         before = self.execution['inventory'](self.project)
@@ -4267,9 +4537,21 @@ class NativeTests(unittest.TestCase):
             ids, native_ids = [], []
             for name in ('request-1', 'request-2'):
                 output = root / name
-                invoke('vigilia-execute', 'request', approval, '--approval-sha256', pin, '--point', 'unit',
-                       '--workspace', example, '--output-directory', output, '--trusted')
-                invoke('vigilia-execute', 'validate', output, '--approval-sha256', pin, '--require-pass')
+                if name == 'request-1':
+                    invoke('vigilia-execute', 'request', approval, '--approval-sha256', pin, '--point', 'unit',
+                           '--workspace', example, '--output-directory', output, '--trusted')
+                    extra = []
+                else:
+                    import hashlib
+                    proposal = root / 'proposal.json'
+                    proposal.write_text(invoke('vigilia-execute', 'prepare', approval, '--approval-sha256', pin,
+                                               '--point', 'unit', '--workspace', example).stdout)
+                    proposal_pin = hashlib.sha256(proposal.read_bytes()).hexdigest()
+                    invoke('vigilia-execute', 'submit', approval, '--approval-sha256', pin, '--proposal', proposal,
+                           '--proposal-sha256', proposal_pin, '--workspace', example,
+                           '--output-directory', output, '--trusted')
+                    extra = ['--proposal-sha256', proposal_pin]
+                invoke('vigilia-execute', 'validate', output, '--approval-sha256', pin, '--require-pass', *extra)
                 request = json.loads((output / 'request.json').read_text())
                 result = json.loads((output / 'sweep/sweep.json').read_text())
                 self.assertEqual([p['status'] for p in result['points']], ['passed'])
