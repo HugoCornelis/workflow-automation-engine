@@ -437,54 +437,288 @@ def validate(root):
 # All evidence values are escaped HTML/JSON data, not code or selectors.
 SWEEP_VIEW_SCRIPT = r"""(() => {
   'use strict';
-  const rows = [...document.querySelectorAll('tbody tr[data-values]')];
   const controls = document.getElementById('sweep-controls');
   const message = document.getElementById('sweep-matches');
-  const values = rows.map(row => JSON.parse(row.dataset.values));
-  const names = [...new Set(values.flatMap(value => Object.keys(value)))].sort();
-  const select = (name, choices) => {
-    const label = document.createElement('label');
-    label.textContent = name + ' ';
-    const input = document.createElement('select');
+  const tbody = document.getElementById('sweep-points');
+  const rows = [...tbody.querySelectorAll('tr[data-values]')].map((node, index) => ({
+    node, index, id: node.querySelector('th').textContent,
+    status: node.dataset.status, values: JSON.parse(node.dataset.values),
+    search: node.textContent.toLowerCase(), link: node.querySelector('a')
+  }));
+  const names = [...new Set(rows.flatMap(row => Object.keys(row.values)))].sort();
+  const key = entry => JSON.stringify([entry.type, entry.argument, entry.unit]);
+  const label = entry => entry.type + ': ' + JSON.stringify(entry.argument) + (entry.unit ? ' ' + entry.unit : '');
+  const lexical = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  const make = (tag, text, parent) => {
+    const node = document.createElement(tag);
+    if (text !== null) node.textContent = text;
+    if (parent) parent.append(node);
+    return node;
+  };
+  const group = (name, parent) => {
+    const node = make('fieldset', null, parent);
+    make('legend', name, node);
+    return node;
+  };
+  const select = (name, choices, parent, all = null) => {
+    const wrapper = make('label', name + ' ', parent);
+    const input = make('select', null, wrapper);
     input.setAttribute('aria-label', name);
-    input.append(new Option('All', ''));
-    choices.forEach((value, i) => input.append(new Option(value, String(i))));
-    label.append(input);
-    controls.append(label);
+    if (all !== null) input.append(new Option(all, ''));
+    choices.forEach(({text, value}) => input.append(new Option(text, value)));
     return input;
   };
-  const statuses = [...new Set(rows.map(row => row.dataset.status))];
-  const status = select('Verification outcome', statuses);
+  const options = choices => choices.map((entry, i) => ({text: label(entry), value: String(i)}));
   const fields = names.map(name => {
-    const choices = [...new Set(values.filter(value => Object.hasOwn(value, name))
-      .map(value => value[name]))];
-    return {name, choices, input: select(name, choices)};
+    const choices = [...new Map(rows.filter(row => Object.hasOwn(row.values, name))
+      .map(row => [key(row.values[name]), row.values[name]])).values()];
+    // The publisher assigns exact Decimal ranks only to a compatible numeric
+    // declaration (same type and unit). Never parse a numeric argument in JS.
+    const numeric = choices.every(entry => Number.isInteger(entry.rank));
+    choices.sort((a, b) => (numeric ? a.rank - b.rank : 0) || lexical(label(a), label(b)));
+    return {name, choices, numeric, indexes: new Map(choices.map((entry, i) => [key(entry), i]))};
   });
-  const reset = document.createElement('button');
+
+  const main = group('Find retained points', controls);
+  const searchLabel = make('label', 'Search points and evidence identities ', main);
+  const search = make('input', null, searchLabel);
+  search.type = 'search';
+  search.setAttribute('aria-label', 'Search points and evidence identities');
+  const statuses = [...new Set(rows.map(row => row.status))].sort();
+  const status = select('Verification outcome', statuses.map(value => ({text: value, value})), main, 'All');
+  const reset = make('button', 'Reset filters', main);
   reset.type = 'button';
-  reset.textContent = 'Reset filters';
-  controls.append(reset);
-  const update = () => {
-    let count = 0;
-    rows.forEach((row, i) => {
-      const match = (status.value === '' || statuses[Number(status.value)] === row.dataset.status)
-        && fields.every(({name, choices, input}) => input.value === ''
-            || values[i][name] === choices[Number(input.value)]);
-      row.hidden = !match;
-      if (match) count++;
+
+  if (fields.length) {
+    const facets = group('Effective parameter filters', controls);
+    make('p', 'Counts reflect the other filters. Zero-count choices remain selectable. Numeric ranges use inclusive recorded bounds of one type and unit.', facets);
+    const grid = make('div', null, facets);
+    grid.className = 'facet-grid';
+    let constants = grid;
+    if (fields.some(field => field.choices.length > 1) && fields.some(field => field.choices.length === 1)) {
+      const detail = make('details', null, facets);
+      make('summary', 'Other recorded parameters (' + fields.filter(field => field.choices.length === 1).length + ')', detail);
+      constants = make('div', null, detail);
+      constants.className = 'facet-grid';
+    }
+    fields.forEach(field => {
+      const box = make('div', null, field.choices.length === 1 ? constants : grid);
+      box.className = 'facet';
+      field.input = select(field.name, options(field.choices), box, 'All');
+      if (field.numeric && new Set(field.choices.map(entry => entry.rank)).size > 1) {
+        const bounds = [...new Map(field.choices.map(entry => [entry.rank, entry])).values()]
+          .map(entry => ({text: label(entry), value: String(entry.rank)}));
+        field.min = select(field.name + ' minimum', bounds, box, 'Any');
+        field.max = select(field.name + ' maximum', bounds, box, 'Any');
+      }
     });
-    message.textContent = count
-      ? `${count} of ${rows.length} retained points shown. Original sweep totals are unchanged.`
-      : 'No retained point matches this combination. No verification result is available for this selection.';
+  }
+
+  const tableControls = group('Table display', controls);
+  const sort = select('Sort points by', [
+    {text: 'Retained order', value: 'original'},
+    {text: 'Point ID', value: 'id'},
+    {text: 'Verification outcome', value: 'status'},
+    ...fields.map((field, i) => ({text: field.name, value: 'field:' + i}))
+  ], tableControls);
+  const order = select('Point sort direction', [{text: 'Ascending', value: 'asc'}, {text: 'Descending', value: 'desc'}], tableControls);
+  const size = select('Points per page', [5, 10, 25, 50].map(n => ({text: String(n), value: String(n)}))
+    .concat({text: 'All', value: 'all'}), tableControls);
+  size.value = '10';
+  const previous = make('button', 'Previous page', tableControls);
+  const next = make('button', 'Next page', tableControls);
+  previous.type = next.type = 'button';
+  const paging = make('span', null, tableControls);
+
+  const projection = document.getElementById('sweep-projection');
+  const projectionControls = document.getElementById('sweep-projection-controls');
+  const projectionMessage = document.getElementById('sweep-projection-message');
+  const matrix = document.getElementById('sweep-matrix');
+  let axisX, axisY;
+  if (fields.length >= 2) {
+    const axes = fields.map((field, i) => ({text: field.name, value: String(i)}));
+    axisX = select('Horizontal parameter', axes, projectionControls);
+    axisY = select('Vertical parameter', axes, projectionControls);
+    const varying = fields.map((field, i) => i).filter(i => fields[i].choices.length > 1);
+    axisX.value = String(varying[0] ?? 0);
+    axisY.value = String(varying[1] ?? fields.findIndex((field, i) => i !== Number(axisX.value)));
+    projection.hidden = false;
+    const jump = make('button', 'Explore outcome matrix', tableControls);
+    jump.type = 'button';
+    jump.addEventListener('click', () => {
+      projection.open = true;
+      projection.scrollIntoView({block: 'start'});
+      axisX.focus({preventScroll: true});
+    });
+  }
+
+  const acceptedBy = (field, entry) => {
+    const exact = field.input.value;
+    const min = field.min?.value ?? '';
+    const max = field.max?.value ?? '';
+    if (exact === '' && min === '' && max === '') return true;
+    if (!entry || (exact !== '' && key(entry) !== key(field.choices[Number(exact)]))) return false;
+    return (min === '' || entry.rank >= Number(min)) && (max === '' || entry.rank <= Number(max));
   };
-  controls.addEventListener('change', update);
+  let matches = [], page = 0, invalidRanges = [];
+  const renderTable = () => {
+    const sorted = [...matches].sort((a, b) => {
+      let cmp = 0;
+      const selection = sort.value;
+      if (selection === 'original') cmp = a.index - b.index;
+      else if (selection === 'id') cmp = lexical(a.id, b.id);
+      else if (selection === 'status') cmp = lexical(a.status, b.status);
+      else {
+        const field = fields[Number(selection.split(':')[1])];
+        const va = a.values[field.name], vb = b.values[field.name];
+        // Missing effective values stay last in either direction.
+        if (!va || !vb) return va ? -1 : vb ? 1 : a.index - b.index;
+        cmp = (field.numeric ? va.rank - vb.rank : 0) || lexical(label(va), label(vb));
+      }
+      return (order.value === 'desc' ? -cmp : cmp) || a.index - b.index;
+    });
+    const limit = size.value === 'all' ? Math.max(1, sorted.length) : Number(size.value);
+    const pages = Math.ceil(sorted.length / limit);
+    page = Math.min(page, Math.max(0, pages - 1));
+    const first = page * limit;
+    const visible = sorted.slice(first, first + limit);
+    rows.forEach(row => { row.node.hidden = true; });
+    visible.forEach(row => { tbody.append(row.node); row.node.hidden = false; });
+    previous.disabled = page === 0;
+    next.disabled = page + 1 >= pages;
+    paging.textContent = pages ? `Page ${page + 1} of ${pages}` : 'No pages';
+    if (invalidRanges.length) {
+      message.textContent = 'Minimum exceeds maximum: ' + invalidRanges.join(', ') + '.';
+    } else if (sorted.length) {
+      message.textContent = `${sorted.length} of ${rows.length} retained points match. Showing ${first + 1}–${first + visible.length}. Original sweep totals are unchanged.`;
+    } else {
+      message.textContent = 'No retained point matches this combination. No verification result is available for this selection.';
+    }
+  };
+
+  const renderMatrix = () => {
+    matrix.replaceChildren();
+    if (!axisX) return;
+    if (axisX.value === axisY.value) {
+      projectionMessage.textContent = 'Choose two different effective parameters.';
+      return;
+    }
+    const x = fields[Number(axisX.value)], y = fields[Number(axisY.value)];
+    // Preserve the full retained coordinate domain, narrowed only by filters
+    // on the projected axes. Other filters affect membership of cells, not
+    // whether a coordinate existed in the original accepted catalog.
+    const xs = x.choices.filter(entry => acceptedBy(x, entry));
+    const ys = y.choices.filter(entry => acceptedBy(y, entry));
+    const cells = new Map();
+    const matching = new Set(matches);
+    let unplaced = 0;
+    rows.forEach(row => {
+      const a = row.values[x.name], b = row.values[y.name];
+      if (!a || !b) { unplaced++; return; }
+      const coordinate = JSON.stringify([key(a), key(b)]);
+      if (!cells.has(coordinate)) cells.set(coordinate, []);
+      cells.get(coordinate).push(row);
+    });
+    const note = `${unplaced} of ${rows.length} retained points lack one or both accepted coordinates and cannot be placed; see the results table.`;
+    if (!xs.length || !ys.length || invalidRanges.length) {
+      projectionMessage.textContent = 'No axis values available for this selection. ' + note;
+      return;
+    }
+    // A sparse 64-point sweep could have 64 x 64 visible axis values.
+    // Avoid constructing an arbitrarily large Cartesian DOM.
+    const maxCells = 256;
+    if (xs.length * ys.length > maxCells) {
+      projectionMessage.textContent = `Projection has ${xs.length * ys.length} cells; narrow the axis value/range filters or choose other axes (limit ${maxCells}). ` + note;
+      return;
+    }
+    projectionMessage.textContent = note + ' Cells list matching individual points, not interpolated or aggregated verdicts.';
+    const head = make('thead', null, matrix);
+    const header = make('tr', null, head);
+    const corner = make('th', y.name + ' ↓ / ' + x.name + ' →', header);
+    corner.scope = 'col';
+    xs.forEach(value => { make('th', label(value), header).scope = 'col'; });
+    const body = make('tbody', null, matrix);
+    ys.forEach(b => {
+      const tr = make('tr', null, body);
+      make('th', label(b), tr).scope = 'row';
+      xs.forEach(a => {
+        const cell = make('td', null, tr);
+        const original = cells.get(JSON.stringify([key(a), key(b)])) || [];
+        const current = original.filter(row => matching.has(row));
+        if (!original.length) {
+          cell.className = 'matrix-unrecorded';
+          cell.textContent = 'No accepted point';
+        } else if (!current.length) {
+          cell.className = 'matrix-filtered';
+          cell.textContent = `Filtered out (${original.length})`;
+        } else {
+          const outcomes = new Set(current.map(row => row.status));
+          cell.className = 'matrix-' + (outcomes.size === 1 ? current[0].status : 'mixed');
+          const list = make('ul', null, cell);
+          current.forEach(row => {
+            const item = make('li', null, list);
+            if (row.link) {
+              // Copy only the existing verified detail navigation. No URL
+              // is synthesized from filter input or from unverified values.
+              const link = row.link.cloneNode(false);
+              link.textContent = row.id;
+              item.append(link);
+              item.append(document.createTextNode(': ' + row.status));
+            } else item.textContent = row.id + ': ' + row.status;
+          });
+          if (current.length < original.length) make('small', `${original.length - current.length} filtered out`, cell);
+        }
+      });
+    });
+  };
+
+  const refresh = () => {
+    page = 0;
+    const query = search.value.trim().toLowerCase();
+    invalidRanges = fields.filter(field => field.min && field.min.value !== '' && field.max.value !== ''
+      && Number(field.min.value) > Number(field.max.value)).map(field => field.name);
+    const counts = fields.map(field => field.choices.map(() => 0));
+    matches = [];
+    rows.forEach(row => {
+      if ((status.value && row.status !== status.value) || (query && !row.search.includes(query))) return;
+      const failed = fields.map(field => !acceptedBy(field, row.values[field.name]));
+      const failures = failed.filter(Boolean).length;
+      if (failures === 0) matches.push(row);
+      // A facet's count ignores its own exact and range predicates but
+      // applies every other predicate, including search and outcome.
+      if (failures <= 1) fields.forEach((field, i) => {
+        const entry = row.values[field.name];
+        if (entry && (failures === 0 || failed[i])) counts[i][field.indexes.get(key(entry))]++;
+      });
+    });
+    fields.forEach((field, i) => field.choices.forEach((entry, j) => {
+      field.input.options[j + 1].textContent = label(entry) + ` (${counts[i][j]})`;
+    }));
+    renderTable();
+    renderMatrix();
+  };
+  search.addEventListener('input', refresh);
+  status.addEventListener('change', refresh);
+  fields.forEach(field => {
+    field.input.addEventListener('change', refresh);
+    field.min?.addEventListener('change', refresh);
+    field.max?.addEventListener('change', refresh);
+  });
+  [sort, order, size].forEach(input => input.addEventListener('change', () => { page = 0; renderTable(); }));
+  previous.addEventListener('click', () => { page--; renderTable(); });
+  next.addEventListener('click', () => { page++; renderTable(); });
+  axisX?.addEventListener('change', renderMatrix);
+  axisY?.addEventListener('change', renderMatrix);
   reset.addEventListener('click', () => {
-    status.value = '';
-    fields.forEach(({input}) => { input.value = ''; });
-    update();
+    search.value = status.value = '';
+    fields.forEach(field => {
+      field.input.value = '';
+      if (field.min) field.min.value = field.max.value = '';
+    });
+    refresh();
   });
   controls.hidden = false;
-  update();
+  refresh();
 })();
 """
 
@@ -500,6 +734,37 @@ def inspection_values(root, row):
     return {f'{namespace}.{name}': entry
             for namespace, entries in sorted(namespaces.items())
             for name, entry in sorted(entries.items())}
+
+
+def sweep_view_values(values_by_point):
+    """Minimal typed navigation index, with exact numeric ranks where comparable.
+
+    No floating-point conversion (or unit conversion) is done by the browser.
+    Distinct literal arguments retain their exact identities, even when their
+    numeric ranks are equal. Missing inspections remain empty dictionaries.
+    """
+    from decimal import DecimalException
+
+    values = [{name: {'type': entry['type'], 'argument': entry['argument'],
+                      'unit': entry.get('unit', '')}
+               for name, entry in point.items()} for point in values_by_point]
+    for name in sorted({name for point in values for name in point}):
+        entries = [point[name] for point in values if name in point]
+        declarations = {(entry['type'], entry['unit']) for entry in entries}
+        if len(declarations) != 1 or entries[0]['type'] not in ('integer', 'number'):
+            continue
+        try:
+            decimals = [Decimal(entry['argument']) for entry in entries]
+            if not all(value.is_finite() for value in decimals):
+                continue
+            ranks = {value: i for i, value in enumerate(sorted(set(decimals)))}
+        except DecimalException:
+            # The validated literal remains available for exact selection.
+            # Do not present an unrepresentable numeric ordering.
+            continue
+        for entry, value in zip(entries, decimals):
+            entry['rank'] = ranks[value]
+    return values
 
 
 def sweep_page(plan, result, values_by_point, manifest_digest, interactive):
@@ -521,6 +786,8 @@ def sweep_page(plan, result, values_by_point, manifest_digest, interactive):
     def typed_value(entry):
         return entry['type'] + ': ' + json_text(entry['argument'])
 
+    view_values = sweep_view_values(values_by_point)
+
     csp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
     if interactive:
         sha = base64.b64encode(hashlib.sha256(SWEEP_VIEW_SCRIPT.encode('utf-8')).digest()).decode('ascii')
@@ -535,8 +802,21 @@ h1,h2{line-height:1.25}a{color:#174e83}code,td,pre{overflow-wrap:anywhere}
 .scroll{overflow:auto}table{border-collapse:collapse;font-size:.88rem;width:100%}td,th{padding:.5rem;border:1px solid #c8d2dc;text-align:left;vertical-align:top}th{background:#e5edf5}
 .status{font-weight:bold}.passed{color:#18633b}.failed,.error,.timeout,.interrupted{color:#913814}
 pre{white-space:pre-wrap;background:#eef2f6;padding:.5rem}
-#sweep-controls:not([hidden]){display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;margin:1rem 0}
-select,button{font:inherit;max-width:100%}label{max-width:100%}
+#sweep-controls fieldset{margin:.75rem 0;padding:.85rem;border:1px solid #c8d2dc;border-radius:.35rem;min-width:0}
+#sweep-controls legend{font-weight:bold;padding:0 .4rem}
+#sweep-controls label,#sweep-projection-controls label{display:inline-flex;flex-direction:column;gap:.2rem;margin:.25rem .65rem .25rem 0;max-width:100%;font-size:.9rem}
+select,input,button{font:inherit;max-width:100%;padding:.28rem .4rem}button{cursor:pointer;margin:.25rem .4rem .25rem 0}button:disabled{cursor:default}
+.facet-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.65rem}
+.facet{padding:.5rem;border:1px solid #dce5ed;border-radius:.3rem;min-width:0}
+.facet label{width:100%;margin-right:0!important}.facet select{width:100%}
+#sweep-projection{margin:1.75rem 0;padding:.75rem;border:1px solid #c8d2dc;border-radius:.35rem}
+#sweep-projection summary{font-weight:bold;cursor:pointer}
+#sweep-matrix{width:auto;min-width:100%}#sweep-matrix td{min-width:7rem}
+#sweep-matrix td ul{margin:0;padding-left:1.15rem}#sweep-matrix td small{display:block;margin-top:.4rem}
+.matrix-passed{background:#e5f4e8}.matrix-failed{background:#fce5de}
+.matrix-error,.matrix-timeout,.matrix-interrupted{background:#f8edcc}
+.matrix-not-run{background:#e7edf4}.matrix-mixed{background:#f1e7fa}
+.matrix-unrecorded{background:#f4f5f6;color:#4a5664}.matrix-filtered{background:#fff;color:#5a6674}
 [hidden]{display:none!important}</style></head><body>
 <h1>Vigilia parameter sweep</h1>
 <p>Read-only publication of an independently validated retained sweep. Each point has its own native verification identity. This is not a merged assertion report, signature authentication, or proof of coverage of untested configurations.</p>''',
@@ -550,13 +830,13 @@ select,button{font:inherit;max-width:100%}label{max-width:100%}
            '<h2>Retained parameter configurations</h2>',
            '<p>Requested values are the input arguments; effective values come from accepted typed inspections, including defaults. An inspection alone is not evidence that the application ran or honored those values.</p>']
     if interactive:
-        out.append('<p>Filter exact recorded typed values and outcomes. Filters never execute the application or change the original results.</p>'
+        out.append('<p>Search, filter, sort and page through exact retained configurations. Filters never execute the application or change the original results.</p>'
                    '<div id="sweep-controls" role="group" aria-label="Retained point filters" hidden></div>'
-                   '<p id="sweep-matches" role="status"></p><noscript>All retained points are shown; JavaScript is needed only for filtering.</noscript>')
+                   '<p id="sweep-matches" role="status"></p><noscript>All retained points are shown; JavaScript is needed only for interactive navigation and the outcome matrix.</noscript>')
     out.append('<div class="scroll"><table><thead><tr><th scope="col">Point</th><th scope="col">Requested overrides</th>'
                '<th scope="col">Effective typed values (inspection)</th><th scope="col">Inspection</th>'
-               '<th scope="col">Verification</th><th scope="col">Identities and details</th></tr></thead><tbody>')
-    for row, values in zip(result['points'], values_by_point):
+               '<th scope="col">Verification</th><th scope="col">Identities and details</th></tr></thead><tbody id="sweep-points">')
+    for row, values, view in zip(result['points'], values_by_point, view_values):
         labels = {name: typed_value(entry) for name, entry in values.items()}
         requested = '<br>'.join(esc(name) + ' = <code>' + esc(json_text(value)) + '</code>'
                                 for name, value in row['parameters'].items())
@@ -572,12 +852,20 @@ select,button{font:inherit;max-width:100%}label{max-width:100%}
             identity += f'<a href="points/{row["id"]}/index.html">Processing evidence</a>'
         else:
             identity += 'No verified processing result'
-        out.append(f'<tr data-status="{esc(row["status"])}" data-values="{esc(json_text(labels))}">'
+        out.append(f'<tr data-status="{esc(row["status"])}" data-values="{esc(json_text(view))}">'
                    f'<th scope="row">{esc(row["id"])}</th><td>{requested}</td><td>{effective}</td>'
                    f'<td>{esc(row["inspection_status"])}<br>Exit: {exit_text(row["inspection_exit"])}</td>'
                    f'<td><span class="status {esc(row["status"])}">{esc(row["status"])}</span>'
                    f'<br>Exit: {exit_text(row["execution_exit"])}</td><td>{identity}</td></tr>')
-    out.append('</tbody></table></div><footer><p>Only retained previews are published. Review content before distribution; the original sweep evidence remains authoritative.</p></footer>')
+    out.append('</tbody></table></div>')
+    if interactive:
+        out.append('<details id="sweep-projection" hidden><summary>Two-parameter outcome matrix</summary>'
+                   '<p>Choose two effective parameter axes. Cells show individual retained points with both accepted coordinates. '
+                   'A missing coordinate is not a verified outcome; a filtered-out coordinate remains in the retained catalog. '
+                   'Unplaced points remain visible in the results table.</p>'
+                   '<div id="sweep-projection-controls"></div><p id="sweep-projection-message" aria-live="polite"></p>'
+                   '<div class="scroll"><table id="sweep-matrix" aria-label="Parameter outcome matrix"></table></div></details>')
+    out.append('<footer><p>Only retained previews are published. Review content before distribution; the original sweep evidence remains authoritative.</p></footer>')
     if interactive:
         out.append('<script>' + SWEEP_VIEW_SCRIPT + '</script>')
     out.append('</body></html>\n')
