@@ -1243,9 +1243,67 @@ The [signal example](tutorials/signal-processing-verification.md#optional-parame
 includes a two-point plan. The same operations are exposed through the source
 `automation-workflow test` target (`parameter_sweep_plan`,
 `parameter_sweep_run`, `parameter_sweep_validate`), with help, completion,
-literal dry-run and native exit propagation. D11 will consume this portable
+literal dry-run and native exit propagation. D11 consumes this portable
 aggregate for comparative publications and retained parameter navigation;
 D12 remains a separate authorized live execution design.
+
+### 5.19. D11: interactive selection of retained parameter configurations
+
+A sweep publication is a new presentation, not a new verification or
+combined native report. `vigilia-sweep publish` independently validates the
+finalized sweep and its linked native evidence before generating a page.
+It can publish a valid failed, refused or interrupted sweep, without
+turning its nonpassing outcome into a passing quality gate.
+
+```bash
+vigilia-sweep publish sweep-results --output-directory sweep-publication --interactive
+vigilia-validate-publication sweep-publication
+vigilia-validate-publication sweep-publication --package sweep-publication.zip
+```
+
+All planned points remain visible in the static table. The original totals,
+inspection gate, module, mismatch policy, sweep exit status and SHA-256 of
+the source sweep manifest are shown independently of interactive filters.
+For every point the page distinguishes requested literal overrides, effective
+typed values from an accepted inspection (including unchanged defaults),
+inspection status, verification outcome and the available parameter-set and
+native run identities. An inspection is not proof of execution or application
+behaviour. A point without an accepted inspection has no effective values
+to select. Only verified passes and verified mismatches link to independent
+native processing pages, including their exact consumed benchmarks and
+retained observed artifacts. Missing, errored, timed-out, interrupted and
+not-run points are not credited with verification.
+
+The optional `--interactive` mode adds exact discrete selectors for effective
+typed values and recorded outcomes, together with a reset button. All selectors
+combine by AND. Values are matched by type and recorded canonical argument,
+not floating-point browser conversions. A combination absent from the retained
+points explicitly has no retained result: no interpolation, nearest-neighbour
+fallback, new simulation, reference adoption or comparator re-evaluation is
+performed. Filters never alter the source totals or the recorded verdict.
+The native detail pages reuse the D7 publisher and its browser-local controls;
+`--media-assets` optionally copies supported media into those pages' local
+asset directories. No cross-point resampling or overlay is implied.
+
+The output has a new overview `index.html`, separate
+`points/POINT_ID/index.html` pages (with optional media sidecars) for verified
+points, and a publication manifest. The overview remains navigable with
+JavaScript disabled. The fixed script is authorized by its CSP hash. There
+are no forms, network requests, configuration loading, or application
+invocations. The publisher checks the source evidence again after rendering,
+refuses existing output or nested native/sweep evidence destinations, and
+removes its own new output on failure. As with other publications, use a
+quiescent retained source; these checks are not a concurrent-write sandbox.
+The publication manifest is separate from the sweep seal and is not an
+authentication or quality gate. Review parameter values and artifacts before
+sharing; publication is not access control.
+
+The same operation is available as
+`automation-workflow documentation publication_sweep` (see the
+[publication guide](vigilia-processing-publication.md#interactive-sweep-publication-d11)).
+The [optional signal exercise](tutorials/signal-processing-verification.md#optional-explore-retained-sweep-results-d11)
+uses the two already retained sweeps. Browser-triggered execution, if desired,
+requires the distinct D12 authorized execution contract.
 
 ## 6. Implementation roadmap D0–D12
 
@@ -1308,6 +1366,12 @@ tutorials, a complete signal tutorial through its configured workflow, and
 smoke). Their marked Markdown remains the executable source of truth. See the
 [tutorial launcher guide](tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow) and
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
+
+D10c passed 40 focused tests, 12 workflow adapter tests, installed
+configuration integration and the tutorial inventories. The sweep-output guard
+correction at `bc20633` passed all six sweep tests, both native sweep/override
+integration tests and the smoke profile. D11 extends publication only, without
+changing the parameter identity or native execution contract.
 
 D10b passed all 35 focused processing/publication tests, all 21 run metadata tests,
 three native signal integration tests, eight tutorial inventories and installation.

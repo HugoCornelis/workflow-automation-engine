@@ -114,6 +114,7 @@ inspection: configuration loading is not a security sandbox.
 | `publication_verification` | Publish existing native verification evidence, including valid failed runs. |
 | `publication_combined` | Publish existing reference and observed artifacts in one D7 page. |
 | `publication_dossier` | Generate a selected specification manual and a processing publication under one index. |
+| `publication_sweep` | Publish an overview of finalized parameter sweep evidence and individual verified processing pages. |
 | `publication_validate` | Independently validate a portable publication inventory and ordinary local HTML links. |
 | `publication_package` | Validate and write a new ZIP archive of the publication. |
 | `publication_show` | Open an existing `index.html` with `xdg-open`. |
@@ -124,8 +125,8 @@ path with an existing parent, whereas `publication_show`,
 manual uses `--html-output-directory` and a temporary, separate inspection
 report; it does not overwrite the project's default HTML or report directories.
 Explicit `--reporting-directory` now takes precedence over a configured default.
-The workflow helper also refuses output below an identifiable native report or
-sealed evidence directory, including for manual and selection operations.
+The workflow helper also refuses output below identifiable native or sweep
+evidence directories, including for manual and selection operations.
 
 For example, after deriving reference artifacts and verifying the signal example
 in a workspace, run the following from the engine checkout:
@@ -453,9 +454,9 @@ its inventory is not a content sanitizer or signature authentication mechanism.
 
 The controls are transient presentation state. D9c adds optional, typed initial
 defaults and retains the profile in the publication. They do not declare or bind
-application parameters. D10c supports bounded native parameter sweeps, while
-comparative publication and authorized browser-initiated execution remain
-separate D11 and D12 increments.
+application parameters. D10c supports bounded native parameter sweeps; D11
+adds comparative retained-point publication. Authorized browser-initiated
+execution remains a separate D12 increment.
 
 ### Acceptance checks
 
@@ -702,3 +703,67 @@ publication workflows can publish each sealed native report individually from
 Publish into a new directory **outside** the sweep so its retained inventory
 remains valid. No aggregate navigation or browser-triggered execution is
 introduced in D10c. See the [declarative sweep contract](vigilia-processing-pipelines.md#518-d10c-bounded-declarative-parameter-sweeps).
+
+
+## Interactive sweep publication (D11)
+
+Publish a finalized sweep outside its evidence directory, with optional
+browser-local controls. No project configuration, live specification or
+reference tree is required, even for a relocated sweep.
+
+```bash
+vigilia-sweep publish sweep-results --output-directory sweep-publication --interactive
+vigilia-validate-publication sweep-publication
+vigilia-validate-publication sweep-publication --package sweep-publication.zip
+xdg-open sweep-publication/index.html
+```
+
+Use the equivalent source automation operations from the checkout (relative
+paths are resolved against `--workspace`):
+
+```bash
+automation-workflow documentation publication_sweep -- \
+    --workspace /path/to/retained-workspace --sweep sweep-results \
+    --output-directory sweep-publication --interactive
+automation-workflow documentation publication_validate -- \
+    --workspace /path/to/retained-workspace --output-directory sweep-publication
+automation-workflow documentation publication_package -- \
+    --workspace /path/to/retained-workspace --output-directory sweep-publication \
+    --archive sweep-publication.zip
+automation-workflow documentation publication_show -- \
+    --workspace /path/to/retained-workspace --output-directory sweep-publication
+```
+
+`publication_sweep` accepts `--media-assets` to include retained video/audio
+and raster media in each verified point's detail page. It does not accept
+specification selectors, reference substitutions, `--trusted`, or invocation
+parameter overrides. The input is the complete, independently validated
+aggregate and the page always includes every planned point. Default output is
+static; `--interactive` adds exact value and outcome filters and the existing
+detail-page presentation controls. It does not open a browser implicitly.
+The configured workflow supports help, completion and literal dry-run.
+
+Try selecting a typed application parameter and a typed processing parameter
+together. The choices reflect the accepted inspections, not an arbitrary
+slider range; an unrecorded combination shows an explicit absence of a retained
+result. A point can have accepted values but be unexecuted or unverified.
+Inspect its distinct inspection and verification statuses. Only verified
+passes or mismatches have a processing detail link. Reset restores all rows.
+The fixed original totals never change. Select a detail page to inspect its
+own run ID, processing artifacts and consumed benchmarks; use its back link
+to return to the overview.
+
+Publication of an intact failed or refused sweep can succeed; use
+`vigilia-sweep validate sweep-results --require-pass` separately to enforce
+the all-points quality gate. The portable publication manifest does not replace
+the source sweep manifest or authenticate it. Retained artifacts and values can
+contain sensitive information. See the [D11 contract](vigilia-processing-pipelines.md#519-d11-interactive-selection-of-retained-parameter-configurations).
+
+Optional browser regression (using the browser environment described above):
+
+```bash
+unset WV_PUBLICATION_CHROMIUM
+WV_PUBLICATION_BROWSER=1 "$HOME/.venvs/vigilia-browser/bin/python" \
+    ci/tests/test-vigilia-processing.py \
+    SweepTests.test_sweep_publication_retained_values_and_static_fallback
+```

@@ -466,8 +466,57 @@ automation-workflow test parameter_sweep_run "$work/signal/sweep.json" -- \
 automation-workflow test parameter_sweep_validate "$work/workflow-sweep" -- --require-pass
 ```
 
-The sweep does not (yet) publish an aggregate interactive page. The next phase
-will make it possible to navigate the different *retained* verified parameter
-configurations without rerunning the tested application. See the
-[parameter sweep contract](../vigilia-processing-pipelines.md#518-d10c-bounded-declarative-parameter-sweeps)
+See the [parameter sweep contract](../vigilia-processing-pipelines.md#518-d10c-bounded-declarative-parameter-sweeps)
 for Cartesian axes, execution limits and evidence semantics.
+
+## Optional: explore retained sweep results (D11)
+
+Continue after the optional D10c exercise, with `$work/sweep` and
+`$work/sweep-fault` already finalized. The next commands read those results;
+they do not start the signal application or generate reference artifacts.
+
+```bash
+vigilia-sweep publish "$work/sweep" --output-directory "$work/sweep-publication" --interactive
+vigilia-sweep publish "$work/sweep-fault" --output-directory "$work/fault-publication" --interactive
+vigilia-validate-publication "$work/sweep-publication"
+vigilia-validate-publication "$work/fault-publication"
+xdg-open "$work/sweep-publication/index.html"
+```
+
+1. Observe the two original passing outcomes and their distinct native run
+   and parameter-set identities.
+2. Select `application.amplitude` with the recorded value 1 (the unit
+   amplitude point). Select `processing.histogram-bins` with value 4.
+   Open its **Processing evidence** link and inspect the waveform, spectrum,
+   statistics, exact consumed benchmarks and checkpoint verdicts.
+3. Return to the overview. Select amplitude 1 together with eight histogram
+   bins. These values occurred separately but that combination was not a
+   sweep point. The page explicitly shows no retained matching result.
+   It does not launch a new verification or borrow a result from another set.
+4. Reset the filters and examine the half-amplitude configuration.
+5. Open `$work/fault-publication/index.html`. Both fault points have
+   independently verified mismatches. Filtering does not change the original
+   failed outcomes.
+
+The same publication is available through the documentation target
+(from the repository checkout), using a new destination:
+
+```bash
+cd "$repository"
+automation-workflow documentation publication_sweep --help
+automation-workflow documentation publication_sweep --dry-run -- \
+    --sweep "$work/sweep" --output-directory "$work/workflow-sweep-publication" --interactive
+automation-workflow documentation publication_sweep -- \
+    --sweep "$work/sweep" --output-directory "$work/workflow-sweep-publication" --interactive
+automation-workflow documentation publication_package -- \
+    --output-directory "$work/workflow-sweep-publication" --archive "$work/sweep-publication.zip"
+automation-workflow documentation publication_show -- \
+    --output-directory "$work/workflow-sweep-publication"
+vigilia-sweep validate "$work/sweep" --require-pass
+```
+
+These optional exercises are outside the four default launcher stages, so
+the short tutorial remains unchanged. See the
+[publication contract](../vigilia-processing-publication.md#interactive-sweep-publication-d11)
+for the difference between selecting retained results and authorized new
+application execution.
