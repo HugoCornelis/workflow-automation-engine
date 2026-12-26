@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Plan, execute and independently validate bounded indexed Vigilia sweeps."""
+"""Plan, execute, validate and publish bounded indexed Vigilia sweeps."""
 
 import argparse
+import json
 from collections import Counter
 from decimal import Decimal
 from itertools import product
@@ -297,12 +298,13 @@ def fresh_rows(points):
                  execution_exit=None, status='not-run', run_id=None) for point in points]
 
 
-def protected_evidence_directory(directory):
-    def present(path):
-        return path.exists() or path.is_symlink()
+def present(path):
+    return path.exists() or path.is_symlink()
 
-    # Unambiguous native and aggregate evidence markers take precedence.
-    if any(present(directory / marker) for marker in ('run.json', MANIFEST, EVIDENCE['MANIFEST'])):
+
+def protected_sweep_directory(directory):
+    # Unambiguous aggregate evidence markers take precedence.
+    if present(directory / MANIFEST):
         return True
     # The runner creates this layout before invoking any native commands;
     # protect interrupted/unfinalized sweeps as well as finalized ones.
@@ -319,6 +321,11 @@ def protected_evidence_directory(directory):
         except INVALID + (RecursionError,):
             return True
     return False
+
+
+def protected_evidence_directory(directory):
+    return (any(present(directory / marker) for marker in ('run.json', EVIDENCE['MANIFEST']))
+            or protected_sweep_directory(directory))
 
 
 def execute(plan, workspace, root, runner=invoke):
@@ -425,6 +432,213 @@ def validate(root):
     return result
 
 
+# The only executable content in the aggregate page is this fixed script.
+# All evidence values are escaped HTML/JSON data, not code or selectors.
+SWEEP_VIEW_SCRIPT = r"""(() => {
+  'use strict';
+  const rows = [...document.querySelectorAll('tbody tr[data-values]')];
+  const controls = document.getElementById('sweep-controls');
+  const message = document.getElementById('sweep-matches');
+  const values = rows.map(row => JSON.parse(row.dataset.values));
+  const names = [...new Set(values.flatMap(value => Object.keys(value)))].sort();
+  const select = (name, choices) => {
+    const label = document.createElement('label');
+    label.textContent = name + ' ';
+    const input = document.createElement('select');
+    input.setAttribute('aria-label', name);
+    input.append(new Option('All', ''));
+    choices.forEach((value, i) => input.append(new Option(value, String(i))));
+    label.append(input);
+    controls.append(label);
+    return input;
+  };
+  const statuses = [...new Set(rows.map(row => row.dataset.status))];
+  const status = select('Verification outcome', statuses);
+  const fields = names.map(name => {
+    const choices = [...new Set(values.filter(value => Object.hasOwn(value, name))
+      .map(value => value[name]))];
+    return {name, choices, input: select(name, choices)};
+  });
+  const reset = document.createElement('button');
+  reset.type = 'button';
+  reset.textContent = 'Reset filters';
+  controls.append(reset);
+  const update = () => {
+    let count = 0;
+    rows.forEach((row, i) => {
+      const match = (status.value === '' || statuses[Number(status.value)] === row.dataset.status)
+        && fields.every(({name, choices, input}) => input.value === ''
+            || values[i][name] === choices[Number(input.value)]);
+      row.hidden = !match;
+      if (match) count++;
+    });
+    message.textContent = count
+      ? `${count} of ${rows.length} retained points shown. Original sweep totals are unchanged.`
+      : 'No retained point matches this combination. No verification result is available for this selection.';
+  };
+  controls.addEventListener('change', update);
+  reset.addEventListener('click', () => {
+    status.value = '';
+    fields.forEach(({input}) => { input.value = ''; });
+    update();
+  });
+  controls.hidden = false;
+  update();
+})();
+"""
+
+
+def inspection_values(root, row):
+    """Effective typed declarations only for independently accepted inspections."""
+    if row['accepted'] is None:
+        return {}
+    inventory = read_json(root / 'inspection' / row['id'] / 'processing-parameters.json')
+    namespaces = dict(inventory['cases'][0]['parameters'])
+    if inventory['commands']:
+        namespaces.update(inventory['commands'][0]['parameters'])
+    return {f'{namespace}.{name}': entry
+            for namespace, entries in sorted(namespaces.items())
+            for name, entry in sorted(entries.items())}
+
+
+def sweep_page(plan, result, values_by_point, manifest_digest, interactive):
+    import base64
+    import hashlib
+    from html import escape
+
+    def esc(value):
+        return escape(str(value), quote=True)
+
+    def json_text(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+    def exit_text(value):
+        return 'not attempted' if value is None else esc(value)
+
+    # A selector label identifies a canonical typed argument. Including the
+    # type distinguishes, for example, the number 1 from an enum value "1".
+    def typed_value(entry):
+        return entry['type'] + ': ' + json_text(entry['argument'])
+
+    csp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    if interactive:
+        sha = base64.b64encode(hashlib.sha256(SWEEP_VIEW_SCRIPT.encode('utf-8')).digest()).decode('ascii')
+        csp += f"; script-src 'sha256-{sha}'"
+    out = ['''<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+''', f'<meta http-equiv="Content-Security-Policy" content="{csp}">',
+           '''<title>Vigilia parameter sweep</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:1250px;margin:2rem auto;padding:0 1rem;color:#17283b}
+h1,h2{line-height:1.25}a{color:#174e83}code,td,pre{overflow-wrap:anywhere}
+.scroll{overflow:auto}table{border-collapse:collapse;font-size:.88rem;width:100%}td,th{padding:.5rem;border:1px solid #c8d2dc;text-align:left;vertical-align:top}th{background:#e5edf5}
+.status{font-weight:bold}.passed{color:#18633b}.failed,.error,.timeout,.interrupted{color:#913814}
+pre{white-space:pre-wrap;background:#eef2f6;padding:.5rem}
+#sweep-controls:not([hidden]){display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;margin:1rem 0}
+select,button{font:inherit;max-width:100%}label{max-width:100%}
+[hidden]{display:none!important}</style></head><body>
+<h1>Vigilia parameter sweep</h1>
+<p>Read-only publication of an independently validated retained sweep. Each point has its own native verification identity. This is not a merged assertion report, signature authentication, or proof of coverage of untested configurations.</p>''',
+           '<p>Module: <code>' + esc(plan['module']) + '</code> · Inspection gate: <strong>'
+           + esc(result['inspection_gate']) + '</strong> · Sweep exit code: ' + esc(result['exit_code']) + '</p>',
+           '<p>On mismatch: ' + esc(plan.get('on_mismatch', 'continue')) + '</p>',
+           '<p>Source sweep manifest SHA-256: <code>' + esc(manifest_digest) + '</code></p>',
+           '<h2>Original sweep totals</h2><p id="sweep-totals">' +
+           ' · '.join(esc(f'{name}: {count}') for name, count in result['counts'].items()) + '</p>',
+           '<p>Inspections: ' + ' · '.join(esc(f'{name}: {count}') for name, count in result['inspection_counts'].items()) + '</p>',
+           '<h2>Retained parameter configurations</h2>',
+           '<p>Requested values are the input arguments; effective values come from accepted typed inspections, including defaults. An inspection alone is not evidence that the application ran or honored those values.</p>']
+    if interactive:
+        out.append('<p>Filter exact recorded typed values and outcomes. Filters never execute the application or change the original results.</p>'
+                   '<div id="sweep-controls" role="group" aria-label="Retained point filters" hidden></div>'
+                   '<p id="sweep-matches" role="status"></p><noscript>All retained points are shown; JavaScript is needed only for filtering.</noscript>')
+    out.append('<div class="scroll"><table><thead><tr><th scope="col">Point</th><th scope="col">Requested overrides</th>'
+               '<th scope="col">Effective typed values (inspection)</th><th scope="col">Inspection</th>'
+               '<th scope="col">Verification</th><th scope="col">Identities and details</th></tr></thead><tbody>')
+    for row, values in zip(result['points'], values_by_point):
+        labels = {name: typed_value(entry) for name, entry in values.items()}
+        requested = '<br>'.join(esc(name) + ' = <code>' + esc(json_text(value)) + '</code>'
+                                for name, value in row['parameters'].items())
+        effective = '<br>'.join(esc(name) + ' = <code>' + esc(labels[name]) + '</code>' +
+                                (' ' + esc(entry['unit']) if entry.get('unit') else '')
+                                for name, entry in values.items()) or 'No accepted inspection'
+        accepted = row['accepted']
+        identity = ('Case: <code>' + esc(accepted['case']) + '</code><br>Parameter set: <code>' +
+                    esc(accepted['parameter_set_id']) + '</code><br>' if accepted else '')
+        if row['run_id'] is not None:
+            identity += 'Native run: <code>' + esc(row['run_id']) + '</code><br>'
+        if row['status'] in ('passed', 'failed'):
+            identity += f'<a href="points/{row["id"]}/index.html">Processing evidence</a>'
+        else:
+            identity += 'No verified processing result'
+        out.append(f'<tr data-status="{esc(row["status"])}" data-values="{esc(json_text(labels))}">'
+                   f'<th scope="row">{esc(row["id"])}</th><td>{requested}</td><td>{effective}</td>'
+                   f'<td>{esc(row["inspection_status"])}<br>Exit: {exit_text(row["inspection_exit"])}</td>'
+                   f'<td><span class="status {esc(row["status"])}">{esc(row["status"])}</span>'
+                   f'<br>Exit: {exit_text(row["execution_exit"])}</td><td>{identity}</td></tr>')
+    out.append('</tbody></table></div><footer><p>Only retained previews are published. Review content before distribution; the original sweep evidence remains authoritative.</p></footer>')
+    if interactive:
+        out.append('<script>' + SWEEP_VIEW_SCRIPT + '</script>')
+    out.append('</body></html>\n')
+    return ''.join(out)
+
+
+def publish(root, output, interactive=False, media_assets=False):
+    """Publish a validated aggregate without starting native or project code."""
+    import hashlib
+    import shutil
+    publisher = runpy.run_path(str(BIN / 'vigilia-publish-processing'))
+    publication = publisher['PUBLICATION']
+    root = root.resolve(strict=True)
+    require(not output.is_symlink(), 'publication directory must not be a symlink')
+    output = output.parent.resolve(strict=True) / output.name
+    require(not output.exists() and not output.is_relative_to(root),
+            'publication directory must be new and outside sweep evidence')
+    for parent in output.parents:
+        require(not protected_evidence_directory(parent),
+                f'publication output would modify existing evidence: {parent}')
+    read_json(root / MANIFEST)
+    source_bytes = (root / MANIFEST).read_bytes()
+    result = validate(root)
+    plan = read_json(root / 'plan.json', MAX_PLAN_BYTES)
+    values = [inspection_values(root, row) for row in result['points']]
+    digest = hashlib.sha256(source_bytes).hexdigest()
+    output.mkdir()
+    try:
+        # Only independently verified pass/mismatch points get native
+        # processing pages. Partial/error reports never earn a detail link.
+        for row in result['points']:
+            if row['status'] not in ('passed', 'failed'):
+                continue
+            run, cases = publisher['observed_cases'](root / 'runs' / row['id'],
+                                                     plan.get('require_snapshots', False))
+            case = row['accepted']['case']
+            require(set(cases) == {case} and run['run_id'] == row['run_id']
+                    and cases[case].assertion['status'] == row['status'],
+                    'native publication identity or verdict differs from sweep')
+            destination = output / 'points' / row['id']
+            destination.mkdir(parents=True)
+            page = publisher['render'](run, {}, cases, [case], {},
+                publisher['Assets'](destination) if media_assets else None, interactive,
+                back_href='../../index.html')
+            (destination / 'index.html').write_text(page, encoding='utf-8')
+        (output / 'index.html').write_text(
+            sweep_page(plan, result, values, digest, interactive), encoding='utf-8')
+        # Reconcile the complete source again after reading artifacts. Do not
+        # publish if the retained inventory changed during rendering.
+        require(validate(root) == result and (root / MANIFEST).read_bytes() == source_bytes,
+                'sweep evidence changed while publishing')
+        publication['create_manifest'](output)
+        publication['validate'](output)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    print(f'Published {len(result["points"])} retained sweep point(s): {output / "index.html"}')
+    import shlex
+    print('xdg-open ' + shlex.quote(str(output / 'index.html')))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='operation', required=True)
@@ -438,8 +652,15 @@ def main(argv=None):
     verify = commands.add_parser('validate', help='validate an existing retained sweep without application execution')
     verify.add_argument('directory', type=Path)
     verify.add_argument('--require-pass', action='store_true', help='also require every planned point to pass')
+    publication = commands.add_parser('publish', help='publish retained sweep results without execution')
+    publication.add_argument('directory', type=Path, help='validated sweep evidence directory')
+    publication.add_argument('--output-directory', type=Path, required=True, help='new portable publication directory')
+    publication.add_argument('--interactive', action='store_true', help='enable exact retained-value filters and detail controls')
+    publication.add_argument('--media-assets', action='store_true', help='include retained raster, video and audio assets')
     args = parser.parse_args(argv)
     try:
+        if args.operation == 'publish':
+            return publish(args.directory, args.output_directory.absolute(), args.interactive, args.media_assets)
         if args.operation == 'validate':
             result = validate(args.directory.absolute())
             print(f"Valid sweep evidence (unsigned): inspection {result['inspection_gate']}; {result['counts']}")

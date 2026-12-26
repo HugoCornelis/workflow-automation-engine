@@ -4,17 +4,18 @@ command_tests:
   - description: Help page of vigilia-sweep
     exit_code: 0
     read: |
-      usage: vigilia-sweep [-h] {plan,run,validate} ...
+      usage: vigilia-sweep [-h] {plan,run,validate,publish} ...
 
-      Plan, execute and independently validate bounded indexed Vigilia sweeps.
+      Plan, execute, validate and publish bounded indexed Vigilia sweeps.
 
       positional arguments:
-        {plan,run,validate}
-          plan               expand a declarative plan without execution
-          run                inspect and execute a trusted sweep
-          validate           validate an existing retained sweep without application
-                             execution
+        {plan,run,validate,publish}
+          plan                expand a declarative plan without execution
+          run                 inspect and execute a trusted sweep
+          validate            validate an existing retained sweep without
+                              application execution
+          publish             publish retained sweep results without execution
 
       options:
-        -h, --help           show this help message and exit
+        -h, --help            show this help message and exit
 description: Help page of vigilia-sweep

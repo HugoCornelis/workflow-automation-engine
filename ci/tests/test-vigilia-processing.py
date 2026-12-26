@@ -1620,7 +1620,7 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("default-src 'none'; img-src data:", page)
 
 
-    def interactive_browser(self, output, exercise, media=False):
+    def interactive_browser(self, output, exercise, media=False, local=False):
         """Optional browser checks without adding a browser dependency to CI."""
         if os.environ.get('WV_PUBLICATION_BROWSER') != '1':
             return
@@ -1640,7 +1640,7 @@ class PublicationTests(unittest.TestCase):
                     request.abort()
                 page.route('http://**/*', route)
                 page.route('https://**/*', route)
-                if media and os.environ.get('WV_PUBLICATION_BROWSER_LOCAL_MEDIA') == '1':
+                if local or (media and os.environ.get('WV_PUBLICATION_BROWSER_LOCAL_MEDIA') == '1'):
                     page.goto((output / 'index.html').resolve().as_uri())
                 else:
                     document = (output / 'index.html').read_text()
@@ -2163,10 +2163,10 @@ class SweepTests(unittest.TestCase):
             path.write_text('{"schema_version":1,"schema_version":1,"module":"m","axes":{"processing.x":["1"]}}')
             self.assertNotEqual(run([ROOT / 'bin/vigilia-sweep', 'plan', path]).returncode, 0)
 
-    def fixture(self, root, value, mismatch=False):
+    def fixture(self, root, value, mismatch=False, extra_overrides=()):
         root.mkdir()
         f, _, application = ParameterOverrideTests().fixture(root)
-        overrides = [f'processing.count={value}']
+        overrides = [f'processing.count={value}', *extra_overrides]
         f.offline(derive=True, application=application, overrides=overrides)
         if mismatch:
             f.observed.write_text('different\n')
@@ -2347,6 +2347,143 @@ class SweepTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'existing evidence'):
                 self.sweep['execute'](plan, root, unsafe / 'nested', unexpected)
             self.assertFalse((unsafe / 'nested').exists())
+
+    def test_sweep_publication_retained_values_and_static_fallback(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            literal = 'µV </script><script>alert(1)</script> & "literal"'
+            extras = ['application.amplitude=0.5', 'processing.label=' + literal]
+            fixtures = {'case-1': self.fixture(root / 'fixture-1', '3'),
+                        'case-2': self.fixture(root / 'fixture-2', '4', mismatch=True, extra_overrides=extras),
+                        'case-3': self.fixture(root / 'fixture-3', '5')}
+            plan = self.plan('3', '4', '5', on_mismatch='stop')
+            plan['sets'][1]['parameters'].update(dict(x.split('=', 1) for x in extras))
+            # The source workspace may have a checked-in input named sweep.json.
+            (root / 'sweep.json').write_text(json.dumps(plan))
+            source = root / 'sweep'
+            self.assertEqual(self.sweep['execute'](plan, root, source, self.runner(fixtures, [])), 1)
+            evidence = self.sweep['manifest'](source)
+            source_manifest = (source / 'sweep-manifest.json').read_bytes()
+            # Relocation and publishing must not require original fixtures,
+            # application executables or reference trees.
+            relocated = root / 'relocated'
+            shutil.move(source, relocated)
+            for path in root.glob('fixture-*'):
+                shutil.rmtree(path)
+            tool = ROOT / 'bin/vigilia-sweep'
+            static = root / 'static'
+            output = root / 'interactive'
+            for destination, flags in [(static, []), (output, ['--interactive', '--media-assets'])]:
+                result = run([tool, 'publish', relocated, '--output-directory', destination, *flags])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                page = (destination / 'index.html').read_text()
+                self.assertIn('Original sweep totals', page)
+                self.assertIn('passed: 1', page)
+                self.assertIn('failed: 1', page)
+                self.assertIn('not-run: 1', page)
+                self.assertIn('application.amplitude', page)
+                self.assertIn('processing.count', page)
+                self.assertIn('processing.label', page)
+                self.assertIn('&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;', page)
+                self.assertNotIn('<script>alert(1)</script>', page)
+                self.assertEqual({p.parent.name for p in (destination / 'points').glob('*/index.html')},
+                                 {'case-1', 'case-2'})
+                for point, outcome in [('case-1', 'passed'), ('case-2', 'failed')]:
+                    detail = (destination / 'points' / point / 'index.html').read_text()
+                    self.assertIn('Native assertion outcome: ' + outcome, detail)
+                    self.assertIn('Expected benchmark consumed by this comparison', detail)
+                    self.assertIn('../../index.html', detail)
+                    self.assertIn('Run ID:', detail)
+                validation = run([ROOT / 'bin/vigilia-validate-publication', destination])
+                self.assertEqual(validation.returncode, 0, validation.stderr)
+            page = (static / 'index.html').read_text()
+            self.assertNotIn('<script>', page)
+            self.assertIn('points/case-1/index.html', page)
+            self.assertNotIn('points/case-3/index.html', page)
+            self.assertIn("script-src 'sha256-", (output / 'index.html').read_text())
+
+            def exercise(page):
+                rows = page.locator('tbody tr[data-values]')
+                visible = page.locator('tbody tr[data-values]:visible')
+                self.assertEqual(rows.count(), 3)
+                self.assertEqual(visible.count(), 3)
+                totals = page.locator('#sweep-totals').inner_text()
+                page.get_by_label('processing.count', exact=True).select_option(label='integer: "3"')
+                self.assertEqual(visible.count(), 1)
+                self.assertIn('case-1', visible.inner_text())
+                # Both values occur in accepted inspections, but not together.
+                page.get_by_label('application.amplitude', exact=True).select_option(label='number: "0.5"')
+                self.assertEqual(visible.count(), 0)
+                self.assertIn('No retained point matches', page.get_by_role('status').inner_text())
+                self.assertEqual(page.locator('#sweep-totals').inner_text(), totals)
+                page.get_by_role('button', name='Reset filters').click()
+                self.assertEqual(visible.count(), 3)
+                page.get_by_label('Verification outcome', exact=True).select_option(label='not-run')
+                self.assertEqual(visible.count(), 1)
+                self.assertIn('No verified processing result', visible.inner_text())
+                self.assertEqual(visible.get_by_role('link').count(), 0)
+                page.get_by_label('Verification outcome', exact=True).select_option(label='failed')
+                self.assertIn('case-2', visible.inner_text())
+                visible.get_by_role('link', name='Processing evidence').click()
+                self.assertIn('Native assertion outcome: failed', page.locator('body').inner_text())
+                page.get_by_role('link', name='Back to sweep overview').click()
+                self.assertEqual(page.locator('tbody tr[data-values]:visible').count(), 3)
+
+            PublicationTests.interactive_browser(self, output, exercise, local=True)
+            package = root / 'publication.zip'
+            validation = run([ROOT / 'bin/vigilia-validate-publication', output, '--package', package])
+            self.assertEqual(validation.returncode, 0, validation.stderr)
+            import zipfile
+            unpacked = root / 'unpacked'
+            with zipfile.ZipFile(package) as archive:
+                archive.extractall(unpacked)
+            self.assertEqual(run([ROOT / 'bin/vigilia-validate-publication', unpacked]).returncode, 0)
+            for destination in (relocated / 'nested', relocated / 'runs' / 'case-1' / 'nested', output):
+                refused = run([tool, 'publish', relocated, '--output-directory', destination])
+                self.assertNotEqual(refused.returncode, 0)
+                if destination != output:
+                    self.assertFalse(destination.exists())
+            # Packaging and generic publication manifest creation cannot
+            # add files to finalized sweep evidence either.
+            refused = run([ROOT / 'bin/vigilia-validate-publication', output, '--package', relocated / 'archive.zip'])
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse((relocated / 'archive.zip').exists())
+            self.assertEqual(self.sweep['manifest'](relocated), evidence)
+            self.assertEqual((relocated / 'sweep-manifest.json').read_bytes(), source_manifest)
+            # A tampered source is refused before a publication is created.
+            (relocated / 'logs/case-1.run.log').write_text('tampered')
+            bad = root / 'tampered-publication'
+            refusal = run([tool, 'publish', relocated, '--output-directory', bad])
+            self.assertNotEqual(refusal.returncode, 0)
+            self.assertFalse(bad.exists())
+
+    def test_sweep_publication_refused_inspection_and_unverified_runtime(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixtures = {'case-1': self.fixture(root / 'fixture', '4')}
+            plan = self.plan('4')
+            # Accepted inspection followed by a timeout is not verification.
+            # A rejected inspection has no effective parameter values at all.
+            for name, exceptions, outcome in [
+                ('timeout', {('case-1', False): 'timeout'}, 'timeout'),
+                ('refused', {('case-1', True): 'timeout'}, 'not-run')]:
+                source = root / name
+                self.assertEqual(self.sweep['execute'](plan, root, source,
+                                 self.runner(fixtures, [], exceptions)), 1)
+                destination = root / (name + '-publication')
+                result = run([ROOT / 'bin/vigilia-sweep', 'publish', source, '--output-directory', destination,
+                              '--interactive'])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                page = (destination / 'index.html').read_text()
+                self.assertIn(f'data-status="{outcome}"', page)
+                self.assertIn('No verified processing result', page)
+                self.assertFalse((destination / 'points').exists())
+                if name == 'refused':
+                    self.assertIn('No accepted inspection', page)
+                    self.assertIn('data-values="{}"', page)
+                else:
+                    self.assertIn('application.amplitude', page)
+                self.assertEqual(run([ROOT / 'bin/vigilia-validate-publication', destination]).returncode, 0)
 
     def test_real_child_timeout_and_literal_arguments(self):
         with tempfile.TemporaryDirectory() as work:
@@ -2655,6 +2792,25 @@ class NativeTests(unittest.TestCase):
             shutil.rmtree(example)
             validation = run([ROOT / 'bin/vigilia-sweep', 'validate', relocated, '--require-pass'])
             self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+            # Publish from genuinely native relocated evidence, not from the
+            # original application workspace or regenerated references.
+            publication = Path(work) / 'published'
+            source_manifest = (relocated / 'sweep-manifest.json').read_bytes()
+            published = run([ROOT / 'bin/vigilia-sweep', 'publish', relocated,
+                             '--output-directory', publication, '--interactive'])
+            self.assertEqual(published.returncode, 0, published.stdout + published.stderr)
+            page = (publication / 'index.html').read_text()
+            self.assertIn('passed: 2', page)
+            for point in ('unit', 'half'):
+                self.assertIn('points/' + point + '/index.html', page)
+                detail = (publication / 'points' / point / 'index.html').read_text()
+                self.assertIn('Native assertion outcome: passed', detail)
+                self.assertIn('Expected benchmark consumed by this comparison', detail)
+            validation = run([ROOT / 'bin/vigilia-validate-publication', publication])
+            self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+            self.assertEqual((relocated / 'sweep-manifest.json').read_bytes(), source_manifest)
+            verification = run([ROOT / 'bin/vigilia-sweep', 'validate', relocated, '--require-pass'])
+            self.assertEqual(verification.returncode, 0, verification.stdout + verification.stderr)
 
     def test_native_invocation_parameter_overrides(self):
         with tempfile.TemporaryDirectory() as work:

@@ -68,10 +68,18 @@ def inventory(base):
 
 def outside_evidence(path):
     resolved = Path(path).resolve()
+    sweep_guard = None
     for parent in (resolved, *resolved.parents):
         require(not ((parent / 'evidence-manifest.json').is_file() or
                      ((parent / 'run.json').is_file() and (parent / 'results.jsonl').is_file())),
                 f'publication output must be outside native evidence: {parent}')
+        # A sweep is also immutable evidence. Load the shared distinction
+        # between input plans and aggregate evidence only if relevant.
+        if any((parent / marker).exists() or (parent / marker).is_symlink()
+               for marker in ('sweep.json', 'sweep-manifest.json', 'plan.json')):
+            if sweep_guard is None:
+                sweep_guard = runpy.run_path(str(Path(__file__).resolve().with_name('vigilia-sweep')))['protected_sweep_directory']
+            require(not sweep_guard(parent), f'publication output must be outside sweep evidence: {parent}')
 
 
 def create_manifest(base):
