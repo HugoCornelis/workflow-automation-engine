@@ -2702,15 +2702,15 @@ class CollectionTests(unittest.TestCase):
         self.catalog_path = self.root / 'catalog.json'
         self.output = self.root / 'collection'
 
-    def prepare_sources(self):
-        fixtures = {'case-1': self.fixture.fixture(self.root / 'native-1', '3'),
-                    'case-2': self.fixture.fixture(self.root / 'native-2', '4', mismatch=True)}
+    def prepare_sources(self, numeric=False):
+        fixtures = {'case-1': self.fixture.fixture(self.root / 'native-1', '3', numeric=numeric),
+                    'case-2': self.fixture.fixture(self.root / 'native-2', '4', mismatch=True, numeric=numeric)}
         plan = self.fixture.plan('3', '4', require_snapshots=True)
         self.assertEqual(self.sweep['execute'](plan, self.root, self.sources / 'sweep-one',
                          self.fixture.runner(fixtures, self.calls)), 1)
         # A separate native invocation may use the same effective parameter
         # set: equality of parameters does not imply equality of runs.
-        request_fixture = {'case-1': self.fixture.fixture(self.root / 'native-request', '3')}
+        request_fixture = {'case-1': self.fixture.fixture(self.root / 'native-request', '3', numeric=numeric)}
         project = self.root / 'reviewed project'
         project.mkdir()
         approval_plan = project / 'sweep.json'
@@ -2737,6 +2737,192 @@ class CollectionTests(unittest.TestCase):
         result = run([self.tool, operation, directory, '--source-root', root or self.sources, *options], timeout=60)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
+
+    def test_local_explorer_http_and_retained_publication_boundaries(self):
+        import http.client
+        import re
+        import select
+        import signal
+        from urllib.parse import urlencode, urlsplit
+
+        self.prepare_sources(numeric=True)
+        source_bytes = self.execution['manifest'](self.sources)
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        snapshot = self.root / 'snapshot'
+        receipt = json.loads(self.call('prepare-query', None, '--output-directory', snapshot).stdout)
+        index_pin, snapshot_pin = receipt['index_sha256'], receipt['snapshot_sha256']
+        index_bytes = (self.output / self.collection['INDEX']).read_bytes()
+        db = snapshot / self.collection['QUERY_DB']
+        db_bytes = db.read_bytes()
+        output = self.root / 'session output'
+        args = [self.tool, 'serve', self.output, '--source-root', self.sources,
+                '--index-sha256', index_pin, '--query-snapshot', snapshot,
+                '--snapshot-sha256', snapshot_pin, '--output-directory', output,
+                '--max-publications', '2']
+        for option in ('--index-sha256', '--snapshot-sha256'):
+            wrong = list(args)
+            wrong[wrong.index(option) + 1] = '0' * 64
+            self.assertEqual(run(wrong).returncode, 1)
+            self.assertFalse(output.exists())
+        mismatched_snapshot = self.root / 'different snapshot'
+        mismatched_snapshot.mkdir()
+        foreign_db = mismatched_snapshot / self.collection['QUERY_DB']
+        index, _ = self.collection['validate'](self.output, self.sources)
+        self.collection['write_query_db'](foreign_db, index, 'a' * 64)
+        wrong = list(args)
+        wrong[wrong.index('--query-snapshot') + 1] = mismatched_snapshot
+        wrong[wrong.index('--snapshot-sha256') + 1] = self.collection['query_db_digest'](foreign_db)
+        self.assertIn('different collection index', run(wrong).stderr)
+        self.assertFalse(output.exists())
+        wrong = list(args)
+        wrong[wrong.index('--output-directory') + 1] = self.output / 'nested'
+        self.assertEqual(run(wrong).returncode, 1)
+        self.assertFalse((self.output / 'nested').exists())
+        proc = subprocess.Popen([str(x) for x in args], cwd=ROOT, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([proc.stdout], [], [], 20)[0], 'explorer did not announce URL')
+            line = proc.stdout.readline()
+            self.assertTrue(line.startswith('Collection explorer: '), line)
+            url = urlsplit(line.split(': ', 1)[1].strip())
+            self.assertEqual(url.hostname, '127.0.0.1')
+            base, origin = url.path, f'http://{url.netloc}'
+
+            def request(route='', form=None, headers=None, status=200, raw=False, path=None):
+                connection = http.client.HTTPConnection(url.hostname, url.port, timeout=30)
+                try:
+                    default = {} if form is None else {'Content-Type': 'application/x-www-form-urlencoded',
+                                                       'Origin': origin}
+                    default.update(headers or {})
+                    body = None if form is None else urlencode(form, doseq=True)
+                    connection.request('GET' if form is None else 'POST', path or base + route, body, default)
+                    response = connection.getresponse()
+                    content = response.read()
+                    self.assertEqual(response.status, status, content[:1500])
+                    self.assertEqual(response.getheader('Cache-Control'), 'no-store')
+                    self.assertEqual(response.getheader('X-Content-Type-Options'), 'nosniff')
+                    self.assertEqual(response.getheader('Referrer-Policy'), 'no-referrer')
+                    self.assertIsNone(response.getheader('Access-Control-Allow-Origin'))
+                    return content if raw else content.decode()
+                finally:
+                    connection.close()
+
+            page = request()
+            self.assertIn('4 of 4 points match', page)
+            self.assertIn('Historical metadata', page)
+            self.assertIn('first/case-2', page)
+            self.assertIn('refused/case-1', page)
+            self.assertIn('Not available', page)
+            query = urlencode(dict(name1='processing.count', kind1='integer', argument1='3', unit1=''))
+            filtered = request('?' + query)
+            self.assertIn('2 of 4 points match', filtered)
+            self.assertNotIn('first/case-2</th>', filtered)
+            self.assertIn('1 of 4 points match', request('?source=first&outcome=failed'))
+            self.assertIn('offset 1, showing 3', request('?limit=10&offset=1'))
+            self.assertIn('0 of 4 points match', request('?' + urlencode(dict(search='<script>alert(987654321)</script>'))))
+            self.assertNotIn('<script>alert(987654321)</script>', request('?' + urlencode(dict(search='<script>alert(987654321)</script>'))))
+            request('?limit=256', status=400)
+            request('?source=first&source=repeat', status=400)
+            request('?source-root=/etc', status=400)
+            request(path='/not-the-session/', status=404)
+            request(headers={'Host': 'example.org'}, status=403)
+            request(headers={'Sec-Fetch-Site': 'cross-site'}, status=403)
+            request('detail?observation=first/case-2', status=404)
+            request('detail', {'observation': 'first/case-2'}, {'Origin': 'http://example.org'}, status=403)
+            request('detail', {'observation': 'first/case-2'}, {'Origin': 'null'}, status=403)
+            request('detail', {'observation': 'refused/case-1'}, status=400)
+            request('detail', {'observation': '../collection'}, status=400)
+            request('detail', {'observation': 'first/case-2', 'command': 'not permitted'}, status=400)
+            request('detail', {'observation': 'first/case-2', 'unused': 'x' * 17000}, status=400)
+            self.assertEqual(list(output.iterdir()), [])
+
+            generated = request('detail', {'observation': 'first/case-2'})
+            self.assertIn('Generated detail publication', generated)
+            publication = re.search(r'href="([^"]+/index.html)"', generated)[1]
+            key = publication.split('/')[-2]
+            detail_path = output / key
+            self.assertIn('Native assertion outcome: failed', request(path=publication))
+            binding = json.loads(request(path=publication.replace('index.html', 'detail.json')))
+            self.assertEqual(binding['point']['status'], 'failed')
+            manifest = request(path=publication.replace('index.html', 'publication-manifest.json'), raw=True)
+            self.assertIn(self.collection['digest'](manifest), generated)
+            before = self.execution['manifest'](output)
+            self.assertIn('Reused pinned publication', request('detail', {'observation': 'first/case-2'}))
+            self.assertEqual(self.execution['manifest'](output), before)
+            request(path=publication.replace('index.html', '../collection-index.json'), status=400)
+
+            comparison = dict(observation=['first/case-1', 'first/case-2'], checkpoint='residual',
+                              domain='text', alignment='column', x_column='x', y_column='y',
+                              match_columns='edge', vary='processing.count')
+            request('compare', dict(comparison, vary=''), status=400)
+            self.assertEqual(self.execution['manifest'](output), before)
+            result = request('compare', comparison)
+            self.assertIn('Generated comparative publication', result)
+            comparative = re.search(r'href="([^"]+/index.html)"', result)[1]
+            data = json.loads(request(path=comparative.replace('index.html', 'comparison.json')))
+            self.assertEqual(data['collection_sha256'], index_pin)
+            self.assertEqual([x['native_outcome'] for x in data['series']], ['passed', 'failed'])
+            self.assertEqual(data['series'][1]['rows'][0]['residual'], '-0.5')
+            self.assertIn('session publication limit reached', request('detail', {'observation': 'repeat/case-1'}, status=400))
+            self.assertIn('Reused pinned publication', request('detail', {'observation': 'first/case-2'}))
+
+            # Optional real browser exercises a genuine HTTP form and its
+            # origin restrictions, not a local set_content approximation.
+            if os.environ.get('WV_PUBLICATION_BROWSER') == '1':
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(executable_path=os.environ.get('WV_PUBLICATION_CHROMIUM') or None)
+                    try:
+                        browser_page = browser.new_page()
+                        browser_page.goto(origin + base)
+                        browser_page.locator('select[name=source]').select_option('first')
+                        browser_page.locator('select[name=outcome]').select_option('failed')
+                        browser_page.get_by_role('button', name='Search', exact=True).click()
+                        self.assertIn('1 of 4 points match', browser_page.locator('#matches').inner_text())
+                        browser_page.get_by_role('button', name='Open detail').click()
+                        self.assertIn('Reused pinned publication', browser_page.locator('h1').inner_text())
+                        browser_page.get_by_role('link', name='Open retained publication').click()
+                        self.assertIn('Native assertion outcome: failed', browser_page.locator('body').inner_text())
+                    finally:
+                        browser.close()
+
+            self.assertEqual(self.execution['manifest'](self.sources), source_bytes)
+            self.assertEqual((self.output / self.collection['INDEX']).read_bytes(), index_bytes)
+            self.assertEqual(db.read_bytes(), db_bytes)
+
+            # Offline metadata stays available even if an unrelated source
+            # is removed, and selected-source reuse is independent of it.
+            shutil.rmtree(self.sources / 'refused')
+            self.assertIn('4 of 4 points match', request())
+            self.assertIn('Reused pinned publication', request('detail', {'observation': 'first/case-2'}))
+            log = self.sources / 'sweep-one/logs/case-1.run.log'
+            log.write_text('mutated evidence')
+            request('detail', {'observation': 'first/case-2'}, status=400)
+            self.assertIn('4 of 4 points match', request())
+            # Already materialized pages are historical pinned bytes, not
+            # a live source check. Changed served bytes are refused.
+            self.assertIn('Native assertion outcome: failed', request(path=publication))
+            (detail_path / 'index.html').write_text('mutated publication')
+            request(path=publication, status=400)
+            (detail_path / 'publication-manifest.json').unlink()
+            self.collection['PUBLICATION']['create_manifest'](detail_path)
+            request(path=publication, status=400)
+            db.chmod(0o600)
+            db.write_bytes(db_bytes + b'altered')
+            self.assertIn('pin mismatch', request(status=400))
+        finally:
+            proc.send_signal(signal.SIGINT)
+            try:
+                stdout, stderr = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                stdout, stderr = proc.communicate()
+            self.assertEqual(proc.returncode, 0, stdout + stderr)
+        self.assertTrue(output.is_dir())
+        self.assertEqual(len(list(output.iterdir())), 2)
+        # A previous session cache is never silently adopted.
+        self.assertEqual(run(args).returncode, 1)
+
 
     def test_on_demand_detail_cache_identity_and_selected_source_validation(self):
         self.prepare_sources()
@@ -3045,6 +3231,21 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(query(snapshot, pin, parameter_set_id=f'{7:064x}')['matched_points'], 64)
         self.assertEqual(query(snapshot, pin, limit=256)['points'],
                          self.collection['query'](index, limit=256)['points'])
+        self.assertEqual(self.collection['query_db_digest'](db), pin)
+        # Render only a bounded index page, not all 4096 rows or detail
+        # publications. This synthetic snapshot makes no native evidence claim.
+        explorer = self.collection['CollectionExplorer'].__new__(self.collection['CollectionExplorer'])
+        explorer.sources = [source['id'] for source in sources]
+        explorer.index_pin, explorer.snapshot_pin = 'a' * 64, pin
+        explorer.maximum, explorer.publications = 16, {}
+        explorer.query = lambda **kwargs: query(snapshot, pin, **kwargs)
+        page = explorer.page('outcome=failed&limit=10&offset=100', '/session/')
+        self.assertEqual(page.count('<th scope="row">'), 10)
+        self.assertIn('2048 of 4096 points match', page)
+        self.assertIn('Previous page', page)
+        self.assertIn('Next page', page)
+        self.assertIn('offset=110', page)
+        self.assertNotIn('<th scope="row">source-63/point-63</th>', page)
         self.assertEqual(self.collection['query_db_digest'](db), pin)
 
     def test_comparison_numeric_input_bounds(self):
