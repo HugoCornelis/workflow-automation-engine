@@ -2738,6 +2738,178 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
+    def test_pinned_query_snapshot_reconciliation_and_offline_retrieval(self):
+        self.prepare_sources()
+        before = self.execution['manifest'](self.sources)
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        index, index_hash = self.collection['validate'](self.output, self.sources)
+        index_bytes = (self.output / self.collection['INDEX']).read_bytes()
+        snapshot = self.root / "derived # query's"
+        command = '--output-directory', snapshot
+        receipt = json.loads(self.call('prepare-query', None, *command).stdout)
+        pin = receipt['snapshot_sha256']
+        db = snapshot / self.collection['QUERY_DB']
+        original = db.read_bytes()
+        self.assertEqual(receipt['index_sha256'], index_hash)
+        self.assertEqual(receipt['source_validation'], 'collection-reconciled-at-preparation-only')
+        self.assertEqual(receipt['point_count'], 4)
+        self.assertEqual(receipt['source_count'], 3)
+        self.assertEqual(pin, self.collection['digest'](original))
+
+        def lookup(*options, expected=0, directory=snapshot, sha=pin):
+            result = run([self.tool, 'query-index', directory, '--snapshot-sha256', sha, *options])
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            if expected:
+                self.assertEqual(result.stdout, '')
+                return result.stderr
+            data = json.loads(result.stdout)
+            self.assertEqual(data['snapshot_sha256'], pin)
+            self.assertEqual(data['index_sha256'], index_hash)
+            self.assertEqual(data['source_validation'], 'collection-reconciled-at-preparation-only')
+            return data
+
+        # Exact compatibility with the native collection query and stable
+        # source/point order across pages, including refused inspections.
+        for options in ([], ['--outcome', 'failed'], ['--source', 'refused'],
+                        ['--parameter', 'processing.count', 'integer', '3', '',
+                         '--outcome', 'passed', '--limit', '1', '--offset', '1'],
+                        ['--parameter', 'processing.count', 'number', '3', ''],
+                        ['--search', 'FIRST'], ['--limit', '1', '--offset', '99999999999999999999999999']):
+            actual = lookup(*options)
+            expected = json.loads(self.call('query', None, *options).stdout)
+            for key in ('matched_points', 'offset', 'limit', 'points'):
+                self.assertEqual(actual[key], expected[key], (key, options))
+        first = index['sources'][0]['points'][0]
+        self.assertEqual(lookup('--source', 'first', '--point', first['id'])['points'][0]['run_id'], first['run_id'])
+        self.assertEqual(lookup('--run-id', first['run_id'])['matched_points'], 1)
+        self.assertEqual(lookup('--parameter-set-id', first['parameter_set_id'])['matched_points'], 2)
+        for options in (['--limit', '257'], ['--offset', '-1'], ['--point', first['id']],
+                        ['--source', 'first', '--point', 'absent'], ['--source', 'absent'],
+                        ['--parameter-set-id', 'not-an-id'],
+                        ['--parameter', 'processing.count', 'integer', '3', '',
+                         '--parameter', 'processing.count', 'integer', '3', '']):
+            lookup(*options, expected=1)
+        self.assertEqual(lookup('--search', "'; DROP TABLE points; --")['matched_points'], 0)
+        self.assertIn('pin mismatch', lookup(sha='0' * 64, expected=1))
+
+        # Preparation is never an overwrite, and live artifacts and derived
+        # snapshots are protected from output-producing workflows.
+        for out in (snapshot, snapshot / 'nested', self.output / 'nested', self.sources / 'sweep-one' / 'nested'):
+            self.call('prepare-query', None, '--output-directory', out, expected=1)
+            if out != snapshot:
+                self.assertFalse(out.exists())
+        self.call('publish', None, '--output-directory', snapshot / 'publication', expected=1)
+        self.assertEqual(self.execution['manifest'](self.sources), before)
+        self.assertEqual((self.output / self.collection['INDEX']).read_bytes(), index_bytes)
+        self.assertEqual(db.read_bytes(), original)
+        # A mutation between the initial reconciliation and final pin must
+        # remove the private incomplete destination, not issue a receipt.
+        from unittest import mock
+        prepare = self.collection['prepare_query']
+        build_db = self.collection['write_query_db']
+        incomplete = self.root / 'incomplete snapshot'
+        index_file = self.output / self.collection['INDEX']
+        def changed(path, index, index_hash):
+            count = build_db(path, index, index_hash)
+            index_file.write_bytes(index_bytes + b' ')
+            return count
+        try:
+            with mock.patch.dict(prepare.__globals__, {'write_query_db': changed}):
+                with self.assertRaises(ValueError):
+                    prepare(self.output, self.sources, incomplete)
+            self.assertFalse(incomplete.exists())
+        finally:
+            index_file.write_bytes(index_bytes)
+
+        # A stale snapshot stays a historical metadata view, not live
+        # verification. Preparation and live validation refuse changed sources.
+        log = self.sources / 'sweep-one/logs/case-1.run.log'
+        log.write_text('tampered')
+        self.call('validate', expected=1)
+        rejected = self.root / 'rejected'
+        self.call('prepare-query', None, '--output-directory', rejected, expected=1)
+        self.assertFalse(rejected.exists())
+        self.assertEqual(lookup('--source', 'first')['matched_points'], 2)
+        shutil.rmtree(self.sources)
+        shutil.rmtree(self.output)
+        moved = self.root / 'relocated snapshot'
+        shutil.move(snapshot, moved)
+        self.assertEqual(lookup(directory=moved)['matched_points'], 4)
+        alias = self.root / 'snapshot alias'
+        alias.symlink_to(moved, target_is_directory=True)
+        lookup(directory=alias, expected=1)
+        # Supplying a correct pin for an arbitrary non-database is not
+        # sufficient: the format is checked and the response is refused.
+        unknown = self.root / 'unknown database'
+        unknown.mkdir()
+        (unknown / self.collection['QUERY_DB']).write_bytes(b'not SQLite')
+        lookup(directory=unknown, sha=self.collection['digest'](b'not SQLite'), expected=1)
+
+        # Disallow journals, symlink substitution and tampered bytes, even
+        # when only the snapshot is available. No successful query response
+        # is produced on refusal.
+        db = moved / self.collection['QUERY_DB']
+        sidecar = moved / (db.name + '-wal')
+        sidecar.touch()
+        lookup(directory=moved, expected=1)
+        sidecar.unlink()
+        target = self.root / 'substituted.sqlite3'
+        db.rename(target)
+        db.symlink_to(target)
+        lookup(directory=moved, expected=1)
+        db.unlink()
+        target.rename(db)
+        db.chmod(0o600)
+        db.write_bytes(original + b'altered')
+        self.assertIn('pin mismatch', lookup(directory=moved, expected=1))
+
+    def test_query_snapshot_large_index_and_typed_exactness(self):
+        # Exercise the maximum current collection cardinality without
+        # manufacturing 4096 native evidence envelopes. The preparation
+        # contract itself is tested against real retained evidence above.
+        sources = []
+        for source_number in range(64):
+            points = []
+            for point_number in range(64):
+                i = source_number * 64 + point_number
+                points.append({'id': f'point-{point_number}', 'run_id': f'run-{i}',
+                               'parameter_set_id': f'{point_number:064x}',
+                               'status': 'failed' if point_number % 2 else 'passed',
+                               'effective': {
+                                   'processing.count': {'type': 'integer', 'argument': str(point_number), 'unit': ''},
+                                   'processing.label': {'type': 'string', 'argument': "Straße'; DROP TABLE points; --",
+                                                        'unit': ''}}})
+            sources.append({'id': f'source-{source_number}', 'kind': 'sweep', 'module': 'case.module.yml',
+                            'sweep_manifest_sha256': f'{source_number:064x}', 'request': None, 'points': points})
+        snapshot = self.root / 'large'
+        snapshot.mkdir()
+        db = snapshot / self.collection['QUERY_DB']
+        index = {'sources': sources}
+        count = self.collection['write_query_db'](db, index, 'a' * 64)
+        self.assertEqual(count, 4096)
+        pin = self.collection['query_db_digest'](db)
+        query = self.collection['query_index']
+        page = query(snapshot, pin, outcome='failed', offset=2046, limit=2)
+        self.assertEqual(page['matched_points'], 2048)
+        self.assertEqual([p['id'] for p in page['points']], ['point-61', 'point-63'])
+        self.assertEqual([p['source'] for p in page['points']], ['source-63', 'source-63'])
+        exact = [('processing.count', 'integer', '7', ''),
+                 ('processing.label', 'string', "Straße'; DROP TABLE points; --", '')]
+        page = query(snapshot, pin, parameters=exact, search='STRASSE', offset=63, limit=1)
+        self.assertEqual(page['matched_points'], 64)
+        self.assertEqual(page['points'][0]['source'], 'source-63')
+        self.assertEqual(query(snapshot, pin, parameters=[('processing.count', 'integer', '07', '')])
+                         ['matched_points'], 0)
+        self.assertEqual(query(snapshot, pin, parameters=[('processing.count', 'number', '7', '')])
+                         ['matched_points'], 0)
+        self.assertEqual(query(snapshot, pin, parameters=[('processing.count', 'integer', '7', 'Hz')])
+                         ['matched_points'], 0)
+        self.assertEqual(query(snapshot, pin, run_id='run-4095')['points'][0]['id'], 'point-63')
+        self.assertEqual(query(snapshot, pin, parameter_set_id=f'{7:064x}')['matched_points'], 64)
+        self.assertEqual(query(snapshot, pin, limit=256)['points'],
+                         self.collection['query'](index, limit=256)['points'])
+        self.assertEqual(self.collection['query_db_digest'](db), pin)
+
     def test_comparison_numeric_input_bounds(self):
         parse = self.collection['decimal_cell']
         for value in ('NaN', 'Infinity', '1e500', '1e-500', ' 1', '1'*129):
