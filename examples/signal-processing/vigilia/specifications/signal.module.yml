@@ -3,7 +3,16 @@ name: signal.module.yml
 description: Time-domain, frequency-domain and statistical signal verification
 tags: [example, manual]
 command_definitions:
-  - command: python3 produce.py
+  - command: python3
+    arguments: [produce.py, --amplitude, {parameter: application.amplitude}]
+    parameters:
+      application:
+        amplitude:
+          type: number
+          default: 1
+          minimum: 0
+          maximum: 10
+          description: Peak amplitude of the generated signal
     description: Generate eight uniformly spaced samples at 8 Hz
     command_tests:
       - description: Verify the waveform, spectrum and statistics from one execution

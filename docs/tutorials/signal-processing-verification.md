@@ -14,7 +14,9 @@ Read `produce.py`, `reference.csv` and the specification under `vigilia/specific
 parameters declare the sample rate assumed by the spectrum calculation,
 quantization, histogram bin count and comparison tolerance. They are fixed
 defaults bound to individual processing arguments, not controls of the
-tested application's sampling rate.
+tested application's sampling rate. The distinct command-definition parameter
+`application.amplitude` supplies the peak amplitude to `produce.py --amplitude`.
+It defaults to 1, matching the independently specified unit-amplitude reference.
 
 <!-- workflow: id=inspect tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
@@ -31,7 +33,11 @@ vigilia --tag-query example --show-parameters --reporting-directory parameter-in
 python3 - <<'PYTHON'
 import json
 from pathlib import Path
-case, = json.loads(Path('parameter-inspection/processing-parameters.json').read_text())['cases']
+inventory = json.loads(Path('parameter-inspection/processing-parameters.json').read_text())
+case, = inventory['cases']
+command, = inventory['commands']
+assert command['argv'] == ['python3', 'produce.py', '--amplitude', '1']
+assert command['parameters']['application']['amplitude']['value'] == 1
 params = case['parameters']['processing']
 assert params['sample-rate']['value'] == 8 and params['sample-rate']['unit'] == 'Hz'
 assert params['histogram-bins']['value'] == 4
@@ -97,7 +103,14 @@ comparisons = json.loads(checkpoint.read_text())['comparisons']
 assert [r['status'] for r in comparisons] == [expected] * 4, comparisons
 provenance, = report.rglob('processing-provenance.json')
 inspection = json.loads(Path('parameter-inspection/processing-parameters.json').read_text())['cases'][0]
-assert json.loads(provenance.read_text())['parameters'] == inspection['parameters']
+retained = json.loads(provenance.read_text())
+assert retained['parameters'] == inspection['parameters']
+command, = json.loads(Path('parameter-inspection/processing-parameters.json').read_text())['commands']
+execution = records[0]['application_execution']
+assert execution['argv'] == command['argv']
+assert execution['parameters'] == command['parameters']
+assert execution['status'] == 'spawned'
+assert retained['application_execution'] == execution
 PYTHON
     vigilia-validate-junit "report-$label/junit.xml"
     vigilia-validate-run-metadata "report-$label/run.json"
@@ -147,6 +160,8 @@ from pathlib import Path
 page = Path('dossier/processing/index.html').read_text()
 assert 'Native assertion outcome: failed' in page
 assert 'data-vigilia-csv' in page
+assert 'Recorded typed application parameters' in page
+assert 'application.amplitude' in page
 assert page.count('src="data:image/svg+xml;base64,') == 5
 assert Path('dossier/specifications/index.html').is_file()
 PYTHON
@@ -187,7 +202,11 @@ Execute the final printed command to open the result. Browser interaction is opt
 
 In the publication, expand the reference and observed processing details to
 inspect their recorded typed parameters and argument binding positions.
-Reference comparison bindings are correctly shown as not run. The original
+Reference comparison bindings are correctly shown as not run. The observed
+record also displays the exact application argv and its typed amplitude; the
+reference does not claim an application startup. The amplitude is not a
+presentation control, and changing it does not automatically make the existing
+reference applicable. The original
 test outcomes remain authoritative; these tables do not rerun or alter the
 application. For now, changes to parameter defaults belong in a reviewed
 specification and reference derivation, not an interactive override.

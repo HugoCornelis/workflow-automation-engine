@@ -552,3 +552,13 @@ The historical `vigilia timelines-document` command is unchanged: it explicitly
 regenerates reference artifacts and selects one renderable stage per case using
 the legacy interface. It is not a read-only alias for the new publisher; use
 `vigilia-publish-processing` for provenance-backed multi-artifact publication.
+
+### Recorded application parameters (D9b)
+
+An observed processing record can also include the typed values and argv
+of the command that started the application. The publication displays these
+separately from processing parameters. They describe the recorded local spawn
+and do not prove that the application interpreted the values as intended.
+This information is not synthesized for reference-only publications. There
+are no interactive overrides: the reference may not apply to a different
+application parameter set. See the [D9b contract](vigilia-processing-pipelines.md#514-d9b-typed-application-parameters).

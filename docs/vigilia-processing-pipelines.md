@@ -773,7 +773,8 @@ vigilia --tag-query example --show-parameters --reporting-directory parameter-in
 python3 -m json.tool parameter-inspection/processing-parameters.json
 ```
 
-The version-1 JSON inventory contains case identities, typed effective values,
+The version-1 JSON inventory contains case identities in `cases`, command identities in
+`commands` (D9b), typed effective values,
 optional metadata/constraints and argument binding positions, using full argv
 indices (index 0 is the program). It is inspection output, not runtime
 evidence. Cases without parameters are omitted; an empty selection emits an
@@ -799,13 +800,77 @@ a committed benchmark. If a default changes, review its effect on the
 reference and comparison policy before adopting a newly derived benchmark.
 There is not yet a runtime override, parameter-indexed reference identity,
 or sweep. In particular `processing.sample-rate` controls the spectrum
-calculation; it does not change the application's sampling rate. D9b will
-address application parameters at command-definition scope with safe argument
-binding before application startup and their execution provenance. D9c will
+calculation; it does not change the application's sampling rate. D9c will
 address presentation parameters, which must not change verification credit.
 D10 introduces parameter-indexed reference and run identities before exposing
 arbitrary new parameter sets to execution. D11–D12 will implement retained
 configuration selection and authorized interactive runs respectively.
+
+### 5.14. D9b: typed application parameters
+
+Application parameters belong to a **command definition**, outside its individual
+assertions and distinct from `conversion.parameters.processing`. For example:
+
+```yaml
+command: python3
+arguments: [produce.py, --amplitude, {parameter: application.amplitude}]
+parameters:
+  application:
+    amplitude:
+      type: number
+      default: 1
+      minimum: 0
+      maximum: 10
+      description: Peak amplitude of the generated signal
+command_tests:
+  - description: Application completes successfully
+    exit_code: 0
+```
+
+The types, constraints and metadata follow D9a. Exactly one argv entry is
+replaced per binding, with no interpolation or shell joining. Repeated
+bindings and empty string arguments are retained. The executable itself is a
+single literal token (a bare executable name or a simple path). Use
+`arguments` for all arguments; existing unparameterized command strings keep
+their existing behavior. The application still interprets its own argv:
+parameter typing is not a sandbox and does not establish that the application
+honored a value. Do not retain secrets in parameter declarations; the actual
+argv and effective values are evidence and may be published.
+
+D9b supports direct local Expect execution of trusted specifications only.
+Class/code commands, command users, command recycling on parameterized
+commands, active harnesses (including Docker) and trace wrappers are not
+supported for typed application arguments. Those paths need their own
+argv-preserving transport contract. A subsequent unparameterized command
+cannot recycle a parameterized process. Selected invalid declarations or
+failed startup produce assertion errors, without running direct assertions
+or acquiring processing artifacts for that command. Existing harness
+preparation precedes this command-start check; this is not a validation
+barrier for unrelated preparation clauses.
+
+`--show-parameters` now emits both the existing `cases` inventory and
+`commands`, a list of selected command identities, planned argv and typed
+application values, even for commands containing no conversion. Inspection
+does not start the application. It describes declarations, not the
+availability of a runtime transport. Invalid selected declarations invalidate
+the inventory; excluded commands are not inspected.
+
+Each executed assertion of a successfully started parameterized command
+retains an `application_execution` record in `results.jsonl`, with the exact
+argv, parameter values and binding positions, transport `local-expect` and
+status `spawned`. The latter records Expect's successful spawn, not successful
+application termination. Observed processing provenance copies the assertion's
+record, which the processing validator cross-checks against the journal.
+The run metadata validator checks the record even for assertions without
+processing. Reference derivation does not start the application and never
+claims this execution record. The processing publication displays observed
+application arguments and typed values separately from processing parameters.
+
+This increment deliberately retains fixed defaults. A changed application
+parameter can invalidate a committed reference, even if the processing
+parameters are identical. Reference applicability, independent parameter-set
+identities, overrides and sweeps belong to D10; presentation parameters and
+selection controls must not modify evidence or create verification credit.
 
 ## 6. Implementation roadmap D0–D12
 
@@ -891,7 +956,7 @@ Keep compatibility fixtures throughout the migration.
 | D7c | Interactive retained-evidence exploration | Browser-local filtering/sorting, curve selection, zoom/pan and shared elapsed-time playback controls, without invoking the application; preserve static fallback, integrity and the original verdict. Semantic time alignment requires explicit coordinate metadata. |
 | D8 | Tutorials and end-to-end demonstrations | Executable, tagged CPU scheduling, signal/audio and statistical examples; positive, negative and recovery cases; demonstrate shared inputs, multiple comparisons, post-comparison artifacts and publication. |
 | D9a | Typed processing parameters | Case-scoped processing declarations, fixed defaults, constrained scalar values, literal argv binding, non-executing inspection, retained reference/observed provenance and read-only publication. |
-| D9b | Typed application parameters | Command-definition scope, declared type/constraints and safe binding before application startup, recorded effective application arguments. |
+| D9b | Typed application parameters | Command-definition scope, fixed defaults, direct local argv binding, non-executing inspection, assertion and observed processing evidence. |
 | D9c | Typed presentation parameters | Declarative controls for retained views, separate from verification and application execution. |
 | D10 | Parameter-space verification | Explicit parameter sets and sweeps, parameter-indexed reference identity, independent verification records, resource limits and reproducible evidence. |
 | D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |

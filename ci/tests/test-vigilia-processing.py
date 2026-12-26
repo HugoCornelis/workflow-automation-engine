@@ -1969,7 +1969,11 @@ class NativeTests(unittest.TestCase):
             self.assertFalse((example / 'observed.csv').exists())
             p = invoke('--show-parameters', '--reporting-directory', 'parameter-inspection')
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-            case, = json.loads((example / 'parameter-inspection/processing-parameters.json').read_text())['cases']
+            inventory = json.loads((example / 'parameter-inspection/processing-parameters.json').read_text())
+            case, = inventory['cases']
+            application, = inventory['commands']
+            self.assertEqual(application['argv'], ['python3', 'produce.py', '--amplitude', '1'])
+            self.assertEqual(application['parameters']['application']['amplitude']['value'], 1)
             self.assertEqual(case['case'], 'signal.module/signal-characterization')
             params = case['parameters']['processing']
             self.assertEqual(params['sample-rate']['value'], 8)
@@ -2009,7 +2013,11 @@ class NativeTests(unittest.TestCase):
                     figure, = report.rglob(f'{name}/reference.svg')
                     self.assertEqual(ET.parse(figure).getroot().tag, '{http://www.w3.org/2000/svg}svg')
                 provenance, = report.rglob('processing-provenance.json')
-                self.assertEqual(json.loads(provenance.read_text())['parameters'], case['parameters'])
+                retained = json.loads(provenance.read_text())
+                self.assertEqual(retained['parameters'], case['parameters'])
+                self.assertEqual(retained['application_execution'], records[0]['application_execution'])
+                self.assertEqual(retained['application_execution']['argv'], application['argv'])
+                self.assertEqual(retained['application_execution']['parameters'], application['parameters'])
                 residual, = report.rglob('spectrum-check/reference.json')
                 self.assertEqual(json.loads(residual.read_text())['verdict'], expected)
                 histogram, = (p for p in report.rglob('histogram/reference.csv') if 'derived-and-generated' in p.parts)
@@ -2028,6 +2036,7 @@ class NativeTests(unittest.TestCase):
                          '--require-snapshots', *(['--interactive'] if fault else [])])
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                 page = (publication / 'index.html').read_text()
+                self.assertIn('application.amplitude', page)
                 if fault:
                     self.assertIn('data-vigilia-csv', page)
                     self.assertIn("script-src 'sha256-", page)
