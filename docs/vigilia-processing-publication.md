@@ -1263,11 +1263,16 @@ deployment, authenticated multi-user application or OS sandbox. The
 private URL is a bearer capability; keep it private, do not forward or
 proxy the listener, and stop the process when finished. Strict loopback
 Host checks prevent DNS rebinding; POST requests require the exact
-same Origin and the session path. Cross-site requests are refused,
-responses use no-store and no-referrer headers, and no CORS access,
-external assets or arbitrary directory serving is enabled. HTML forms
-are server-rendered, without a JavaScript framework. Only explicitly
-registered and manifest-pinned HTML/JSON publication files are served.
+same Origin and the session path; absent, null and foreign Origins are
+refused for POST. Cross-site requests are refused. Responses use
+`Cache-Control: no-store`. The form-bearing metadata overview uses
+`Referrer-Policy: same-origin` so genuine same-origin HTML form
+submissions retain their Origin without disclosing the private session
+URL to other origins. Other responses retain `no-referrer`. No CORS
+access, external assets or arbitrary directory serving is enabled.
+HTML forms are server-rendered, without a JavaScript framework. Only
+explicitly registered and manifest-pinned HTML/JSON publication files
+are served.
 
 The operator controls all input and output trees and must keep them
 quiescent during validation. No evidence is written, changed or refreshed.

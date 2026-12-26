@@ -1186,14 +1186,14 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
         def log_message(self, *args):
             pass  # Never log the bearer URL or query values.
 
-        def respond(self, status, content, mime='text/html; charset=utf-8'):
+        def respond(self, status, content, mime='text/html; charset=utf-8', *, referrer_policy='no-referrer'):
             if isinstance(content, str):
                 content = content.encode('utf-8')
             if len(content) > EXPLORER_MAX_PUBLICATION:
                 status, content, mime = 413, b'Response exceeds session byte limit', 'text/plain; charset=utf-8'
             self.send_response(status)
             for name, value in (('Content-Type', mime), ('Content-Length', str(len(content))),
-                                ('Cache-Control', 'no-store'), ('Referrer-Policy', 'no-referrer'),
+                                ('Cache-Control', 'no-store'), ('Referrer-Policy', referrer_policy),
                                 ('X-Content-Type-Options', 'nosniff'), ('X-Frame-Options', 'DENY'),
                                 ('Cross-Origin-Resource-Policy', 'same-origin'),
                                 ('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")):
@@ -1220,7 +1220,13 @@ def serve_collection(directory, root, index_pin, snapshot, snapshot_pin, output,
             if not post and route == '':
                 page = explorer.page(url.query, base)
                 require(len(page.encode('utf-8')) <= EXPLORER_MAX_PAGE, 'query page exceeds response limit')
-                self.respond(200, page)
+                # A navigation/form POST from a no-referrer document can
+                # carry Origin: null even on the same origin. Preserve the
+                # actual same-origin value on the form-bearing page while
+                # withholding the session URL on cross-origin navigation.
+                # Other responses retain no-referrer; never accept null
+                # (or absent) Origin in dispatch.
+                self.respond(200, page, referrer_policy='same-origin')
             elif post and route in ('detail', 'compare') and not url.query:
                 require(not self.headers.get_all('Transfer-Encoding') and
                         self.headers.get_all('Content-Type') == ['application/x-www-form-urlencoded'], 'unsupported form encoding')

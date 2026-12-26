@@ -2820,14 +2820,21 @@ class CollectionTests(unittest.TestCase):
                     default = {} if form is None else {'Content-Type': 'application/x-www-form-urlencoded',
                                                        'Origin': origin}
                     default.update(headers or {})
+                    default = {key: value for key, value in default.items() if value is not None}
                     body = None if form is None else urlencode(form, doseq=True)
-                    connection.request('GET' if form is None else 'POST', path or base + route, body, default)
+                    target = path or base + route
+                    connection.request('GET' if form is None else 'POST', target, body, default)
                     response = connection.getresponse()
                     content = response.read()
                     self.assertEqual(response.status, status, content[:1500])
                     self.assertEqual(response.getheader('Cache-Control'), 'no-store')
                     self.assertEqual(response.getheader('X-Content-Type-Options'), 'nosniff')
-                    self.assertEqual(response.getheader('Referrer-Policy'), 'no-referrer')
+                    # Successful form-bearing overview pages need a same-origin
+                    # referrer policy so HTML POSTs keep their real Origin.
+                    # Every other response retains the stricter no-referrer.
+                    policy = 'same-origin' if (status == 200 and form is None and
+                                               urlsplit(target).path == base) else 'no-referrer'
+                    self.assertEqual(response.getheader('Referrer-Policy'), policy)
                     self.assertIsNone(response.getheader('Access-Control-Allow-Origin'))
                     return content if raw else content.decode()
                 finally:
@@ -2856,6 +2863,8 @@ class CollectionTests(unittest.TestCase):
             request('detail?observation=first/case-2', status=404)
             request('detail', {'observation': 'first/case-2'}, {'Origin': 'http://example.org'}, status=403)
             request('detail', {'observation': 'first/case-2'}, {'Origin': 'null'}, status=403)
+            request('detail', {'observation': 'first/case-2'}, {'Origin': None}, status=403)
+            request('detail', {'observation': 'first/case-2'}, {'Sec-Fetch-Site': 'cross-site'}, status=403)
             request('detail', {'observation': 'refused/case-1'}, status=400)
             request('detail', {'observation': '../collection'}, status=400)
             request('detail', {'observation': 'first/case-2', 'command': 'not permitted'}, status=400)
@@ -2882,7 +2891,53 @@ class CollectionTests(unittest.TestCase):
                               match_columns='edge', vary='processing.count')
             request('compare', dict(comparison, vary=''), status=400)
             self.assertEqual(self.execution['manifest'](output), before)
-            result = request('compare', comparison)
+            # Optional real browser exercises both genuine HTML POST forms
+            # and checks their actual Origin and HTTP status before waiting
+            # for a result element. A 403 must not look like a locator timeout.
+            if os.environ.get('WV_PUBLICATION_BROWSER') == '1':
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(executable_path=os.environ.get('WV_PUBLICATION_CHROMIUM') or None)
+                    try:
+                        browser_page = browser.new_page()
+
+                        def submit(button, route):
+                            with browser_page.expect_response(
+                                lambda response: response.request.method == 'POST' and
+                                urlsplit(response.url).path == base + route
+                            ) as pending:
+                                browser_page.get_by_role('button', name=button, exact=True).click()
+                            response = pending.value
+                            sent_origin = response.request.all_headers().get('origin')
+                            self.assertEqual(response.status, 200,
+                                             f'Browser POST /{route} sent Origin={sent_origin!r}: {response.text()[-1000:]}')
+                            self.assertEqual(sent_origin, origin, f'Browser POST /{route} must carry the same Origin')
+                            return response
+
+                        initial = browser_page.goto(origin + base)
+                        self.assertEqual(initial.status, 200)
+                        self.assertEqual(initial.headers.get('referrer-policy'), 'same-origin')
+                        browser_page.locator('select[name=source]').select_option('first')
+                        browser_page.locator('select[name=outcome]').select_option('failed')
+                        browser_page.get_by_role('button', name='Search', exact=True).click()
+                        self.assertIn('1 of 4 points match', browser_page.locator('#matches').inner_text())
+                        submit('Open detail', 'detail')
+                        self.assertIn('Reused pinned publication', browser_page.locator('h1').inner_text())
+                        browser_page.get_by_role('link', name='Open retained publication').click()
+                        self.assertIn('Native assertion outcome: failed', browser_page.locator('body').inner_text())
+                        self.assertEqual(self.execution['manifest'](output), before)
+
+                        browser_page.goto(origin + base)
+                        for observation in comparison['observation']:
+                            browser_page.get_by_role('checkbox', name='Compare ' + observation, exact=True).check()
+                        for field in ('checkpoint', 'domain', 'x_column', 'y_column', 'match_columns', 'vary'):
+                            browser_page.locator(f'#compare input[name={field}]').fill(comparison[field])
+                        browser_page.locator('#compare select[name=alignment]').select_option(comparison['alignment'])
+                        result = submit('Publish comparison', 'compare').text()
+                    finally:
+                        browser.close()
+            else:
+                result = request('compare', comparison)
             self.assertIn('Generated comparative publication', result)
             comparative = re.search(r'href="([^"]+/index.html)"', result)[1]
             data = json.loads(request(path=comparative.replace('index.html', 'comparison.json')))
@@ -2891,26 +2946,6 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(data['series'][1]['rows'][0]['residual'], '-0.5')
             self.assertIn('session publication limit reached', request('detail', {'observation': 'repeat/case-1'}, status=400))
             self.assertIn('Reused pinned publication', request('detail', {'observation': 'first/case-2'}))
-
-            # Optional real browser exercises a genuine HTTP form and its
-            # origin restrictions, not a local set_content approximation.
-            if os.environ.get('WV_PUBLICATION_BROWSER') == '1':
-                from playwright.sync_api import sync_playwright
-                with sync_playwright() as playwright:
-                    browser = playwright.chromium.launch(executable_path=os.environ.get('WV_PUBLICATION_CHROMIUM') or None)
-                    try:
-                        browser_page = browser.new_page()
-                        browser_page.goto(origin + base)
-                        browser_page.locator('select[name=source]').select_option('first')
-                        browser_page.locator('select[name=outcome]').select_option('failed')
-                        browser_page.get_by_role('button', name='Search', exact=True).click()
-                        self.assertIn('1 of 4 points match', browser_page.locator('#matches').inner_text())
-                        browser_page.get_by_role('button', name='Open detail').click()
-                        self.assertIn('Reused pinned publication', browser_page.locator('h1').inner_text())
-                        browser_page.get_by_role('link', name='Open retained publication').click()
-                        self.assertIn('Native assertion outcome: failed', browser_page.locator('body').inner_text())
-                    finally:
-                        browser.close()
 
             self.assertEqual(self.execution['manifest'](self.sources), source_bytes)
             self.assertEqual((self.output / self.collection['INDEX']).read_bytes(), index_bytes)
