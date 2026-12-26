@@ -23,9 +23,9 @@ def function(name):
     return SOURCE[start:SOURCE.index('\n}\n', start) + 3]
 
 
-def run(argv, cwd=ROOT, env=None, data=None):
+def run(argv, cwd=ROOT, env=None, data=None, timeout=30):
     return subprocess.run([str(x) for x in argv], cwd=cwd, env=env,
-                          input=data, capture_output=True, text=True, timeout=30)
+                          input=data, capture_output=True, text=True, timeout=timeout)
 
 
 # Compile the production processing packages and lifecycle method without
@@ -2125,6 +2125,190 @@ die 'option/help path unexpectedly continued to execution';
             self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
 
 
+class SweepTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import runpy
+        cls.sweep = runpy.run_path(str(ROOT / 'bin/vigilia-sweep'))
+
+    def plan(self, *values, **settings):
+        return {'schema_version': 1, 'module': 'case.module.yml', 'sets': [
+            {'id': f'case-{i}', 'parameters': {'processing.count': value}}
+            for i, value in enumerate(values, 1)], **settings}
+
+    def test_expansion_is_ordered_bounded_and_nonexecuting(self):
+        plan = {'schema_version': 1, 'module': 'signal.module.yml', 'max_runs': 4,
+                'axes': {'processing.histogram-bins': ['4', '8'], 'application.amplitude': ['1', '0.5']}}
+        points = self.sweep['expand'](plan)
+        self.assertEqual([p['id'] for p in points], [f'point-{i:04d}' for i in range(1, 5)])
+        self.assertEqual([list(p['parameters'].values()) for p in points],
+                         [['1', '4'], ['1', '8'], ['0.5', '4'], ['0.5', '8']])
+        for bad in (dict(plan, max_runs=3), dict(plan, max_runs=65), dict(plan, timeout_seconds=0),
+                    dict(plan, axes={'processing.x': ['1', '1']}), dict(plan, sets=[]),
+                    dict(plan, axes={'presentation.zoom': ['2']}), dict(plan, module='../module.yml'),
+                    dict(plan, axes={'processing.x': [1]}), dict(plan, axes={'processing.x': ['a\n']}),
+                    dict(plan, axes={'processing.x': ['x']}, config_filename='../config'),
+                    self.plan('4', '4'), dict(plan, on_mismatch='ignore')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.sweep['expand'](bad)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            path = root / 'plan.json'; path.write_text(json.dumps(plan))
+            preview = run([ROOT / 'bin/vigilia-sweep', 'plan', path], cwd=root)
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertEqual(json.loads(preview.stdout)['points'], points)
+            refused = run([ROOT / 'bin/vigilia-sweep', 'run', path, '--output-directory', root / 'refused'], cwd=root)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse((root / 'refused').exists())
+            path.write_text('{"schema_version":1,"schema_version":1,"module":"m","axes":{"processing.x":["1"]}}')
+            self.assertNotEqual(run([ROOT / 'bin/vigilia-sweep', 'plan', path]).returncode, 0)
+
+    def fixture(self, root, value, mismatch=False):
+        root.mkdir()
+        f, _, application = ParameterOverrideTests().fixture(root)
+        overrides = [f'processing.count={value}']
+        f.offline(derive=True, application=application, overrides=overrides)
+        if mismatch:
+            f.observed.write_text('different\n')
+        f.offline(application=application, overrides=overrides)
+        metadata = json.loads((f.report / 'run.json').read_text())
+        record = metadata['parameter_overrides']
+        reference, = (root / 'parameter-sets').rglob('processing-provenance.json')
+        retained = json.loads(reference.read_text())
+        inspection = root / 'inspection'
+        inspection.mkdir()
+        (inspection / 'parameter-overrides.json').write_text(json.dumps(record))
+        (inspection / 'processing-parameters.json').write_text(json.dumps({'schema_version': 1, 'cases': [
+            {'case': record['case'], 'parameter_set_id': record['parameter_set_id'], 'parameters': retained['parameters']}],
+            'commands': [dict(retained['reference_application_plan'], module='case.module.yml',
+                              command_definition_path='command-0001')]}))
+        return inspection, f.report, metadata['exit_code']
+
+    def runner(self, fixtures, calls, exceptions=None):
+        def invoke(argv, workspace, log, timeout):
+            dest = Path(argv[argv.index('--reporting-directory') + 1])
+            inspection = '--show-parameters' in argv
+            calls.append((dest.name, inspection, argv))
+            log.write_text('fixture native invocation\n')
+            if exceptions and (dest.name, inspection) in exceptions:
+                return exceptions[dest.name, inspection]
+            source, report, code = fixtures[dest.name]
+            shutil.copytree(source if inspection else report, dest)
+            return 0 if inspection else code
+        return invoke
+
+    def test_sealed_sweep_pass_mismatch_continue_and_stop(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixtures = {f'case-{i}': self.fixture(root / f'fixture-{i}', str(i + 2), mismatch=i == 2)
+                        for i in range(1, 4)}
+            for policy, expected in [('continue', ['passed', 'failed', 'passed']),
+                                     ('stop', ['passed', 'failed', 'not-run'])]:
+                out = root / policy; calls = []
+                plan = self.plan('3', '4', '5', on_mismatch=policy, require_snapshots=True)
+                self.assertEqual(self.sweep['execute'](plan, root, out, self.runner(fixtures, calls)), 1)
+                result = self.sweep['validate'](out)
+                self.assertEqual([p['status'] for p in result['points']], expected)
+                self.assertEqual([v[1] for v in calls[:3]], [True] * 3)
+                self.assertEqual(len([v for v in calls if not v[1]]), 3 if policy == 'continue' else 2)
+                for point in result['points']:
+                    if point['status'] in ('passed', 'failed'):
+                        self.assertTrue((out / 'runs' / point['id'] / 'evidence-manifest.json').is_file())
+                valid = run([ROOT / 'bin/vigilia-sweep', 'validate', out]); self.assertEqual(valid.returncode, 0, valid.stderr)
+                self.assertNotEqual(run([ROOT / 'bin/vigilia-sweep', 'validate', out, '--require-pass']).returncode, 0)
+                # Relocation and inspection must not depend on original source files.
+                relocated = root / ('relocated-' + policy); shutil.copytree(out, relocated)
+                self.assertEqual(self.sweep['validate'](relocated), result)
+                with self.assertRaises(OSError):
+                    self.sweep['execute'](plan, root, out, self.runner(fixtures, []))
+                with self.assertRaises(ValueError):
+                    self.sweep['execute'](plan, root, out / 'nested', self.runner(fixtures, []))
+                # Even a recomputed outer inventory cannot substitute a passing result.
+                result['points'][1]['status'] = 'passed'
+                self.sweep['write_json'](relocated / 'sweep.json', result)
+                self.sweep['write_json'](relocated / 'sweep-manifest.json', self.sweep['manifest'](relocated))
+                with self.assertRaisesRegex(ValueError, 'disagrees'):
+                    self.sweep['validate'](relocated)
+
+    def test_duplicate_effective_identity_invalid_inspection_and_timeout(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixture = self.fixture(root / 'fixture', '4')
+            fixtures = {'case-1': fixture, 'case-2': fixture}
+            # Both different literal sets resolve to identical effective values.
+            # The second set explicitly supplies one more already-defaulted value.
+            plan = self.plan('4', '4')
+            plan['sets'][1]['parameters']['application.amplitude'] = '1.25'
+            inspection, report, code = fixture
+            second = root / 'second'; shutil.copytree(inspection, second)
+            p = second / 'parameter-overrides.json'; accepted = json.loads(p.read_text())
+            accepted['arguments']['application.amplitude'] = '1.25'; p.write_text(json.dumps(accepted))
+            fixtures['case-2'] = (second, report, code)
+            calls = []; output = root / 'duplicate'
+            self.assertEqual(self.sweep['execute'](plan, root, output, self.runner(fixtures, calls)), 1)
+            self.assertEqual([row['inspection_status'] for row in self.sweep['validate'](output)['points']], ['accepted'] * 2)
+            self.assertTrue(all(call[1] for call in calls))
+            self.assertFalse(list((output / 'runs').iterdir()))
+            for label, params, exceptions, states in [
+                ('invalid', self.plan('8'), {}, ('error', 'not-run')),
+                ('inspection-timeout', self.plan('4'), {('case-1', True): 'timeout'}, ('timeout', 'not-run')),
+                ('runtime-timeout', self.plan('4'), {('case-1', False): 'timeout'}, ('accepted', 'timeout')),
+                ('runtime-refused', self.plan('4'), {('case-1', False): 1}, ('accepted', 'error')),
+                ('interrupted', self.plan('4'), {('case-1', True): 'interrupted'}, ('interrupted', 'not-run'))]:
+                out = root / label
+                code = self.sweep['execute'](params, root, out, self.runner(fixtures, [], exceptions))
+                self.assertEqual(code, 130 if label == 'interrupted' else 1)
+                row, = self.sweep['validate'](out)['points']
+                self.assertEqual((row['inspection_status'], row['status']), states)
+
+    def test_literal_transport_success_and_outer_inventory(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixture = self.fixture(root / 'fixture', '4')
+            calls = []; output = root / 'sweep'
+            self.assertEqual(self.sweep['execute'](self.plan('4'), root, output,
+                             self.runner({'case-1': fixture}, calls)), 0)
+            self.assertEqual(self.sweep['validate'](output)['counts']['passed'], 1)
+            valid = run([ROOT / 'bin/vigilia-sweep', 'validate', output, '--require-pass'])
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            literal = 'µV = $(touch NEVER-CREATED); * {output}'
+            point = {'parameters': {'processing.label': literal}}
+            command = self.sweep['native_command'](self.plan('4'), point, output, True)
+            self.assertIn('processing.label=' + literal, command)
+            path = output / 'logs/case-1.run.log'; saved = path.read_bytes(); path.write_text('modified')
+            with self.assertRaisesRegex(ValueError, 'inventory/digests'):
+                self.sweep['validate'](output)
+            path.write_bytes(saved)
+            # The effective identity alone does not bind fixed argv slots.
+            inventory = output / 'inspection/case-1/processing-parameters.json'
+            original = inventory.read_bytes(); forged = json.loads(original)
+            forged['commands'][0]['argv'][1] = '--changed-amplitude-option'
+            inventory.write_text(json.dumps(forged))
+            self.sweep['write_json'](output / 'sweep-manifest.json', self.sweep['manifest'](output))
+            with self.assertRaisesRegex(ValueError, 'disagrees'):
+                self.sweep['validate'](output)
+            inventory.write_bytes(original)
+            # Even if the outer inventory is rewritten, the inner native
+            # seal and semantic link must still validate.
+            (output / 'runs/case-1/junit.xml').write_text('tampered')
+            self.sweep['write_json'](output / 'sweep-manifest.json', self.sweep['manifest'](output))
+            with self.assertRaisesRegex(ValueError, 'disagrees'):
+                self.sweep['validate'](output)
+
+    def test_real_child_timeout_and_literal_arguments(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            code = self.sweep['invoke']([sys.executable, '-c', 'import sys; print(sys.argv[1])', '$(touch bad)'],
+                                        root, root / 'literal.log', 3)
+            self.assertEqual(code, 0)
+            self.assertEqual((root / 'literal.log').read_text().strip(), '$(touch bad)')
+            self.assertFalse((root / 'bad').exists())
+            code = self.sweep['invoke']([sys.executable, '-c', 'import time; print("started", flush=True); time.sleep(30)'],
+                                        root, root / 'timeout.log', 1)
+            self.assertEqual(code, 'timeout')
+            self.assertIn('started', (root / 'timeout.log').read_text())
+
+
 @unittest.skipUnless(NATIVE, 'use --native with the full Vigilia dependencies')
 class NativeTests(unittest.TestCase):
     def test_real_chain_reference_runtime_and_publication(self):
@@ -2363,6 +2547,61 @@ class NativeTests(unittest.TestCase):
             self.assertEqual((xml.get('tests'), xml.get('failures'), xml.get('errors')), ('1', '0', '0'))
             self.assertEqual(next((example / 'report').rglob('total/reference.txt')).read_text(), '20\n')
             self.assertEqual(next((example / 'report').rglob('residual-total/reference.txt')).read_text(), '0\n')
+
+    def test_native_parameter_sweep(self):
+        with tempfile.TemporaryDirectory() as work:
+            example = Path(work) / 'example'
+            shutil.copytree(ROOT / 'examples/signal-processing', example)
+            env = dict(os.environ, NEUROSPACES_HARNESS_OPTION_EMAIL='0',
+                       PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
+            env.pop('WV_SIGNAL_FAULT', None)
+            def invoke(tool, *args, expected=0, extra_env=None):
+                result = run([ROOT / 'bin' / tool, *args], cwd=example, env=dict(env, **(extra_env or {})),
+                             timeout=120 if tool == 'vigilia-sweep' else 30)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                return result
+            spec = example / 'vigilia/specifications/signal.module.yml'
+            spec.write_text(spec.read_text().replace('id: signal-characterization',
+                'id: signal-characterization\n          reference_identity: parameter-set', 1))
+            original = spec.read_bytes()
+            plan = json.loads((example / 'sweep.json').read_text())
+            points = json.loads(invoke('vigilia-sweep', 'plan', 'sweep.json').stdout)['points']
+            # Independently prepared reference data for each point, not copied from the application.
+            for point in points:
+                amplitude = float(point['parameters']['application.amplitude'])
+                (example / 'reference.csv').write_text('build,sample\n' + ''.join(
+                    f'reference,{amplitude * x}\n' for x in (0, 1, 0, -1, 0, 1, 0, -1)))
+                options = sum((['--parameter', f'{key}={value}'] for key, value in point['parameters'].items()), [])
+                invoke('vigilia', '--module', plan['module'], *options, '--reporting-directory',
+                       f"derive-{point['id']}", 'derive', '--output-directory', 'vigilia')
+            self.assertFalse((example / 'observed.csv').exists())
+            def sweep(name, expected=0, extra_env=None):
+                invoke('vigilia-sweep', 'run', 'sweep.json', '--trusted', '--workspace', example,
+                       '--output-directory', example / name, expected=expected, extra_env=extra_env)
+                invoke('vigilia-sweep', 'validate', example / name)
+                return json.loads((example / name / 'sweep.json').read_text())
+            normal = sweep('sweep-pass')
+            self.assertEqual([p['status'] for p in normal['points']], ['passed', 'passed'])
+            self.assertNotEqual(*[p['accepted']['parameter_set_id'] for p in normal['points']])
+            self.assertNotEqual(*[p['run_id'] for p in normal['points']])
+            invoke('vigilia-sweep', 'validate', 'sweep-pass', '--require-pass')
+            broken = sweep('sweep-fault', expected=1, extra_env={'WV_SIGNAL_FAULT': '1'})
+            self.assertEqual([p['status'] for p in broken['points']], ['failed', 'failed'])
+            invoke('vigilia-sweep', 'validate', 'sweep-fault', '--require-pass', expected=1)
+            # A missing applicable reference is a non-verification, never a mismatch.
+            (example / 'observed.csv').unlink()
+            plan['sets'][0]['parameters']['application.amplitude'] = '0.75'
+            (example / 'sweep.json').write_text(json.dumps(plan))
+            missing = sweep('sweep-missing', expected=1)
+            self.assertEqual([p['status'] for p in missing['points']], ['error', 'not-run'])
+            self.assertFalse((example / 'observed.csv').exists())
+            self.assertEqual(spec.read_bytes(), original)
+            # Validate relocated retained artifacts without access to the project/reference tree.
+            relocated = Path(work) / 'relocated'
+            shutil.copytree(example / 'sweep-pass', relocated)
+            shutil.rmtree(example)
+            validation = run([ROOT / 'bin/vigilia-sweep', 'validate', relocated, '--require-pass'])
+            self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
 
     def test_native_invocation_parameter_overrides(self):
         with tempfile.TemporaryDirectory() as work:

@@ -702,6 +702,30 @@ class ImplementationLinkPolicyTests(unittest.TestCase):
             self.assertFalse(link.is_symlink())
             self.assertIn('No verified implementation links found', cleanup(True, False, '--apply')['output'])
 
+class SweepWorkflowTests(unittest.TestCase):
+    def test_adapter_scheduling_help_completion_and_literal_dry_run(self):
+        scheduled = []
+        adapter = ROOT / 'configured-workflows/automation-commands-sweeps.py'
+        ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),
+              '_completor_generic_expander': lambda data: data}
+        exec(compile(adapter.read_text(), str(adapter), 'exec'), ns)
+        for mode, option in [('plan', None), ('run', '--trusted'), ('validate', '--require-pass')]:
+            prefix = 'test_parameter_sweep_' + mode
+            literal = "path with spaces; $(touch NEVER-CREATED).json"
+            args = [literal] + ([option] if option else [])
+            ns[prefix](args)
+            commands, options = scheduled.pop()
+            self.assertEqual(commands, ['python3 "$(git rev-parse --show-toplevel)/bin/vigilia-sweep" '
+                                        + mode + ' ' + shlex.join(args)])
+            self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
+            help_text = ns[prefix + '_help'](prefix, [])
+            completion = ns[prefix + '_completor'](prefix, [], {})
+            self.assertEqual(completion['operation_path'], ['test', 'parameter_sweep_' + mode])
+            if option:
+                self.assertIn(option, help_text)
+                self.assertIn(option, completion['option_descriptions'])
+
+
 @unittest.skipUnless(os.environ.get('WV_DOCUMENT_REAL_ENGINE') == '1',
                      'set WV_DOCUMENT_REAL_ENGINE=1 to exercise installed workflow')
 class InstalledAdapterTests(unittest.TestCase):
@@ -729,6 +753,16 @@ class InstalledAdapterTests(unittest.TestCase):
             # Inspect and preview only: recursively running CI here would run this test again.
             self.assertIn('ci plan', workflows)
             self.assertIn('ci run', workflows)
+            for mode in ('plan', 'run', 'validate'):
+                self.assertIn('test parameter_sweep_' + mode, workflows)
+            sweep_plan = ROOT / 'examples/signal-processing/sweep.json'
+            sweep_command = [launcher, 'test', 'parameter_sweep_plan', str(sweep_plan)]
+            preview = run(sweep_command[:3] + ['--dry-run'] + sweep_command[3:])
+            self.assertIn('bin/vigilia-sweep" plan', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            points = json.loads(run(sweep_command))['points']
+            self.assertEqual([point['id'] for point in points], ['unit', 'half'])
+            self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
             plan = run([launcher, 'ci', 'plan', '--', '--test-only', '--focused'])
             self.assertIn('"kind": "ci-stage-plan"', plan)
             self.assertIn('"stage": "make-check"', plan)

@@ -28,6 +28,8 @@ documentation:
     links; ensure reference derivation does not claim application execution.
     Validate typed presentation profiles against exact retained previews,
     portable profile inventories, and refusal without altering native evidence.
+    Exercise bounded parameter sweeps: non-executing expansion and inspection,
+    distinct native report identities, mismatch/stop policies and portable inventories.
 command_definitions:
   - description: Verify reusable processing utilities and legacy comparison boundaries
     command: python3 ci/tests/test-vigilia-process-utilities.py

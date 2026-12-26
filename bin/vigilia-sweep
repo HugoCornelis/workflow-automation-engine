@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""Plan, execute and independently validate bounded indexed Vigilia sweeps."""
+
+import argparse
+from collections import Counter
+from decimal import Decimal
+from itertools import product
+import os
+from pathlib import Path
+import re
+import runpy
+import signal
+import subprocess
+import sys
+from xml.etree.ElementTree import ParseError
+
+
+BIN = Path(__file__).resolve().parent
+EVIDENCE = runpy.run_path(str(BIN / 'vigilia-evidence'))
+PROCESSING = runpy.run_path(str(BIN / 'vigilia-validate-processing'))
+JUNIT = runpy.run_path(str(BIN / 'vigilia-validate-junit'))
+MANIFEST = 'sweep-manifest.json'
+MAX_RUNS = 64
+MAX_PLAN_BYTES = 1024 * 1024
+PARAMETER = re.compile(r'(?:application|processing)\.[A-Za-z][A-Za-z0-9_-]*')
+POINT = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,62}')
+NUMBER = re.compile(r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
+
+
+class SweepError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise SweepError(message)
+
+
+def read_json(path, limit=None):
+    require(path.is_file() and not path.is_symlink(), f'missing or unsafe JSON file: {path}')
+    if limit is not None:
+        require(path.stat().st_size <= limit, f'JSON file too large: {path}')
+    return PROCESSING['parse'](path.read_text(encoding='utf-8'))
+
+
+def write_json(path, data):
+    EVIDENCE['atomic_write'](path, EVIDENCE['canonical_json'](data))
+
+
+def literal(value):
+    return (isinstance(value, str) and len(value.encode('utf-8')) <= 4096
+            and not re.search(r'[\x00-\x1f\x7f]', value))
+
+
+def relative_path(value):
+    return (isinstance(value, str) and bool(value)
+            and all(part not in ('', '.', '..') and re.fullmatch(r'[A-Za-z0-9._-]+', part)
+                    for part in value.split('/')))
+
+
+def parameter_map(parameters):
+    require(isinstance(parameters, dict) and 1 <= len(parameters) <= 32
+            and all(PARAMETER.fullmatch(name) and literal(value) for name, value in parameters.items()),
+            'parameters must be 1–32 qualified names with literal string values')
+    return dict(sorted(parameters.items()))
+
+
+def expand(plan):
+    """Pure deterministic expansion; does not load project code or run a command."""
+    require(isinstance(plan, dict) and set(plan) <= {
+        'schema_version', 'module', 'config_filename', 'sets', 'axes', 'max_runs',
+        'timeout_seconds', 'on_mismatch', 'require_snapshots'}, 'invalid sweep plan fields')
+    require(type(plan.get('schema_version')) is int and plan['schema_version'] == 1,
+            'unsupported sweep plan schema')
+    require(relative_path(plan.get('module')), 'an exact relative module path is required')
+    if 'config_filename' in plan:
+        require(relative_path(plan['config_filename']), 'config_filename must be a relative path')
+    limit = plan.get('max_runs', 16)
+    timeout = plan.get('timeout_seconds', 120)
+    require(type(limit) is int and 1 <= limit <= MAX_RUNS, 'max_runs must be in 1..64')
+    require(type(timeout) is int and 1 <= timeout <= 600, 'timeout_seconds must be in 1..600')
+    require(plan.get('on_mismatch', 'continue') in ('continue', 'stop'), 'invalid on_mismatch policy')
+    require(type(plan.get('require_snapshots', False)) is bool, 'require_snapshots must be boolean')
+    require(('sets' in plan) != ('axes' in plan), 'declare exactly one of sets or axes')
+    points = []
+    if 'sets' in plan:
+        sets = plan['sets']
+        require(isinstance(sets, list) and 1 <= len(sets) <= limit, 'sets exceed max_runs or are empty')
+        for point in sets:
+            require(isinstance(point, dict) and set(point) == {'id', 'parameters'}
+                    and isinstance(point['id'], str) and POINT.fullmatch(point['id']), 'invalid named point')
+            points.append({'id': point['id'], 'parameters': parameter_map(point['parameters'])})
+    else:
+        axes = plan['axes']
+        require(isinstance(axes, dict) and 1 <= len(axes) <= 32, 'invalid axes mapping')
+        names = sorted(axes)
+        size = 1
+        for name in names:
+            values = axes[name]
+            require(PARAMETER.fullmatch(name) and isinstance(values, list) and bool(values)
+                    and all(literal(value) for value in values), 'invalid axis names or values')
+            require(len(set(values)) == len(values), 'duplicate literal axis values')
+            size *= len(values)
+            require(size <= limit, 'Cartesian product exceeds max_runs')
+        points = [{'id': f'point-{i:04d}', 'parameters': dict(zip(names, values))}
+                  for i, values in enumerate(product(*(axes[n] for n in names)), 1)]
+    require(len({p['id'].casefold() for p in points}) == len(points), 'duplicate point IDs')
+    require(len({tuple(p['parameters'].items()) for p in points}) == len(points), 'duplicate literal parameter sets')
+    return points
+
+
+def native_command(plan, point, report, inspection):
+    command = [str(BIN / 'vigilia'), '--module', plan['module'],
+               '--reporting-directory', str(report), '--console-type', 'linear']
+    if 'config_filename' in plan:
+        command.extend(['--config-filename', plan['config_filename']])
+    for name, value in point['parameters'].items():
+        command.extend(['--parameter', f'{name}={value}'])
+    command.append('--show-parameters' if inspection else '--output-xml-junit')
+    return command
+
+
+def invoke(argv, workspace, log, timeout):
+    """Retain combined output; timeout and interrupt kill the local process group."""
+    with log.open('xb') as output:
+        env = dict(os.environ, NEUROSPACES_HARNESS_OPTION_EMAIL='0')
+        env['PATH'] = str(BIN) + os.pathsep + env.get('PATH', '')
+        try:
+            child = subprocess.Popen(argv, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as error:
+            output.write(f"Cannot start native invocation: {error}\n".encode('utf-8', 'replace'))
+            return 127
+        with child:
+            try:
+                return child.wait(timeout=timeout)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait()
+                return 'timeout' if isinstance(error, subprocess.TimeoutExpired) else 'interrupted'
+
+
+def accepted_inspection(path, point, module):
+    EVIDENCE['inventory'](path, excluded=set())
+    accepted = read_json(path / 'parameter-overrides.json')
+    PROCESSING['validate_override_record']({'parameter_overrides': accepted,
+        'selection': {'mode': 'filtered', 'filters': ['module', 'parameter_overrides']}})
+    inventory = read_json(path / 'processing-parameters.json')
+    require(isinstance(inventory, dict) and set(inventory) == {'schema_version', 'cases', 'commands'}
+            and type(inventory['schema_version']) is int and inventory['schema_version'] == 1
+            and isinstance(inventory['cases'], list) and len(inventory['cases']) == 1
+            and isinstance(inventory['commands'], list) and len(inventory['commands']) <= 1,
+            'inspection must describe one indexed case')
+    case, = inventory['cases']
+    require(isinstance(case, dict) and set(case) == {'case', 'parameter_set_id', 'parameters'}
+            and case['case'] == accepted['case'] and case['parameter_set_id'] == accepted['parameter_set_id'],
+            'inspection case/identity disagrees with accepted overrides')
+    application = None
+    if inventory['commands']:
+        command, = inventory['commands']
+        require(isinstance(command, dict) and set(command) == {'module', 'command_definition_path', 'schema_version', 'argv', 'parameters'}
+                and command['module'] == module, 'inspected application module or record differs')
+        application = {key: command[key] for key in ('schema_version', 'argv', 'parameters')}
+        # Reuse structural binding validation; this validates a plan, not execution.
+        PROCESSING['validate_application_execution'](dict(application, transport='local-expect', status='spawned'))
+    processing = case['parameters']
+    require(isinstance(processing, dict) and set(processing) <= {'processing'}, 'unexpected processing namespace')
+    if processing:
+        PROCESSING['validate_parameters']({'parameters': processing, 'steps': [], 'mode': 'reference', 'status': 'error'})
+    identity = PROCESSING['parameter_set_id'](processing, application)
+    require(identity == accepted['parameter_set_id'], 'invalid inspected parameter-set identity')
+    entries = dict(processing)
+    if application:
+        entries.update(application['parameters'])
+    require(set(point['parameters']) == set(accepted['arguments']), 'accepted override names differ from plan')
+    for name, requested in point['parameters'].items():
+        namespace, parameter = name.split('.', 1)
+        entry = entries[namespace][parameter]
+        argument = accepted['arguments'][name]
+        require(argument == entry['argument'], 'accepted override disagrees with inspected typed value')
+        if entry['type'] == 'integer':
+            equal = bool(re.fullmatch(r'-?(?:0|[1-9][0-9]*)', requested)) and int(requested) == int(argument)
+        elif entry['type'] == 'number':
+            # Refuse lossy numeric spellings rather than introducing a second
+            # rounding policy. The native declaration remains authoritative.
+            equal = bool(NUMBER.fullmatch(requested)) and Decimal(requested) == Decimal(argument)
+        elif entry['type'] == 'boolean':
+            equal = {'0': 'false', '1': 'true'}.get(requested, requested) == argument
+        else:
+            equal = requested == argument
+        require(equal, f'accepted argument differs from requested value: {name}')
+    return accepted
+
+
+# Validation failures are deliberately classified as infrastructure errors,
+# never as a successful verification or a verified numerical mismatch.
+INVALID = (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, ArithmeticError, ParseError)
+
+
+def report_verdict(report, inspection, accepted, exit_code, require_snapshots, seal=False):
+    run = read_json(report / 'run.json')
+    require(run.get('parameter_overrides') == accepted and run.get('exit_code') == exit_code,
+            'native invocation identity or exit status does not match inspection')
+    if seal:
+        EVIDENCE['seal'](report)
+    EVIDENCE['verify_integrity'](report)
+    details = PROCESSING['validate_report'](report, require_snapshots=require_snapshots)
+    counts = run['result_counts']
+    # A native direct assertion failure (without the processing link), a
+    # reporting failure or any infrastructure event is not a verified mismatch.
+    if (run['status'] != 'Finished' or details['cases'] != 1 or counts['journal_records'] != 1
+            or counts['error'] or counts['infrastructure_errors'] or counts['skipped']):
+        return 'error', run['run_id']
+    inventory = read_json(inspection / 'processing-parameters.json')
+    case, = inventory['cases']
+    observed = read_json(report / 'timeline-actual' / accepted['case'] / 'processing-provenance.json')
+    execution = observed.get('application_execution')
+    application = {key: execution[key] for key in ('schema_version', 'argv', 'parameters')} if execution else None
+    command = ({key: inventory['commands'][0][key] for key in ('schema_version', 'argv', 'parameters')}
+               if inventory['commands'] else None)
+    require(observed.get('parameters', {}) == case['parameters'] and command == application,
+            'native parameter declarations or planned application argv changed since inspection')
+    verdict = 'passed' if exit_code == 0 and counts['passed'] == 1 else (
+              'failed' if exit_code != 0 and counts['failed'] == 1 else 'error')
+    if verdict != 'error':
+        junit = JUNIT['validate'](report / 'junit.xml')
+        require(junit == {'tests': 1, 'failures': int(verdict == 'failed'), 'errors': 0, 'skipped': 0},
+                'native JUnit verdict disagrees with report')
+    return verdict, run['run_id']
+
+
+def inspect_result(root, plan, point, exit_code):
+    if exit_code is None:
+        return 'not-run', None
+    if exit_code in ('timeout', 'interrupted'):
+        return exit_code, None
+    if exit_code == 0:
+        try:
+            return 'accepted', accepted_inspection(root / 'inspection' / point['id'], point, plan['module'])
+        except INVALID as error:
+            print(f"Inspection {point['id']}: {error}", file=sys.stderr)
+    return 'error', None
+
+
+def execution_result(root, plan, point, accepted, exit_code, seal=False):
+    if exit_code is None:
+        return 'not-run', None
+    if exit_code in ('timeout', 'interrupted'):
+        return exit_code, None
+    try:
+        return report_verdict(root / 'runs' / point['id'], root / 'inspection' / point['id'], accepted, exit_code,
+                              plan.get('require_snapshots', False), seal=seal)
+    except INVALID as error:
+        print(f"Verification {point['id']}: {error}", file=sys.stderr)
+        return 'error', None
+
+
+def inspections_valid(rows):
+    plans = [row['accepted'] for row in rows if row['inspection_status'] == 'accepted']
+    if len(plans) != len(rows):
+        return False
+    if len({p['case'] for p in plans}) != 1 or len({p['parameter_set_id'] for p in plans}) != len(rows):
+        print('Inspection refused: duplicate effective parameter sets or inconsistent case identities', file=sys.stderr)
+        return False
+    return True
+
+
+def inspection_summary(rows):
+    counts = Counter(row['inspection_status'] for row in rows)
+    return {name: counts[name] for name in ('accepted', 'error', 'timeout', 'interrupted', 'not-run')}
+
+
+def result_summary(rows):
+    counts = Counter(row['status'] for row in rows)
+    return {name: counts[name] for name in ('passed', 'failed', 'error', 'timeout', 'interrupted', 'not-run')}
+
+
+def result_exit(rows):
+    if any('interrupted' in (row['inspection_status'], row['status']) for row in rows):
+        return 130
+    return 0 if all(row['status'] == 'passed' for row in rows) else 1
+
+
+def manifest(root):
+    files = []
+    for name in EVIDENCE['inventory'](root, excluded={MANIFEST}):
+        digest, size = EVIDENCE['sha256_file'](root / name)
+        files.append({'path': name, 'sha256': digest, 'size': size})
+    return {'schema_version': 1, 'algorithm': 'sha256', 'files': files}
+
+
+def fresh_rows(points):
+    return [dict(point, inspection_exit=None, inspection_status='not-run', accepted=None,
+                 execution_exit=None, status='not-run', run_id=None) for point in points]
+
+
+def execute(plan, workspace, root, runner=invoke):
+    points = expand(plan)
+    require(workspace.is_dir(), 'workspace must be an existing trusted directory')
+    # Do not place new files inside previous native or sweep evidence, even
+    # via an alternative spelling or a symlink to its parent directory.
+    root = root.parent.resolve(strict=True) / root.name
+    for parent in root.parents:
+        require(not any((parent / marker).exists() or (parent / marker).is_symlink()
+                        for marker in ('run.json', 'sweep.json', MANIFEST, EVIDENCE['MANIFEST'])),
+                f'output would modify existing evidence: {parent}')
+    root.mkdir(mode=0o700)  # exclusive; never reuse an existing sweep/report
+    for folder in ('inspection', 'runs', 'logs'):
+        (root / folder).mkdir()
+    write_json(root / 'plan.json', plan)
+    rows = fresh_rows(points)
+    timeout = plan.get('timeout_seconds', 120)
+    for point, row in zip(points, rows):
+        print(f"Sweep inspection: {point['id']}", flush=True)
+        row['inspection_exit'] = runner(native_command(plan, point, root / 'inspection' / point['id'], True),
+                                        workspace, root / 'logs' / (point['id'] + '.inspect.log'), timeout)
+        row['inspection_status'], row['accepted'] = inspect_result(root, plan, point, row['inspection_exit'])
+        if row['inspection_status'] == 'interrupted':
+            break
+    ready = inspections_valid(rows)
+    if ready:
+        for point, row in zip(points, rows):
+            print(f"Sweep verification: {point['id']}", flush=True)
+            row['execution_exit'] = runner(native_command(plan, point, root / 'runs' / point['id'], False),
+                                            workspace, root / 'logs' / (point['id'] + '.run.log'), timeout)
+            row['status'], row['run_id'] = execution_result(root, plan, point, row['accepted'], row['execution_exit'], seal=True)
+            print(f"  {row['status']}", flush=True)
+            if row['status'] not in ('passed', 'failed') or (row['status'] == 'failed' and plan.get('on_mismatch') == 'stop'):
+                break
+    result = sweep_result(rows, ready)
+    write_json(root / 'sweep.json', result)
+    write_json(root / MANIFEST, manifest(root))
+    validate(root)
+    print(f"Inspection gate: {result['inspection_gate']}; {result['inspection_counts']}", flush=True)
+    print(f"Sweep result: {result['exit_code']}; {result['counts']}; evidence: {root}", flush=True)
+    return result['exit_code']
+
+
+def sweep_result(rows, ready):
+    return {'schema_version': 1, 'points': rows, 'counts': result_summary(rows),
+            'inspection_gate': 'ready' if ready else 'refused', 'inspection_counts': inspection_summary(rows),
+            'exit_code': result_exit(rows)}
+
+
+def checked_exit(value):
+    require(value is None or value in ('timeout', 'interrupted') or type(value) is int and -255 <= value <= 255,
+            'invalid child process status')
+    return value
+
+
+def validate(root):
+    """Independent, read-only reconciliation of plan, retained inspections and native seals."""
+    require({p.name for p in root.iterdir()} == {'inspection', 'runs', 'logs', 'plan.json', 'sweep.json', MANIFEST},
+            'invalid sweep root inventory')
+    read_json(root / MANIFEST)
+    require((root / MANIFEST).read_bytes() == EVIDENCE['canonical_json'](manifest(root)), 'sweep inventory/digests differ')
+    plan = read_json(root / 'plan.json', MAX_PLAN_BYTES)
+    points = expand(plan)
+    result = read_json(root / 'sweep.json')
+    rows = fresh_rows(points)
+    require(len(result['points']) == len(rows), 'sweep result does not cover every planned point')
+    expected_paths = {'inspection': set(), 'runs': set(), 'logs': set()}
+    interrupted = False
+    for point, row, stored in zip(points, rows, result['points']):
+        code = checked_exit(stored['inspection_exit'])
+        require((code is None) == interrupted, 'invalid inspection execution order')
+        row['inspection_exit'] = code
+        if code is not None:
+            expected_paths['inspection'].add(point['id'])
+            expected_paths['logs'].add(point['id'] + '.inspect.log')
+        row['inspection_status'], row['accepted'] = inspect_result(root, plan, point, code)
+        interrupted |= code == 'interrupted'
+    ready = inspections_valid(rows)
+    allowed = ready
+    run_ids = set()
+    for point, row, stored in zip(points, rows, result['points']):
+        code = checked_exit(stored['execution_exit'])
+        require((code is not None) == allowed, 'invalid verification execution order or missing point')
+        row['execution_exit'] = code
+        if code is not None:
+            expected_paths['runs'].add(point['id'])
+            expected_paths['logs'].add(point['id'] + '.run.log')
+        row['status'], row['run_id'] = execution_result(root, plan, point, row['accepted'], code)
+        if row['run_id'] is not None:
+            require(row['run_id'] not in run_ids, 'duplicate native run identity')
+            run_ids.add(row['run_id'])
+        allowed = allowed and (row['status'] == 'passed' or row['status'] == 'failed' and plan.get('on_mismatch') != 'stop')
+    for folder, expected in expected_paths.items():
+        paths = list((root / folder).iterdir())
+        require(all(p.is_file() if folder == 'logs' else p.is_dir() for p in paths),
+                f'invalid {folder} entries')
+        actual = {p.name for p in paths}
+        # Native early refusal can precede creation of its report; logs must
+        # exist for every attempted invocation and no unplanned report may exist.
+        require(actual == expected if folder == 'logs' else actual <= expected,
+                f'unplanned or missing {folder} inventory')
+    require((root / 'sweep.json').read_bytes() == EVIDENCE['canonical_json'](sweep_result(rows, ready)),
+            'sweep result disagrees with retained evidence')
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='operation', required=True)
+    preview = commands.add_parser('plan', help='expand a declarative plan without execution')
+    preview.add_argument('plan', type=Path)
+    run = commands.add_parser('run', help='inspect and execute a trusted sweep')
+    run.add_argument('plan', type=Path)
+    run.add_argument('--trusted', action='store_true', help='authorize trusted project configuration and execution')
+    run.add_argument('--workspace', type=Path, default=Path.cwd(), help='project working directory')
+    run.add_argument('--output-directory', type=Path, required=True, help='new retained sweep directory')
+    verify = commands.add_parser('validate', help='validate an existing retained sweep without application execution')
+    verify.add_argument('directory', type=Path)
+    verify.add_argument('--require-pass', action='store_true', help='also require every planned point to pass')
+    args = parser.parse_args(argv)
+    try:
+        if args.operation == 'validate':
+            result = validate(args.directory.absolute())
+            print(f"Valid sweep evidence (unsigned): inspection {result['inspection_gate']}; {result['counts']}")
+            return int(args.require_pass and result['exit_code'] != 0)
+        plan = read_json(args.plan, MAX_PLAN_BYTES)
+        points = expand(plan)
+        if args.operation == 'plan':
+            print(EVIDENCE['canonical_json']({'schema_version': 1, 'module': plan['module'], 'points': points}).decode(), end='')
+            return 0
+        require(args.trusted, 'run requires --trusted after reviewing the project and plan')
+        return execute(plan, args.workspace.resolve(), args.output_directory.absolute())
+    except INVALID as error:
+        print(f'Vigilia sweep: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

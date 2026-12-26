@@ -29,6 +29,7 @@ dist_bin_SCRIPTS = \
 	bin/vigilia-validate-publication \
 	bin/vigilia-evidence \
 	bin/vigilia-process \
+	bin/vigilia-sweep \
 	bin/workflow \
 	bin/cpu_trace_2_timeline \
 	bin/cpu_timeline_compare \
@@ -107,6 +108,7 @@ EXTRA_DIST = \
 	examples/signal-processing/produce.py \
 	examples/signal-processing/reference.csv \
 	examples/signal-processing/presentation.json \
+	examples/signal-processing/sweep.json \
 	examples/signal-processing/vigilia/specifications/signal.module.yml \
 	examples/processing-graph/vigilia.config \
 	examples/processing-graph/processing.py \
@@ -121,6 +123,7 @@ EXTRA_DIST = \
 	configured-workflows/automation-commands-publication.py \
 	configured-workflows/publication-workflows.py \
 	configured-workflows/automation-commands-tutorials.py \
+	configured-workflows/automation-commands-sweeps.py \
 	configured-workflows/tutorial-workflows.py \
 	configured-workflows/automation-commands-documentation \
 	configured-workflows/automation-commands-git-rewrite.py \
