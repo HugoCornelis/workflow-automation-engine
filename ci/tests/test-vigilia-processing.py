@@ -1475,6 +1475,144 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(run([ROOT / 'bin/vigilia-evidence', 'verify', f.report]).returncode, 0)
         self.assertEqual(run([ROOT / 'bin/vigilia-validate-publication', output]).returncode, 0)
 
+    def test_typed_presentation_defaults_and_reset(self):
+        import html
+        import re
+        import zipfile
+        f = self.f
+        f.test['conversion']['chain'][0]['extension'] = 'csv'
+        literal = '<script>alert(1)</script>'
+        f.reference.write_text(f'sample,note\n10,alpha\n2,{literal}\n-3,gamma\n')
+        f.observed.write_text(f'sample,note\n10,alpha\n4,{literal}\n-3,gamma\n')
+        self.generate()
+        p = run([ROOT / 'bin/vigilia-evidence', 'seal', f.report])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        before = (f.report / 'results.jsonl').read_bytes(), f.marker.read_bytes()
+        profile = {'schema_version': 1, 'views': [
+            {'case': 'case.module/case', 'artifact': 'normalized', 'presentation': {
+                'table-filter': 'gamma', 'table-sort-column': 1, 'table-sort-order': 'descending',
+                'plot-open': True, 'plot-column': 1, 'plot-first-row': 2, 'plot-last-row': 3}},
+            {'case': 'case.module/case', 'comparison': 'normalized',
+             'presentation': {'table-filter': literal, 'plot-open': False}}]}
+        path = f.base / 'profile with spaces.json'
+        path.write_text(json.dumps(profile))
+        page = self.publish('--reference-base', f.base, '--report', f.report,
+                            '--interactive', '--presentation', path)
+        self.assertEqual(page.count('data-vigilia-presentation='), 2)
+        self.assertEqual(page.count('Declared presentation defaults'), 2)
+        self.assertIn('Native assertion outcome: failed', page)
+        self.assertNotIn(literal, page)
+        attributes = [json.loads(html.unescape(item)) for item in
+                      re.findall(r'data-vigilia-presentation="([^"]*)"', page)]
+        self.assertEqual(attributes, [profile['views'][1]['presentation'], profile['views'][0]['presentation']])
+        output = f.base / 'publication'
+        self.assertEqual(json.loads((output / 'presentation-profile.json').read_text()), profile)
+        def exercise(browser):
+            comparison = browser.locator('.comparison .pair[data-vigilia-presentation]')
+            self.assertEqual(comparison.get_by_label('Filter rows').first.input_value(), literal)
+            pair = browser.locator('article .pair[data-vigilia-presentation]')
+            table = pair.locator('table').first
+            controls = pair.get_by_role('group', name='Table presentation controls').first
+            self.assertEqual(controls.get_by_label('Filter rows').input_value(), 'gamma')
+            self.assertEqual(table.locator('tr:visible').count(), 2)
+            self.assertEqual(controls.get_by_label('Sort by').input_value(), '0')
+            self.assertEqual(controls.get_by_label('Order').input_value(), '-1')
+            controls.get_by_label('Filter rows').fill('')
+            controls.get_by_label('Order').select_option('1')
+            controls.get_by_role('button', name='Reset table').click()
+            self.assertEqual(controls.get_by_label('Filter rows').input_value(), 'gamma')
+            self.assertEqual(controls.get_by_label('Order').input_value(), '-1')
+            panel = pair.locator('xpath=following-sibling::details[contains(@class, "interactive-plot")][1]')
+            self.assertTrue(panel.evaluate('panel => panel.open'))
+            self.assertEqual(panel.locator('polyline').count(), 2)
+            self.assertEqual(panel.get_by_label('First row').input_value(), '2')
+            self.assertEqual(panel.get_by_label('Last row').input_value(), '3')
+            panel.get_by_label('First row').fill('1')
+            panel.locator('input[type=checkbox]').first.uncheck()
+            panel.get_by_role('button', name='Reset plot').click()
+            self.assertEqual(panel.get_by_label('First row').input_value(), '2')
+            self.assertEqual(panel.get_by_label('Last row').input_value(), '3')
+            self.assertEqual(panel.locator('polyline').count(), 2)
+            self.assertIn('Native assertion outcome: failed', browser.locator('body').inner_text())
+        self.interactive_browser(output, exercise)
+        self.assertEqual(before, ((f.report / 'results.jsonl').read_bytes(), f.marker.read_bytes()))
+        self.assertEqual(run([ROOT / 'bin/vigilia-evidence', 'verify', f.report]).returncode, 0)
+        validator = ROOT / 'bin/vigilia-validate-publication'
+        archive = f.base / 'profile.zip'
+        check = run([validator, output, '--package', archive])
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        with zipfile.ZipFile(archive) as zipped:
+            zipped.extractall(f.base / 'relocated')
+        self.assertEqual(run([validator, f.base / 'relocated']).returncode, 0)
+        (f.base / 'relocated/presentation-profile.json').write_text('{}')
+        self.assertNotEqual(run([validator, f.base / 'relocated']).returncode, 0)
+
+    def test_invalid_presentation_profiles_refused(self):
+        import copy
+        f = self.f
+        f.test['conversion']['chain'][0]['extension'] = 'csv'
+        f.reference.write_text('sample,note\n1,alpha\n2,beta\n')
+        f.observed.write_text('sample,note\n1,alpha\n2,beta\n')
+        self.generate()
+        original = (f.report / 'results.jsonl').read_bytes(), f.marker.read_bytes()
+        good = {'schema_version': 1, 'views': [
+            {'case': 'case.module/case', 'artifact': 'normalized',
+             'presentation': {'plot-column': 1}}]}
+        path = f.base / 'views.json'
+        path.write_text(json.dumps(good))
+        args = ['--reference-base', f.base, '--report', f.report, '--presentation', path]
+        self.assertIn('requires --interactive', self.publish(*args, succeeds=False))
+        args += ['--interactive']
+        cases = [
+            ('unknown setting', {'application.amplitude': 2}),
+            ('bool is not int', {'plot-column': True}),
+            ('integer is not bool', {'plot-open': 1}),
+            ('control characters', {'table-filter': 'a\nb'}),
+            ('invalid enum', {'table-sort-order': 'backwards'}),
+            ('unavailable table column', {'table-sort-column': 3}),
+            ('nonnumeric plot column', {'plot-column': 2}),
+            ('unavailable rows', {'plot-last-row': 3}),
+            ('inverted range', {'plot-first-row': 2, 'plot-last-row': 1}),
+            ('absent players', {'playback-speed': 1.5}),
+            ('unsupported playback rate', {'playback-speed': 10}),
+            ('nonfinite seconds', {'playback-seconds': float('inf')}),
+        ]
+        for label, params in cases:
+            with self.subTest(label=label):
+                data = copy.deepcopy(good)
+                data['views'][0]['presentation'] = params
+                path.write_text(json.dumps(data))
+                self.publish(*args, succeeds=False)
+        for label in ('unselected', 'unknown artifact', 'duplicate', 'two target kinds', 'image', 'wrong schema', 'empty views'):
+            with self.subTest(label=label):
+                data = copy.deepcopy(good)
+                view = data['views'][0]
+                if label == 'unselected':
+                    view['case'] = 'other/case'
+                elif label == 'unknown artifact':
+                    view['artifact'] = 'missing'
+                elif label == 'duplicate':
+                    data['views'].append(view)
+                elif label == 'two target kinds':
+                    view['comparison'] = 'normalized'
+                elif label == 'image':
+                    view['artifact'] = 'figure'
+                elif label == 'wrong schema':
+                    data['schema_version'] = True
+                else:
+                    data['views'] = []
+                path.write_text(json.dumps(data))
+                self.publish(*args, succeeds=False)
+        path.write_text('{"schema_version":1,"schema_version":1,"views":[]}')
+        self.publish(*args, succeeds=False)
+        path.write_text(' ' * (256 * 1024 + 1))
+        self.publish(*args, succeeds=False)
+        path.unlink()
+        (f.base / 'target.json').write_text(json.dumps(good))
+        path.symlink_to(f.base / 'target.json')
+        self.publish(*args, succeeds=False)
+        self.assertEqual(original, ((f.report / 'results.jsonl').read_bytes(), f.marker.read_bytes()))
+
     def test_interactive_preview_limits(self):
         import runpy
         preview = runpy.run_path(str(ROOT / 'bin/vigilia-publish-processing'))['csv_preview']
@@ -1556,6 +1694,30 @@ class PublicationTests(unittest.TestCase):
                     self.assertEqual(players.nth(j).evaluate('player => player.playbackRate'), 1)
                     self.assertTrue(players.nth(j).evaluate('player => player.paused'))
         self.interactive_browser(output, exercise, media=True)
+        profile = f.base / 'media-profile.json'
+        profile.write_text(json.dumps({'schema_version': 1, 'views': [
+            {'case': 'case.module/case', 'artifact': 'clip',
+             'presentation': {'playback-speed': 1.5, 'playback-seconds': 0.01}}]}))
+        self.publish('--reference-base', f.base, '--report', f.report, '--interactive',
+                     '--presentation', profile, name='no-assets', succeeds=False)
+        self.publish('--reference-base', f.base, '--report', f.report, '--interactive',
+                     '--media-assets', '--presentation', profile, name='media-defaults')
+        def exercise_defaults(browser):
+            pair = browser.locator('.pair[data-vigilia-presentation]')
+            panel = pair.locator('xpath=following-sibling::div[contains(@class, "shared-playback")][1]')
+            self.assertEqual(panel.get_by_label('Speed').input_value(), '1.5')
+            self.assertEqual(panel.get_by_label('Elapsed seconds').input_value(), '0.01')
+            players = pair.locator('video')
+            for j in range(2):
+                players.nth(j).evaluate('player => new Promise((resolve, reject) => { if (Number.isFinite(player.duration)) resolve(); else { player.addEventListener("loadedmetadata", resolve, {once:true}); setTimeout(() => reject(new Error("No media metadata")), 4000); } })')
+                self.assertTrue(players.nth(j).evaluate('player => player.paused'))
+            panel.get_by_label('Speed').select_option('0.5')
+            panel.get_by_role('button', name='Reset playback').click()
+            for j in range(2):
+                self.assertEqual(players.nth(j).evaluate('player => player.playbackRate'), 1.5)
+                self.assertAlmostEqual(players.nth(j).evaluate('player => player.currentTime'), .01, places=2)
+                self.assertTrue(players.nth(j).evaluate('player => player.paused'))
+        self.interactive_browser(f.base / 'media-defaults', exercise_defaults, media=True)
         self.assertEqual(before, f.marker.read_bytes())
         p = run([ROOT / 'bin/vigilia-evidence', 'verify', f.report])
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

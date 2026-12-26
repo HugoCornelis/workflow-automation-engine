@@ -211,6 +211,9 @@ class PublicationWorkflowTests(unittest.TestCase):
             self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
             self.assertEqual(shlex.split(commands[0].split('publication-workflows.py" ', 1)[1]), [mode, *arguments])
             self.assertIn('--output-directory', ns[name + '_help'](mode, []))
+            if mode in ('reference', 'verification', 'combined', 'dossier'):
+                self.assertIn('--presentation', ns[name + '_help'](mode, []))
+                self.assertIn('--presentation', ns[name + '_completor'](mode, [], {})['option_descriptions'])
             self.assertEqual(ns[name + '_completor'](mode, [], {})['operation_path'], ['documentation', 'publication_' + mode])
         self.assertIn(PUBLICATION_ADAPTER.name, (PUBLICATION_ADAPTER.parent / 'automation-configuration-data/workflow_filenames.yml').read_text())
         source = (ROOT / 'bin/workflow').read_text()
@@ -235,7 +238,8 @@ class PublicationWorkflowTests(unittest.TestCase):
 
     def test_combined_native_selection_is_temporary_and_read_only(self):
         self.call('combined', '--reference-base', 'reference', '--report', 'report',
-                  '--tag-query', 'manual AND example', '--module', 'a.module.yml', '--require-snapshots', '--interactive')
+                  '--tag-query', 'manual AND example', '--module', 'a.module.yml', '--require-snapshots', '--interactive',
+                  '--presentation', "view's defaults.json")
         self.assertEqual(len(self.calls), 2)
         inspection, publisher = (entry[0] for entry in self.calls)
         self.assertIn('--tag-query=manual AND example', inspection)
@@ -247,6 +251,7 @@ class PublicationWorkflowTests(unittest.TestCase):
         self.assertIn(str(self.root / 'reference'), publisher)
         self.assertIn('--require-snapshots', publisher)
         self.assertIn('--interactive', publisher)
+        self.assertEqual(publisher[publisher.index('--presentation') + 1], str(self.root / "view's defaults.json"))
         self.assertFalse(Path(publisher[publisher.index('--selection') + 1]).exists())
         self.assertTrue(all(cwd == self.root for _, cwd in self.calls))
 
@@ -278,6 +283,8 @@ class PublicationWorkflowTests(unittest.TestCase):
         self.call('reference', '--reference-base', '.', output='exists', expected=1)
         self.call('selection', output='link', expected=1)
         self.call('show', output='absent', expected=1)
+        self.call('verification', '--report', 'report', '--presentation', 'profile.json', expected=1)
+        self.call('dossier', '--report', 'report', '--presentation', 'profile.json', expected=1)
         self.assertEqual(self.calls, [])
 
     def test_inspection_failure_stops_publication_and_preserves_status(self):
@@ -288,13 +295,15 @@ class PublicationWorkflowTests(unittest.TestCase):
 
 
     def test_dossier_shared_selection_manifest_and_packaging(self):
-        self.call('dossier', '--report', 'report', '--tag-query', 'example', '--media-assets', '--interactive')
+        self.call('dossier', '--report', 'report', '--tag-query', 'example', '--media-assets', '--interactive',
+                  '--presentation', 'views.json')
         self.assertEqual(len(self.calls), 4)
         selection, manual, processing, validation = [argv for argv, _ in self.calls]
         self.assertIn('--tag-query=example', selection)
         self.assertIn('--tag-query=example', manual)
         self.assertIn('--media-assets', processing)
         self.assertIn('--interactive', processing)
+        self.assertEqual(processing[processing.index('--presentation') + 1], str(self.root / 'views.json'))
         self.assertFalse(Path(processing[processing.index('--selection') + 1]).exists())
         self.assertIn('--create-manifest', validation)
         publication = self.root / 'publication'

@@ -26,6 +26,8 @@ documentation:
     Verify typed application parameters before local command startup, literal
     argv, failure refusal, selected declarations and native application evidence
     links; ensure reference derivation does not claim application execution.
+    Validate typed presentation profiles against exact retained previews,
+    portable profile inventories, and refusal without altering native evidence.
 command_definitions:
   - description: Verify reusable processing utilities and legacy comparison boundaries
     command: python3 ci/tests/test-vigilia-process-utilities.py

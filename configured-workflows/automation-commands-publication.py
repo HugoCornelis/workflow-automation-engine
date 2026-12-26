@@ -47,7 +47,8 @@ def _publication_options(operation):
     if operation in ('reference', 'verification', 'combined', 'dossier'):
         options.update({'--require-snapshots': 'Refuse digest-only external input records',
                         '--media-assets': 'Copy supported media assets for local playback',
-                        '--interactive': 'Enable read-only browser presentation controls'})
+                        '--interactive': 'Enable read-only browser presentation controls',
+                        '--presentation': 'JSON presentation profile (requires --interactive)'})
     return options
 
 

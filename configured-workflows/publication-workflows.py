@@ -45,6 +45,7 @@ def parser_for():
             p.add_argument('--require-snapshots', action='store_true')
             p.add_argument('--media-assets', action='store_true')
             p.add_argument('--interactive', action='store_true')
+            p.add_argument('--presentation', type=Path, help='typed presentation defaults (requires --interactive)')
     return parser
 
 
@@ -140,6 +141,8 @@ def execute(args):
 
     # The publisher owns evidence checks, exact benchmark resolution, media
     # rendering, and its own output guard. No derive/run-tests invocation here.
+    if args.presentation and not args.interactive:
+        raise ValueError('--presentation requires --interactive')
     reference = path(getattr(args, 'reference_base', None))
     report = path(getattr(args, 'report', None))
     if report and under(output, report.resolve()):
@@ -168,6 +171,8 @@ def execute(args):
         command += ['--media-assets']
     if args.interactive:
         command += ['--interactive']
+    if args.presentation:
+        command += ['--presentation', path(args.presentation)]
     if args.selection:
         command += ['--selection', path(args.selection)]
     for case in args.case or []:
@@ -216,6 +221,8 @@ def dossier(args, workspace, output, native, reference, report):
                 command += ['--media-assets']
             if args.interactive:
                 command += ['--interactive']
+            if args.presentation:
+                command += ['--presentation', workspace / args.presentation]
             code = invoke(command, workspace)
             if code:
                 return code

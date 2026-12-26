@@ -8,6 +8,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -44,6 +45,8 @@ MEDIA = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
 SIDECARS = {media: suffix for suffix, media in MEDIA.items()
             if media.startswith(('video/', 'audio/')) or media in IMAGES - {'image/svg+xml'}}
 ASSET_LIMIT = 256 * 1024 * 1024
+PROFILE_LIMIT = 256 * 1024
+PROFILE_VIEWS = 128
 
 
 # Fixed, publisher-owned code; the CSP authorizes only this exact script.
@@ -72,6 +75,8 @@ INTERACTIVE_SCRIPT = r'''(() => {
     const n = Number(value);
     return Number.isFinite(n) ? n : null;
   };
+  const settings = new Map([...document.querySelectorAll('.pair')].map(pair =>
+    [pair, pair.dataset.vigiliaPresentation ? JSON.parse(pair.dataset.vigiliaPresentation) : {}]));
   const tables = new Map();
   for (const table of document.querySelectorAll('table[data-vigilia-csv]')) {
     const header = [...table.rows[0].cells].map(cell => cell.textContent);
@@ -84,6 +89,7 @@ INTERACTIVE_SCRIPT = r'''(() => {
     controls.className = 'view-controls';
     controls.setAttribute('role', 'group');
     controls.setAttribute('aria-label', 'Table presentation controls');
+    const defaults = settings.get(table.closest('.pair')) || {};
     const filter = element('input');
     filter.type = 'search';
     const column = element('select');
@@ -111,13 +117,19 @@ INTERACTIVE_SCRIPT = r'''(() => {
       }
       count.textContent = `${visible} of ${rows.length} preview rows`;
     }
+    function reset() {
+      filter.value = defaults['table-filter'] ?? '';
+      column.value = String((defaults['table-sort-column'] ?? 0) - 1);
+      direction.value = defaults['table-sort-order'] === 'descending' ? '-1' : '1';
+      update();
+    }
     filter.addEventListener('input', update);
     column.addEventListener('change', update);
     direction.addEventListener('change', update);
     controls.append(field('Filter rows', filter), field('Sort by', column), field('Order', direction),
-      button('Reset table', () => { filter.value = ''; column.value = '-1'; direction.value = '1'; update(); }), count);
+      button('Reset table', reset), count);
     table.closest('.scroll').before(controls);
-    update();
+    reset();
   }
   const svgNode = (tag, attrs, text) => {
     const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -129,18 +141,20 @@ INTERACTIVE_SCRIPT = r'''(() => {
   // Each pair gets its own view. In particular, do not mix consumed benchmarks
   // with a separately derived reference, or infer semantic time alignment.
   for (const pair of document.querySelectorAll('.pair')) {
+    const defaults = settings.get(pair);
     const curves = [];
     for (const table of pair.querySelectorAll('table[data-vigilia-csv]')) {
       const {header, data, numeric} = tables.get(table);
       const side = table.closest('.pair > div').querySelector('h5').textContent;
       header.forEach((name, i) => {
         if (numeric[i]) curves.push({label: `${side}: ${name || `Column ${i+1}`}`,
-          values: data.map(row => number(row[i]))});
+          values: data.map(row => number(row[i])), column: i + 1});
       });
     }
     if (curves.length) {
       const panel = element('details');
       panel.className = 'interactive-plot';
+      panel.open = defaults['plot-open'] ?? false;
       panel.append(element('summary', 'Explore numerical preview curves'));
       panel.append(element('p', 'Presentation only: original preview row ordinals, not time or verified alignment. ' +
         'Curves may have different units; select compatible columns. Filtering/sorting tables does not reorder curves.'));
@@ -150,7 +164,7 @@ INTERACTIVE_SCRIPT = r'''(() => {
       curves.forEach((curve, i) => {
         curve.checkbox = element('input');
         curve.checkbox.type = 'checkbox';
-        curve.checkbox.checked = i === 0;
+        curve.checkbox.checked = defaults['plot-column'] !== undefined ? curve.column === defaults['plot-column'] : i === 0;
         curve.color = colors[i % colors.length];
         const label = field(curve.label, curve.checkbox);
         label.style.borderLeft = `4px solid ${curve.color}`;
@@ -161,7 +175,7 @@ INTERACTIVE_SCRIPT = r'''(() => {
       for (const input of [start, end]) {
         input.type = 'number'; input.min = '1'; input.max = String(max); input.step = '1';
       }
-      start.value = '1'; end.value = String(max);
+      start.value = String(defaults['plot-first-row'] ?? 1); end.value = String(defaults['plot-last-row'] ?? max);
       const status = element('p'); status.setAttribute('aria-live', 'polite');
       const svg = svgNode('svg', {viewBox: '0 0 760 260', role: 'img', 'aria-label': 'Selected numerical curves by preview row'});
       function draw() {
@@ -206,8 +220,8 @@ INTERACTIVE_SCRIPT = r'''(() => {
       }
       range.append(field('First row', start), field('Last row', end),
         button('Previous rows', () => pan(-1)), button('Next rows', () => pan(1)), button('Reset plot', () => {
-        start.value = '1'; end.value = String(max);
-        curves.forEach((curve, i) => { curve.checkbox.checked = i === 0; }); draw();
+        start.value = String(defaults['plot-first-row'] ?? 1); end.value = String(defaults['plot-last-row'] ?? max);
+        curves.forEach((curve, i) => { curve.checkbox.checked = defaults['plot-column'] !== undefined ? curve.column === defaults['plot-column'] : i === 0; }); draw();
       }));
       panel.append(checks, range, status, svg);
       pair.after(panel);
@@ -220,10 +234,10 @@ INTERACTIVE_SCRIPT = r'''(() => {
     const players = media.map(items => items[0]);
     const panel = element('div'); panel.className = 'view-controls shared-playback';
     panel.append(element('p', 'Shared playback (elapsed media seconds, not simulation-time alignment).'));
-    const seek = element('input'); seek.type = 'number'; seek.min = '0'; seek.step = 'any'; seek.value = '0';
+    const seek = element('input'); seek.type = 'number'; seek.min = '0'; seek.step = 'any'; seek.value = String(defaults['playback-seconds'] ?? 0);
     const rate = element('select');
     for (const value of ['0.5', '1', '1.5', '2']) rate.append(new Option(value + '×', value));
-    rate.value = '1';
+    rate.value = String(defaults['playback-speed'] ?? 1);
     const status = element('span'); status.setAttribute('aria-live', 'polite');
     let shared = false;
     const pause = () => { shared = false; players.forEach(player => player.pause()); };
@@ -248,7 +262,7 @@ INTERACTIVE_SCRIPT = r'''(() => {
           if (shared) { pause(); status.textContent = 'Shared playback unavailable; use individual controls.'; }
         });
       }), button('Pause both', pause), button('Reset playback', () => {
-        pause(); seek.value = '0'; rate.value = '1'; seekBoth();
+        pause(); seek.value = String(defaults['playback-seconds'] ?? 0); rate.value = String(defaults['playback-speed'] ?? 1); seekBoth();
       }), status);
     for (const player of players) player.addEventListener('ended', () => { if (shared) pause(); });
     pair.after(panel);
@@ -298,7 +312,130 @@ def retained(base, entry, limit):
     return bytes(preview)
 
 
-def csv_preview(data, interactive=False):
+# The publisher defines the types and bounds of the presentation namespace.
+# A profile supplies defaults, never executable code, selectors or argument
+# templates. There is deliberately no dependency on live specifications.
+def presentation_values(values):
+    require(isinstance(values, dict) and bool(values), 'presentation must be a nonempty object')
+    integers = {'table-sort-column': (0, MAX_COLUMNS), 'plot-column': (1, MAX_COLUMNS),
+                'plot-first-row': (1, INTERACTIVE_ROWS), 'plot-last-row': (1, INTERACTIVE_ROWS)}
+    allowed = set(integers) | {'table-filter', 'table-sort-order', 'plot-open',
+                               'playback-seconds', 'playback-speed'}
+    require(set(values) <= allowed, 'unknown presentation parameter')
+    for key, value in values.items():
+        if key in integers:
+            lo, hi = integers[key]
+            require(type(value) is int and lo <= value <= hi,
+                    f'presentation.{key} must be an integer from {lo} to {hi}')
+        elif key == 'table-filter':
+            require(isinstance(value, str) and len(value) <= 256 and not re.search(r'[\x00-\x1f\x7f]', value),
+                    'presentation.table-filter must be text of at most 256 characters without control characters')
+        elif key == 'table-sort-order':
+            require(value in ('ascending', 'descending'), 'invalid presentation.table-sort-order')
+        elif key == 'plot-open':
+            require(type(value) is bool, 'presentation.plot-open must be boolean')
+        elif key == 'playback-speed':
+            require(type(value) in (int, float) and value in (0.5, 1, 1.5, 2), 'invalid presentation.playback-speed')
+        elif key == 'playback-seconds':
+            require(type(value) in (int, float) and 0 <= value <= 86400,
+                    'presentation.playback-seconds must be a finite number from 0 to 86400')
+    if 'plot-first-row' in values and 'plot-last-row' in values:
+        require(values['plot-first-row'] <= values['plot-last-row'], 'inverted presentation plot range')
+    return values
+
+
+def numeric_cell(value):
+    # Match the browser's finite numeric preview rule, including JS whitespace.
+    value = value.strip(' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
+    return bool(re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', value)) and math.isfinite(float(value))
+
+
+class PresentationView:
+    def __init__(self, identity, values):
+        self.identity = identity
+        self.values = values
+        self.tables = []
+        self.players = []
+
+    def table(self, rows):
+        header, data = rows[0], rows[1:INTERACTIVE_ROWS + 1]
+        columns = min(len(header), MAX_COLUMNS)
+        numeric = {i + 1 for i in range(columns) if data and all(
+            i < len(row) and numeric_cell(row[i]) for row in data)}
+        self.tables.append((columns, len(data), numeric))
+
+    def validate(self):
+        values = self.values
+        context = 'presentation view ' + repr(self.identity)
+        if any(key.startswith('table-') for key in values):
+            require(bool(self.tables), context + ': no retained CSV preview')
+            require(all(values.get('table-sort-column', 0) <= columns for columns, _, _ in self.tables),
+                    context + ': sort column unavailable in a preview')
+        if any(key.startswith('plot-') for key in values):
+            columns = set().union(*(numeric for _, _, numeric in self.tables))
+            require(bool(columns), context + ': no numeric preview curves')
+            if 'plot-column' in values:
+                require(values['plot-column'] in columns, context + ': numeric plot column unavailable')
+            maximum = max(rows for _, rows, numeric in self.tables if numeric)
+            lo, hi = values.get('plot-first-row', 1), values.get('plot-last-row', maximum)
+            require(1 <= lo <= hi <= maximum, context + ': row range outside retained preview')
+        if any(key.startswith('playback-') for key in values):
+            require(len(self.players) == 2 and self.players[0] == self.players[1],
+                    context + ': two retained players of the same kind required (use --media-assets)')
+
+    def pair(self, contents):
+        self.validate()
+        declarations = {'presentation.' + key: value for key, value in self.values.items()}
+        return ('<details><summary>Declared presentation defaults</summary><pre>' + esc(text_json(declarations))
+                + '</pre><p>Display only; controls require JavaScript. No evidence is changed.</p></details>'
+                + '<div class="pair" data-vigilia-presentation="' + esc(text_json(self.values)) + '">'
+                + contents + '</div>')
+
+
+class PresentationProfile:
+    def __init__(self, path):
+        require(not path.is_symlink() and path.is_file(), 'missing or unsafe presentation profile')
+        with path.open('rb') as handle:
+            raw = handle.read(PROFILE_LIMIT + 1)
+        require(len(raw) <= PROFILE_LIMIT, 'presentation profile exceeds size limit')
+        data = parse(raw.decode('utf-8'))
+        require(isinstance(data, dict) and set(data) == {'schema_version', 'views'}
+                and type(data['schema_version']) is int and data['schema_version'] == 1
+                and isinstance(data['views'], list) and 1 <= len(data['views']) <= PROFILE_VIEWS,
+                'invalid presentation profile schema or view count')
+        self.data = data
+        self.views = {}
+        self.used = set()
+        for entry in data['views']:
+            require(isinstance(entry, dict) and set(entry) in (
+                {'case', 'artifact', 'presentation'}, {'case', 'comparison', 'presentation'}),
+                'presentation view must name a case and exactly one artifact or comparison')
+            kind = 'artifact' if 'artifact' in entry else 'comparison'
+            name = entry[kind]
+            require(safe_case(entry['case']) and safe_case(name) and bool(name),
+                    'invalid presentation view identity')
+            identity = (entry['case'], kind, name)
+            require(identity not in self.views, 'duplicate presentation view')
+            self.views[identity] = PresentationView(identity, presentation_values(entry['presentation']))
+
+    def view(self, case, kind, name):
+        identity = (case, kind, name)
+        view = self.views.get(identity)
+        if view:
+            require(identity not in self.used, 'ambiguous presentation view identity')
+            self.used.add(identity)
+        return view
+
+    def finish(self):
+        require(self.used == set(self.views), 'presentation profile selects an unavailable or unselected view: '
+                + repr(sorted(set(self.views) - self.used)))
+
+
+def pair_html(contents, view):
+    return view.pair(contents) if view else '<div class="pair">' + contents + '</div>'
+
+
+def csv_preview(data, interactive=False, view=None):
     # Do not parse a cut-off CSV record. Preview only complete small CSV files.
     try:
         rows = list(csv.reader(io.StringIO(data.decode('utf-8'), newline=''), strict=True))
@@ -306,6 +443,8 @@ def csv_preview(data, interactive=False):
         return '<p>CSV preview unavailable; retained artifact fingerprint is shown above.</p>'
     if not rows:
         return '<p>Empty CSV artifact.</p>'
+    if view is not None:
+        view.table(rows)
     row_limit = INTERACTIVE_ROWS if interactive else MAX_ROWS
     cells = []
     for i, row in enumerate(rows[:row_limit + 1]):
@@ -345,7 +484,7 @@ class Assets:
         return relative
 
 
-def preview(base, entry, media=None, assets=None, interactive=False):
+def preview(base, entry, media=None, assets=None, interactive=False, view=None):
     sha, size = fingerprint(entry)
     media = media or MEDIA.get(Path(entry['original_path']).suffix.lower(), 'application/octet-stream')
     heading = (f'<p class="fingerprint">{esc(media)} · {size} bytes · SHA-256 <code>{sha}</code></p>')
@@ -358,6 +497,8 @@ def preview(base, entry, media=None, assets=None, interactive=False):
         if media in IMAGES:
             return heading + f'<img alt="{esc(media)} artifact" src="{source}">'
         tag = 'video' if media.startswith('video/') else 'audio'
+        if view is not None:
+            view.players.append(tag)
         return heading + (f'<{tag} controls preload="metadata"><source src="{source}" type="{esc(media)}">'
                           f'Playback unavailable in this browser.</{tag}>')
     limit = IMAGE_LIMIT if media in IMAGES else PREVIEW_LIMIT
@@ -370,7 +511,7 @@ def preview(base, entry, media=None, assets=None, interactive=False):
         encoded = base64.b64encode(data).decode('ascii')
         return heading + f'<img alt="{esc(media)} artifact" src="data:{media};base64,{encoded}">'
     if media == 'text/csv':
-        return heading + csv_preview(data, interactive)
+        return heading + csv_preview(data, interactive, view)
     if media in ('text/plain', 'text/html', 'application/json'):
         try:
             content = data.decode('utf-8')
@@ -399,7 +540,7 @@ class Case:
         self.outputs = {entry['path']: entry for step in record['steps']
                         for entry in step['outputs'].values()}
 
-    def artifact(self, identity, assets=None, interactive=False):
+    def artifact(self, identity, assets=None, interactive=False, view=None):
         item = self.artifacts.get(identity)
         if item is None:
             return '<p class="missing">No recorded artifact on this side.</p>'
@@ -408,7 +549,7 @@ class Case:
         media = render.get('media_type') if isinstance(render, dict) else None
         details = {key: item[key] for key in ('node', 'input', 'inputs', 'domain', 'program', 'kind') if key in item}
         return ('<p class="muted">' + esc(item['path']) + '</p><pre>' + esc(text_json(details)) + '</pre>' +
-                preview(self.base, entry, media, assets, interactive))
+                preview(self.base, entry, media, assets, interactive, view))
 
     def benchmark(self, identity):
         artifact = self.artifacts.get(identity, {})
@@ -481,7 +622,7 @@ def selection_cases(path):
     return cases
 
 
-def comparison_html(observed, reference, assets=None, interactive=False):
+def comparison_html(observed, reference, assets=None, interactive=False, profile=None):
     steps = {step['name']: step for step in observed.record['steps'] if step['kind'] == 'comparison'}
     # Include checkpoints that were never reached; legacy singular comparisons
     # have no checkpoint file and are represented by their provenance step.
@@ -511,10 +652,12 @@ def comparison_html(observed, reference, assets=None, interactive=False):
         expected = step.get('inputs', {}).get('expected')
         actual = step.get('inputs', {}).get('actual')
         if expected or actual:
-            result.append('<div class="pair"><div><h5>Expected benchmark consumed by this comparison</h5>' +
-                          (preview(observed.base, expected, assets=assets, interactive=interactive) if expected else '<p>Unavailable.</p>') +
-                          '</div><div><h5>Observed comparison input</h5>' +
-                          (preview(observed.base, actual, assets=assets, interactive=interactive) if actual else '<p>Unavailable.</p>') + '</div></div>')
+            view = profile.view(observed.record['case'], 'comparison', name) if profile else None
+            contents = ('<div><h5>Expected benchmark consumed by this comparison</h5>' +
+                        (preview(observed.base, expected, assets=assets, interactive=interactive, view=view) if expected else '<p>Unavailable.</p>') +
+                        '</div><div><h5>Observed comparison input</h5>' +
+                        (preview(observed.base, actual, assets=assets, interactive=interactive, view=view) if actual else '<p>Unavailable.</p>') + '</div>')
+            result.append(pair_html(contents, view))
         if reference and expected:
             other = reference.benchmark(subject)
             match = other is not None and fingerprint(other) == fingerprint(expected)
@@ -595,7 +738,7 @@ def operations_html(case):
             '</details>')
 
 
-def render(run, references, observed, selected, descriptions, assets=None, interactive=False):
+def render(run, references, observed, selected, descriptions, assets=None, interactive=False, profile=None):
     out = ['''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -617,6 +760,9 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
         out[0] = out[0].replace("default-src 'none';", f"default-src 'none'; script-src 'sha256-{script_hash}';")
         out[0] = out[0].replace('</style>', '.view-controls{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center;margin:.6rem 0}.view-controls p{flex-basis:100%;margin:0}.view-controls input[type=number]{width:6rem}.interactive-plot svg{width:100%;max-width:760px;background:white}.interactive-plot text{font-size:11px}button,input,select{font:inherit}</style>')
         out.append('<p>Interactive presentation only. Controls change views of retained previews; they do not execute applications or change verification outcomes.</p><noscript>Interactive controls require JavaScript; static previews remain available.</noscript>')
+    if profile:
+        out.append('<p><a href="presentation-profile.json">Declared presentation profile (JSON)</a>. '
+                   'These defaults configure retained views, not application or comparison parameters.</p>')
     if run:
         out.append('<h2>Native run</h2><p>Run ID: <code>' + esc(run['run_id']) + '</code> · Status: ' + esc(run['status']) +
                    ' · Exit code: ' + esc(run['exit_code']) + '</p><p>Source revision: ' +
@@ -646,7 +792,7 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
                        esc(obs.assertion['id']) + '</p><p>' + esc(obs.assertion.get('description', '')) + '</p>')
             if obs.assertion.get('requirements'):
                 out.append('<p>Requirements: ' + esc(', '.join(obs.assertion['requirements'])) + '</p>')
-            out.append(comparison_html(obs, ref, assets, interactive))
+            out.append(comparison_html(obs, ref, assets, interactive, profile))
         else:
             out.append('<p class="missing">No linked observed processing record. This does not establish a pass, failure or skip.</p>')
         if ref and obs and ref.record.get('parameters') != obs.record.get('parameters'):
@@ -658,14 +804,18 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
         if not identities:
             out.append('<p>No credited derived artifacts available.</p>')
         for identity in identities:
-            out.append('<article><h4>' + esc(identity) + '</h4><div class="pair"><div><h5>Reference derivation</h5>' +
-                       (ref.artifact(identity, assets, interactive) if ref else '<p>No reference record.</p>') +
-                       '</div><div><h5>Observed or diagnostic artifact</h5>' +
-                       (obs.artifact(identity, assets, interactive) if obs else '<p>No observed record.</p>') + '</div></div></article>')
+            view = profile.view(name, 'artifact', identity) if profile else None
+            contents = ('<div><h5>Reference derivation</h5>' +
+                        (ref.artifact(identity, assets, interactive, view) if ref else '<p>No reference record.</p>') +
+                        '</div><div><h5>Observed or diagnostic artifact</h5>' +
+                        (obs.artifact(identity, assets, interactive, view) if obs else '<p>No observed record.</p>') + '</div>')
+            out.append('<article><h4>' + esc(identity) + '</h4>' + pair_html(contents, view) + '</article>')
         for label, item in (('Reference', ref), ('Observed', obs)):
             if item:
                 out.append('<h3>' + label + ' processing details</h3>' + application_parameters_html(item) + parameters_html(item) + operations_html(item))
         out.append('</section>')
+    if profile:
+        profile.finish()
     out.append('<footer><p>Publication is not access control. Review content before distribution; the original evidence remains authoritative.</p></footer>')
     if interactive:
         out.append('<script>' + INTERACTIVE_SCRIPT + '</script>')
@@ -675,7 +825,7 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
 
 def main():
     parser = argparse.ArgumentParser(prog='vigilia-publish-processing',
-        usage='vigilia-publish-processing --output-directory DIR [--reference-base DIR]\n       [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]\n       [--media-assets] [--interactive]',
+        usage='vigilia-publish-processing --output-directory DIR [--reference-base DIR]\n       [--report DIR] [--case ID ...] [--selection FILE] [--require-snapshots]\n       [--media-assets] [--interactive] [--presentation FILE]',
         description='Publish validated processing records as static HTML without executing specifications.',
         formatter_class=lambda prog: argparse.HelpFormatter(prog, width=80, max_help_position=28))
     parser._optionals.title = 'options'
@@ -687,10 +837,13 @@ def main():
     parser.add_argument('--require-snapshots', action='store_true', help='refuse digest-only external input records')
     parser.add_argument('--media-assets', action='store_true', help='copy raster, video and audio media for local playback')
     parser.add_argument('--interactive', action='store_true', help='enable read-only browser presentation controls')
+    parser.add_argument('--presentation', type=Path, metavar='FILE', help='typed presentation defaults (requires --interactive)')
     args = parser.parse_args()
     try:
         require(args.reference_base or args.report, 'supply a reference base, a native report, or both')
         require(not (args.case is not None and args.selection), '--case and --selection are mutually exclusive')
+        require(not args.presentation or args.interactive, '--presentation requires --interactive')
+        profile = PresentationProfile(args.presentation) if args.presentation else None
         descriptions = selection_cases(args.selection) if args.selection else {}
         if args.case is not None:
             require(all(safe_case(case) for case in args.case) and len(set(args.case)) == len(args.case), 'invalid or duplicate case selector')
@@ -715,9 +868,11 @@ def main():
         # directory is never inside a sealed report and no existing file is replaced.
         output.mkdir()
         try:
-            document = render(run, references, observed, names, descriptions, Assets(output) if args.media_assets else None, args.interactive)
+            document = render(run, references, observed, names, descriptions, Assets(output) if args.media_assets else None, args.interactive, profile)
             with (output / 'index.html').open('x', encoding='utf-8') as handle:
                 handle.write(document)
+            if profile:
+                (output / 'presentation-profile.json').write_text(text_json(profile.data) + '\n', encoding='utf-8')
             PUBLICATION['create_manifest'](output)
         except BaseException:
             shutil.rmtree(output)
@@ -726,7 +881,7 @@ def main():
         import shlex
         print('xdg-open ' + shlex.quote(str(output / 'index.html')))
         return 0
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, EVIDENCE['EvidenceError']) as error:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError, EVIDENCE['EvidenceError']) as error:
         print(f'Cannot publish processing evidence: {error}', file=sys.stderr)
         return 1
 
