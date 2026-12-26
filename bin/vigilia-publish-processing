@@ -743,7 +743,8 @@ def operations_html(case):
             '</details>')
 
 
-def render(run, references, observed, selected, descriptions, assets=None, interactive=False, profile=None, back_href=None):
+def render(run, references, observed, selected, descriptions, assets=None, interactive=False, profile=None,
+           back_href=None, detail_context=None):
     out = ['''<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -767,6 +768,15 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
         out.append('<p>Interactive presentation only. Controls change views of retained previews; they do not execute applications or change verification outcomes.</p><noscript>Interactive controls require JavaScript; static previews remain available.</noscript>')
     if back_href:
         out.append('<nav><a href="' + esc(back_href) + '">Back to sweep overview</a></nav>')
+    if detail_context is not None:
+        out.append('<section><h2>Selected retained collection observation</h2><p>Source: <code>' +
+                   esc(detail_context['source']) + '</code> · Point: <code>' +
+                   esc(detail_context['point']['id']) + '</code></p><p>Pinned collection index: <code>' +
+                   esc(detail_context['index_sha256']) + '</code></p><p>Selected source manifest: <code>' +
+                   esc(detail_context['source_manifest_sha256']) +
+                   '</code></p><p>The selected source was reconciled against the pinned collection; '
+                   'other sources were not revalidated. This is not a new verification or quality gate. '
+                   '<a href="detail.json">Detail identity and presentation binding (JSON)</a>.</p></section>')
     if profile:
         out.append('<p><a href="presentation-profile.json">Declared presentation profile (JSON)</a>. '
                    'These defaults configure retained views, not application or comparison parameters.</p>')

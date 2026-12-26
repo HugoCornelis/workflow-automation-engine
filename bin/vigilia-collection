@@ -181,7 +181,7 @@ def build(catalog_path, root, output):
     return index
 
 
-def validate(directory, root):
+def load_collection(directory):
     require(directory.is_dir() and not directory.is_symlink()
             and {p.name for p in directory.iterdir()} == {INDEX},
             'collection directory must contain exactly its index')
@@ -190,6 +190,11 @@ def validate(directory, root):
             and type(stored['schema_version']) is int and stored['schema_version'] == 1
             and stored['kind'] == 'vigilia-retained-collection',
             'invalid collection index schema')
+    return content, stored
+
+
+def validate(directory, root):
+    content, stored = load_collection(directory)
     expected = reconcile(stored['catalog'], root)
     require(content == canonical(expected), 'collection index differs from independently validated sources')
     return expected, digest(content)
@@ -560,6 +565,158 @@ def publish(directory, root, output, include=(), interactive=False, media_assets
     return output
 
 
+# An on-demand view is anchored to one independently pinned collection
+# and one revalidated source envelope. It is not a new native report and
+# deliberately makes no current validity claim about unselected sources.
+DETAIL_FILE = 'detail.json'
+DETAIL_VALIDATION = 'selected-source-reconciled-only'
+DETAIL_SCHEMA = 1
+DETAIL_TOOLS = ('vigilia-collection', 'vigilia-sweep', 'vigilia-execute',
+                'vigilia-publish-processing', 'vigilia-validate-processing',
+                'vigilia-validate-run-metadata', 'vigilia-evidence', 'vigilia-validate-publication')
+
+
+def pinned_collection(directory, pin):
+    require(isinstance(pin, str) and EXECUTION['SHA256'].fullmatch(pin),
+            'an independently retained collection index SHA-256 pin is required')
+    content, index = load_collection(directory)
+    require(digest(content) == pin, 'collection index pin mismatch')
+    validate_catalog(index['catalog'])
+    require(isinstance(index['sources'], list)
+            and [record.get('id') for record in index['sources']] ==
+            [entry['id'] for entry in index['catalog']['sources']],
+            'collection source identities disagree with catalog')
+    require(content == canonical(index), 'noncanonical pinned collection')
+    return index
+
+
+def selected_detail(directory, root, pin, source_id, point_id):
+    require(SWEEP['POINT'].fullmatch(source_id) and SWEEP['POINT'].fullmatch(point_id),
+            'invalid source or point ID')
+    index = pinned_collection(directory, pin)
+    selected = next(((entry, record) for entry, record in zip(index['catalog']['sources'], index['sources'])
+                     if entry['id'] == source_id), None)
+    require(selected is not None, 'unknown collection source')
+    entry, record = selected
+    # Revalidate the whole selected sweep/request envelope, including its
+    # independent approval pin and native evidence inventories. Do not
+    # access any other catalog-relative source directory.
+    current = source_record(root, entry)
+    require(canonical(current) == canonical(record), 'selected source differs from pinned collection')
+    point = next((p for p in current['points'] if p['id'] == point_id), None)
+    require(point is not None, 'unknown retained point')
+    require(point['status'] in ('passed', 'failed') and point['run_id'] is not None
+            and point['native_manifest_sha256'] is not None,
+            'selected point has no completed native verification detail')
+    return entry, current, point
+
+
+def detail_binding(pin, source, point, interactive, media_assets):
+    # A new collection epoch, native point identity, presentation option or
+    # rendering implementation gets a different cache key. The key is not
+    # itself a fingerprint of the resulting publication bytes.
+    return {
+        'schema_version': DETAIL_SCHEMA, 'kind': 'vigilia-retained-point-detail',
+        'source_validation': DETAIL_VALIDATION, 'index_sha256': pin,
+        'source': source['id'], 'source_kind': source['kind'],
+        'source_manifest_sha256': source['manifest_sha256'],
+        'sweep_manifest_sha256': source['sweep_manifest_sha256'],
+        'request': ({key: source['request'][key] for key in ('request_id', 'approval_sha256')}
+                    if source['request'] else None),
+        'point': point_record(source, point),
+        'presentation': {'interactive': interactive, 'media_assets': media_assets},
+        'renderer': {name: digest(read_bounded(BIN / name, MAX_MANIFEST_BYTES)) for name in DETAIL_TOOLS},
+        'python': '.'.join(map(str, sys.version_info[:3])),
+    }
+
+
+def render_detail(root, entry, point, output, binding, interactive, media_assets):
+    source = source_directory(root, entry)
+    sweep = source / 'sweep' if entry['kind'] == 'request' else source
+    plan = SWEEP['read_json'](sweep / 'plan.json', SWEEP['MAX_PLAN_BYTES'])
+    publisher = runpy.run_path(str(BIN / 'vigilia-publish-processing'))
+    run, cases = publisher['observed_cases'](sweep / 'runs' / point['id'],
+                                             plan.get('require_snapshots', False))
+    case = point['case']
+    require(set(cases) == {case} and run['run_id'] == point['run_id']
+            and cases[case].assertion['status'] == point['status'],
+            'native publication identity or verdict differs from collection')
+    page = publisher['render'](run, {}, cases, [case], {},
+                               publisher['Assets'](output) if media_assets else None,
+                               interactive, detail_context=binding)
+    (output / 'index.html').write_text(page, encoding='utf-8')
+    (output / DETAIL_FILE).write_bytes(canonical(binding))
+
+
+def detail_publication_pin(output, binding, expected_pin=None):
+    require(output.is_dir() and not output.is_symlink(), 'unsafe detail publication directory')
+    path = output / PUBLICATION['MANIFEST']
+    first = read_bounded(path, MAX_MANIFEST_BYTES)
+    pin = digest(first)
+    if expected_pin is not None:
+        require(pin == expected_pin, 'detail publication manifest pin mismatch')
+    require(read_bounded(output / DETAIL_FILE, MAX_INDEX_BYTES) == canonical(binding),
+            'detail binding differs from selected retained point or presentation')
+    PUBLICATION['validate'](output)
+    require(read_bounded(path, MAX_MANIFEST_BYTES) == first
+            and read_bounded(output / DETAIL_FILE, MAX_INDEX_BYTES) == canonical(binding),
+            'detail publication changed while validating')
+    return pin
+
+
+def detail(directory, root, pin, source_id, point_id, cache, interactive=False, media_assets=False,
+           publication_pin=None):
+    if publication_pin is not None:
+        require(isinstance(publication_pin, str) and EXECUTION['SHA256'].fullmatch(publication_pin),
+                'invalid independently retained publication manifest SHA-256 pin')
+    root = EXECUTION['workspace_root'](root)
+    cache = EXECUTION['workspace_root'](cache)
+    for parent in (cache, *cache.parents):
+        require(not SWEEP['protected_evidence_directory'](parent)
+                and not SWEEP['present'](parent / PUBLICATION['MANIFEST']),
+                'detail cache must be outside retained evidence, collections, snapshots and publications')
+    entry, source, point = selected_detail(directory, root, pin, source_id, point_id)
+    binding = detail_binding(pin, source, point, interactive, media_assets)
+    key = digest(canonical(binding))
+    binding = dict(binding, cache_key=key)
+    output = cache / key
+    hit = SWEEP['present'](output)
+
+    def recheck():
+        require(selected_detail(directory, root, pin, source_id, point_id) == (entry, source, point),
+                'selected source changed while preparing detail publication')
+        require(detail_binding(pin, source, point, interactive, media_assets) == {
+                    k: v for k, v in binding.items() if k != 'cache_key'},
+                'detail renderer changed while preparing publication')
+
+    if hit:
+        require(publication_pin is not None, 'existing detail cache entry requires its independently retained publication pin')
+        actual_pin = detail_publication_pin(output, binding, publication_pin)
+        recheck()
+        # A cache hit is not a cached source-validation verdict. Ensure the
+        # exact pinned package is still present after source revalidation.
+        require(detail_publication_pin(output, binding, publication_pin) == actual_pin,
+                'detail cache changed during retrieval')
+    else:
+        require(publication_pin is None, 'pinned detail cache entry is missing; prepare in a new destination without a reuse pin')
+        output = new_destination(output)
+        output.mkdir(mode=0o700)
+        try:
+            render_detail(root, entry, point, output, binding, interactive, media_assets)
+            recheck()
+            PUBLICATION['create_manifest'](output)
+            actual_pin = detail_publication_pin(output, binding)
+        except BaseException:
+            shutil.rmtree(output)
+            raise
+    return {'schema_version': DETAIL_SCHEMA, 'kind': 'vigilia-retained-point-detail-receipt',
+            'source_validation': DETAIL_VALIDATION, 'index_sha256': pin,
+            'source': source_id, 'point': point_id, 'run_id': point['run_id'],
+            'parameter_set_id': point['parameter_set_id'], 'native_outcome': point['status'],
+            'cache_key': key, 'cache_hit': hit, 'directory': str(output),
+            'publication_manifest_sha256': actual_pin}
+
+
 # Comparative views are intentionally small, explicit and independent of the
 # native comparison policy. Never derive data from an unverified preview.
 MAX_COMPARE_POINTS = 8
@@ -799,6 +956,7 @@ def main(argv=None):
             ('prepare-query', 'reconcile a collection and create a pinned query snapshot'),
             ('query-index', 'query pinned snapshot metadata without reading source evidence'),
             ('publish', 'publish an index with optional selected detail publications'),
+            ('detail', 'publish or reuse one revalidated retained point on demand'),
             ('compare', 'publish aligned retained numerical comparison inputs')):
         command = commands.add_parser(operation, help=description, allow_abbrev=False)
         if operation == 'prepare-query':
@@ -831,6 +989,16 @@ def main(argv=None):
                                  help='include this source’s sweep publication (repeat, maximum 8)')
             command.add_argument('--interactive', action='store_true', help='enable browser-local filters and pagination')
             command.add_argument('--media-assets', action='store_true', help='include retained media of selected sources')
+        if operation == 'detail':
+            command.description = ('Revalidate only the selected source against a pinned collection and '
+                                   'publish one completed native point. Existing cache entries require a separately retained manifest pin.')
+            command.add_argument('--index-sha256', required=True, help='independently retained collection index byte pin')
+            command.add_argument('--source', required=True, help='exact source ID')
+            command.add_argument('--point', required=True, help='exact completed retained point ID')
+            command.add_argument('--cache-directory', type=Path, required=True, help='existing dedicated cache root outside evidence and publications')
+            command.add_argument('--publication-sha256', help='independently retained publication manifest pin, required for reuse')
+            command.add_argument('--interactive', action='store_true')
+            command.add_argument('--media-assets', action='store_true')
         if operation == 'compare':
             command.add_argument('--point', nargs=2, action='append', required=True, metavar=('SOURCE', 'POINT'))
             command.add_argument('--checkpoint', required=True)
@@ -860,6 +1028,10 @@ def main(argv=None):
             output = publish(args.directory, args.source_root, args.output_directory.absolute(),
                              args.include_source, args.interactive, args.media_assets)
             print(f'Collection publication: {output / "index.html"}\nxdg-open {shlex.quote(str(output / "index.html"))}')
+        elif args.operation == 'detail':
+            receipt = detail(args.directory, args.source_root, args.index_sha256, args.source, args.point,
+                             args.cache_directory, args.interactive, args.media_assets, args.publication_sha256)
+            print(canonical(receipt).decode(), end='')
         elif args.operation == 'compare':
             output = compare(args.directory, args.source_root, args.output_directory.absolute(), args.point,
                              args.checkpoint, args.domain, args.y_column, args.x_column, args.match_column,
