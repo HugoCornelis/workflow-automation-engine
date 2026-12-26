@@ -2738,6 +2738,32 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
+    def test_explorer_empty_query_compatible_with_strict_parsers(self):
+        from unittest import mock
+        from urllib.parse import parse_qs
+
+        parse = self.collection['explorer_fields']
+
+        # Python versions that reject an empty query under strict parsing
+        # must still display the unfiltered explorer page. Simulate that
+        # behavior even when this test runs on a newer Python.
+        def strict_legacy_parser(encoded, **options):
+            if encoded == '':
+                raise ValueError("bad query field: ''")
+            return parse_qs(encoded, **options)
+
+        with mock.patch('urllib.parse.parse_qs', side_effect=strict_legacy_parser) as legacy:
+            self.assertEqual(parse('', ('search',)), {})
+            legacy.assert_not_called()
+            self.assertEqual(parse('search=', ('search',)), {'search': ['']})
+            self.assertEqual(parse('search=a%26b', ('search',)), {'search': ['a&b']})
+            # Do not relax strict parsing or the request-field allowlist.
+            for invalid in ('search', 'search=x&', '&', 'unknown=x'):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    parse(invalid, ('search',))
+            with self.assertRaises(ValueError):
+                parse('search=' + 'x' * self.collection['EXPLORER_MAX_FORM'], ('search',))
+
     def test_local_explorer_http_and_retained_publication_boundaries(self):
         import http.client
         import re

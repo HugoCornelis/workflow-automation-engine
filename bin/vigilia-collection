@@ -959,6 +959,11 @@ EXPLORER_ERRORS = SWEEP['INVALID'] + (RecursionError, csv.Error, sqlite3.Error)
 def explorer_fields(encoded, allowed):
     from urllib.parse import parse_qs
     require(len(encoded) <= EXPLORER_MAX_FORM, 'request fields exceed byte limit')
+    # A bare GET (initial overview or Reset) has no query fields. Older
+    # Python versions can reject '' with strict_parsing=True. Handle only
+    # the exactly empty query here; nonempty fields remain strictly parsed.
+    if encoded == '':
+        return {}
     fields = parse_qs(encoded, keep_blank_values=True, strict_parsing=True,
                       max_num_fields=64, encoding='utf-8', errors='strict')
     require(set(fields) <= set(allowed), 'unknown request field')
