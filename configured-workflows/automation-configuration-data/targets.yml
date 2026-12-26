@@ -27,7 +27,8 @@ targets:
       any verdict. An integrity-valid failing report remains a failing report.
 
       The demonstrations progress from the basic engineering lifecycle to
-      domain-specific processing, parameter sweeps and approved new execution:
+      domain-specific processing, parameter sweeps, approved new execution
+      and retained experiment collections:
 
       * Integrated engineering: build through a workflow, verify against a
         specification, diagnose a regression and recover.
@@ -37,6 +38,10 @@ targets:
         configurations in a portable offline publication.
       * Approved execution: explicitly request a new run of a reviewed
         configuration, retain separately validated evidence and publish it.
+      * Retained collection: index independently validated sweeps and approved
+        requests and explore their separate outcomes in a shared publication.
+        A matching parameter-set identity does not imply a matching native run
+        or verdict. The collection is not a new verification or quality gate.
 
       Start from the source checkout after installing the automation
       configuration. Review each named procedure before using the explicit
@@ -61,7 +66,7 @@ targets:
   docker:
     description: interaction with the docker build container
   documentation:
-    description: Generate specification manuals and processing publications; discover, extract, validate and execute marked workflows and processing tutorials.
+    description: Generate specification manuals, processing publications and retained experiment collections; discover, extract, validate and execute marked workflows and processing tutorials.
   examples:
     description: these are examples that explain how to use the APIs
   git:

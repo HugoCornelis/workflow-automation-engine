@@ -65,6 +65,22 @@ See docs/demos/signal-parameter-sweep.md for the executable procedure.
 The two completed publications and ZIP archives are retained in the
 workspace. With --show, only the passing publication opens automatically;
 the command prints paths to both.'''),
+    'retained_collection': (
+        'Independent verification experiments in a retained collection',
+        '''Prepare a passing sweep, a deliberately faulty sweep and a separate
+approved half-amplitude request. Declare their paths in a catalog, retain
+a canonical reconciled index and query exact typed values. The portable
+collection overview links to independently published source details.
+
+1. Inspect each source's original counts, manifest digest and request pin.
+2. Filter by source and outcome; follow the matching native detail links.
+3. Compare the half-amplitude points: the same parameter-set identity,
+   but different native run IDs and independently recorded verdicts.
+4. Inspect the JSON query results and validated ZIP package.
+
+The overview never combines independent assertions into a new native report
+or starts an application. Only explicitly included sources have detail
+publications. See docs/demos/retained-collection.md.'''),
     'approved_execution': (
         'Approved fresh execution of a reviewed parameter configuration',
         'Prepare the independent signal references, fingerprint the reviewed project '
@@ -190,3 +206,15 @@ def demo_approved_execution_help(command, argv):
 
 def demo_approved_execution_completor(command, argv, analysis):
     return _demo_complete('approved_execution', argv, analysis)
+
+
+def demo_retained_collection(argv):
+    _demo_schedule('retained_collection', argv)
+
+
+def demo_retained_collection_help(command, argv):
+    return _demo_help('retained_collection', command)
+
+
+def demo_retained_collection_completor(command, argv, analysis):
+    return _demo_complete('retained_collection', argv, analysis)

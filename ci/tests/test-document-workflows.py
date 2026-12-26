@@ -775,10 +775,36 @@ class ExecutionWorkflowTests(unittest.TestCase):
             self.assertIn(option, completion['option_descriptions'])
 
 
+
+class CollectionWorkflowTests(unittest.TestCase):
+    def test_adapter_scheduling_help_completion_and_literal_dry_run(self):
+        scheduled = []
+        adapter = ROOT / 'configured-workflows/automation-commands-collections.py'
+        ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),
+              '_completor_generic_expander': lambda data: data}
+        exec(compile(adapter.read_text(), str(adapter), 'exec'), ns)
+        for mode, option in [('build', '--output-directory'), ('validate', '--source-root'),
+                             ('query', '--parameter'), ('publish', '--include-source')]:
+            prefix = 'documentation_collection_' + mode
+            args = ["catalog path's; $(touch NEVER-CREATED)", '--source-root', "other path's",
+                    option, 'value' if mode != 'validate' else 'root']
+            ns[prefix](args)
+            commands, options = scheduled.pop()
+            self.assertEqual(commands, ['python3 "$(git rev-parse --show-toplevel)/bin/vigilia-collection" '
+                                        + mode + ' ' + shlex.join(args)])
+            self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
+            help_text = ns[prefix + '_help'](prefix, [])
+            completion = ns[prefix + '_completor'](prefix, [], {})
+            self.assertEqual(completion['operation_path'], ['documentation', 'collection_' + mode])
+            self.assertIn(option, help_text)
+            self.assertIn(option, completion['option_descriptions'])
+            self.assertIn('--source-root', completion['option_descriptions'])
+        self.assertIn(adapter.name, (ROOT / 'configured-workflows/automation-configuration-data/workflow_filenames.yml').read_text())
+
 DEMO_ADAPTER = ROOT / 'configured-workflows/automation-commands-demos.py'
 DEMO_PROCESSOR = ROOT / 'configured-workflows/demo-workflows.py'
 DEMO_NAMES = ('integrated_engineering', 'cpu_scheduling', 'signal_processing',
-              'statistical_verification', 'signal_sweep', 'approved_execution')
+              'statistical_verification', 'signal_sweep', 'approved_execution', 'retained_collection')
 
 
 class DemoWorkflowTests(unittest.TestCase):
@@ -801,6 +827,18 @@ class DemoWorkflowTests(unittest.TestCase):
                     'sweep-publication.zip sweep-fault-publication.zip')
             + block('request', 'demo', 'test -f prepared\nprintf "%s" "$WV_DEMO_POINT" > selected\n'
                     'mkdir request-publication\ntouch request-publication/index.html request-publication.zip'))
+
+    def test_retained_collection_demo_delegation(self):
+        document = self.repo / 'docs/demos/retained-collection.md'
+        document.write_text(block('prepare', 'demo', 'touch independent-sources')
+                            + block('collect', 'demo', 'test -f independent-sources\n'
+                                    'mkdir collection-publication\n'
+                                    'touch collection-publication/index.html collection-publication.zip'))
+        workspace = self.root / 'collection demo'
+        out, _ = self.call('retained_collection', '--trusted', '--workspace', str(workspace))
+        self.assertTrue((workspace / 'collection-publication/index.html').is_file())
+        self.assertIn('collection-publication.zip', out)
+        self.call('retained_collection', '--trusted', '--workspace', str(workspace), expected=2)
 
     def call(self, *args, expected=0, invoke=None):
         globals_ = {'ROOT': self.repo}
@@ -852,6 +890,11 @@ class DemoWorkflowTests(unittest.TestCase):
         blocks = json.loads(result.stdout)
         self.assertEqual([block['id'] for block in blocks], ['prepare', 'sweeps', 'publish', 'request'])
         self.assertTrue(all('demo' in block['tags'] for block in blocks))
+        subprocess.run([sys.executable, PROCESSOR, 'validate', document, '--tags', 'demo'], check=True)
+        document = ROOT / 'docs/demos/retained-collection.md'
+        result = subprocess.run([sys.executable, PROCESSOR, 'list', document, '--format', 'json'],
+                                check=True, capture_output=True, text=True)
+        self.assertEqual([block['id'] for block in json.loads(result.stdout)], ['prepare', 'collect'])
         subprocess.run([sys.executable, PROCESSOR, 'validate', document, '--tags', 'demo'], check=True)
         self.assertIn(DEMO_ADAPTER.name, (ROOT / 'configured-workflows/automation-configuration-data/workflow_filenames.yml').read_text())
         self.assertIn('  demo:\n', (ROOT / 'configured-workflows/automation-configuration-data/targets.yml').read_text())
@@ -908,7 +951,7 @@ class DemoWorkflowTests(unittest.TestCase):
                      ['signal_processing', '--trusted', '--through', 'inspect', '--show']):
             self.call(*args, '--workspace', str(workspace), expected=2)
             self.assertFalse(workspace.exists())
-        for marker in ('sweep-manifest.json', 'execution-manifest.json', 'publication-manifest.json', 'run.json'):
+        for marker in ('sweep-manifest.json', 'execution-manifest.json', 'collection-index.json', 'publication-manifest.json', 'run.json'):
             protected = self.root / ('protected-' + marker)
             protected.mkdir()
             (protected / marker).write_text('{}')
@@ -949,6 +992,20 @@ class DemoNativeTests(unittest.TestCase):
                     self.assertTrue((workspace / 'request-publication.zip').is_file())
 
 
+    def test_retained_collection(self):
+        with tempfile.TemporaryDirectory(prefix='wv-native-collection-demo-') as tmp:
+            workspace = Path(tmp) / 'collection'
+            result = subprocess.run([sys.executable, DEMO_PROCESSOR, 'retained_collection', '--trusted',
+                                     '--workspace', workspace], cwd=ROOT, timeout=240,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            index = json.loads((workspace / 'collection/collection-index.json').read_text())
+            self.assertEqual([source['id'] for source in index['sources']], ['passing', 'fault', 'approved-half'])
+            self.assertEqual([source['exit_code'] for source in index['sources']], [0, 1, 0])
+            self.assertTrue((workspace / 'collection-publication.zip').is_file())
+            self.assertTrue((workspace / 'collection-publication/sources/approved-half/index.html').is_file())
+
+
 @unittest.skipUnless(os.environ.get('WV_DOCUMENT_REAL_ENGINE') == '1',
                      'set WV_DOCUMENT_REAL_ENGINE=1 to exercise installed workflow')
 class InstalledAdapterTests(unittest.TestCase):
@@ -986,6 +1043,15 @@ class InstalledAdapterTests(unittest.TestCase):
             points = json.loads(run(sweep_command))['points']
             self.assertEqual([point['id'] for point in points], ['unit', 'half'])
             self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
+            for mode in ('build', 'validate', 'query', 'publish'):
+                self.assertIn('documentation collection_' + mode, workflows)
+            collection_command = [launcher, 'documentation', 'collection_build']
+            preview = run([*collection_command, '--dry-run', 'catalog.json', '--',
+                           '--source-root', str(root), '--output-directory', str(root / 'not-created-collection')])
+            self.assertIn('bin/vigilia-collection" build', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            self.assertFalse((root / 'not-created-collection').exists())
+            self.assertIn('--source-root', run([*collection_command, '--help']))
             for name in DEMO_NAMES:
                 self.assertIn('demo ' + name, workflows)
             demo_command = [launcher, 'demo', 'signal_sweep']
@@ -1009,6 +1075,7 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertIn('The workflow engine captures process knowledge', manual)
             self.assertIn('3. Return to the overview', manual)
             self.assertIn('Approved fresh execution', manual)
+            self.assertIn('Independent verification experiments in a retained collection', manual)
             self.assertIn('Executable process and product knowledge', manual)
             self.assertFalse(demo_workspace.exists())
             for mode in ('approve', 'list', 'request', 'validate'):

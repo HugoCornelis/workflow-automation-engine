@@ -1,0 +1,98 @@
+#!/usr/bin/python3
+"""Read-only retained experiment collection operations."""
+import shlex
+
+
+_collection_root = 'Root of the relative retained source paths (required)'
+_collection_output = 'New directory outside all retained evidence, indexes and publications'
+_collection_options = {
+    'build': {'--source-root': _collection_root, '--output-directory': _collection_output},
+    'validate': {'--source-root': _collection_root},
+    'query': {'--source-root': _collection_root, '--source': 'Exact source ID',
+              '--outcome': 'Exact recorded verification outcome',
+              '--parameter': 'NAME TYPE ARGUMENT UNIT; exact typed value, repeat for AND; empty unit if absent',
+              '--search': 'Case-insensitive point record search', '--offset': 'Nonnegative offset',
+              '--limit': 'Maximum rows 1..256 (default 50)'},
+    'publish': {'--source-root': _collection_root, '--output-directory': _collection_output,
+                '--include-source': 'Include an exact source ID with its existing sweep detail pages (repeat, max 8)',
+                '--interactive': 'Browser-local search, filters and pagination',
+                '--media-assets': 'Include retained media of selected sources'},
+}
+_collection_descriptions = {
+    'build': 'Validate explicitly declared sweeps and approved requests and create a new canonical collection index.',
+    'validate': 'Reconcile the entire index against independently validated original evidence and approval pins.',
+    'query': 'Read a bounded selection of exact retained point records; no application execution.',
+    'publish': 'Publish a portable collection overview and optional explicitly selected source details.',
+}
+
+
+def _collection_schedule(operation, argv):
+    command = 'python3 "$(git rev-parse --show-toplevel)/bin/vigilia-collection" ' + operation
+    if argv:
+        command += ' ' + shlex.join(str(arg) for arg in argv)
+    execute_command_array([command], {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
+
+
+def _collection_help(operation):
+    argument = 'CATALOG.json' if operation == 'build' else 'COLLECTION_DIRECTORY'
+    return (f'{_collection_descriptions[operation]}\n\n'
+            'Sources retain their separate native outcomes. A collection is neither a merged report '
+            'nor a quality gate. Run from the source checkout.\n\n'
+            f'  automation-workflow documentation collection_{operation} {argument} -- [options]\n\n'
+            + ''.join(f'  {name}: {description}\n' for name, description in _collection_options[operation].items()))
+
+
+def _collection_complete(operation, argv, analysis):
+    return _completor_generic_expander({
+        'analysis': analysis, 'complete_arguments_array': argv,
+        'operation_path': ['documentation', 'collection_' + operation],
+        'option_descriptions': _collection_options[operation], 'positional_arguments': [],
+    })
+
+
+def documentation_collection_build(argv):
+    _collection_schedule('build', argv)
+
+
+def documentation_collection_build_help(command, argv):
+    return _collection_help('build')
+
+
+def documentation_collection_build_completor(command, argv, analysis):
+    return _collection_complete('build', argv, analysis)
+
+
+def documentation_collection_validate(argv):
+    _collection_schedule('validate', argv)
+
+
+def documentation_collection_validate_help(command, argv):
+    return _collection_help('validate')
+
+
+def documentation_collection_validate_completor(command, argv, analysis):
+    return _collection_complete('validate', argv, analysis)
+
+
+def documentation_collection_query(argv):
+    _collection_schedule('query', argv)
+
+
+def documentation_collection_query_help(command, argv):
+    return _collection_help('query')
+
+
+def documentation_collection_query_completor(command, argv, analysis):
+    return _collection_complete('query', argv, analysis)
+
+
+def documentation_collection_publish(argv):
+    _collection_schedule('publish', argv)
+
+
+def documentation_collection_publish_help(command, argv):
+    return _collection_help('publish')
+
+
+def documentation_collection_publish_completor(command, argv, analysis):
+    return _collection_complete('publish', argv, analysis)

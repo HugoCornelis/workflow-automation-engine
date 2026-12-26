@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 TUTORIALS = ('cpu_scheduling', 'signal_processing', 'statistical_verification')
-MODES = (*TUTORIALS, 'integrated_engineering', 'signal_sweep', 'approved_execution')
+MODES = (*TUTORIALS, 'integrated_engineering', 'signal_sweep', 'approved_execution', 'retained_collection')
 # Reuse the tutorial workspace and native evidence guards. Loading these
 # helpers does not execute project configuration or any demo.
 TUTORIAL = runpy.run_path(str(ROOT / 'configured-workflows/tutorial-workflows.py'))
@@ -74,6 +74,9 @@ def main(argv=None):
             document = ROOT / 'docs/tutorials/integrated-engineering-example.md'
             stages = ('build', 'specification', 'regression', 'recovery')
             tag = 'tutorial'
+        elif args.demo == 'retained_collection':
+            document = ROOT / 'docs/demos/retained-collection.md'
+            stages, tag = ('prepare', 'collect'), 'demo'
         else:
             document = ROOT / 'docs/demos/signal-parameter-sweep.md'
             stages = ('prepare', 'sweeps', 'publish') if args.demo == 'signal_sweep' else ('prepare', 'request')
@@ -95,7 +98,11 @@ def main(argv=None):
             required_file(workspace / 'report-recovered/evidence-manifest.json')
             print('Separate reports: report-pass, report-fail (intentional defect), report-recovered')
             return 0
-        names = ('sweep-publication', 'sweep-fault-publication') if args.demo == 'signal_sweep' else ('request-publication',)
+        names = {
+            'signal_sweep': ('sweep-publication', 'sweep-fault-publication'),
+            'approved_execution': ('request-publication',),
+            'retained_collection': ('collection-publication',),
+        }[args.demo]
         indexes = []
         for name in names:
             index = required_file(workspace / name / 'index.html')

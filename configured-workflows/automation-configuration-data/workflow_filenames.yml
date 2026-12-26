@@ -10,3 +10,4 @@ workflow_filenames:
   - automation-commands-sweeps.py
   - automation-commands-execution.py
   - automation-commands-demos.py
+  - automation-commands-collections.py
