@@ -787,6 +787,11 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
         out.append(f'<section id="case-{i}"><h2>{esc(case_label(name))}</h2>')
         if desc:
             out.append('<p>Selected specification (inspection, not runtime evidence): ' + esc(desc) + '</p>')
+        overrides = run.get('parameter_overrides') if run else None
+        if overrides and overrides['case'] == name:
+            out.append('<details><summary>Invocation parameter overrides</summary>'
+                       '<p>Accepted literal arguments for this run, not a separate verification verdict.</p><pre>'
+                       + esc(text_json(overrides['arguments'])) + '</pre></details>')
         if ref:
             out.append('<p>Reference processing status: ' + esc(ref.record['status']) + ' · Reference revision: ' +
                        esc(ref.record.get('source_revision', {}).get('revision', 'unavailable')) + '</p>')

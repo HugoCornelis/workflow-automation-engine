@@ -431,6 +431,41 @@ def validate_record(base, path, *, require_snapshots=False):
     return {"record": journal, "files": len(checked), "digest_only_inputs": omitted, "steps": len(steps)}
 
 
+def validate_override_record(run):
+    record = run.get("parameter_overrides")
+    filters = run.get("selection", {}).get("filters", [])
+    if "parameter_overrides" not in run:
+        require("parameter_overrides" not in filters, "missing invocation parameter override record")
+        return None
+    require(isinstance(record, dict) and set(record) == {"schema_version", "case", "parameter_set_id", "arguments"}
+            and type(record["schema_version"]) is int and record["schema_version"] == 1
+            and isinstance(record["case"], str) and record["case"]
+            and all(re.fullmatch(r"[A-Za-z0-9._-]+", part) and part not in (".", "..")
+                    for part in record["case"].split("/"))
+            and isinstance(record["parameter_set_id"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", record["parameter_set_id"])
+            and isinstance(record["arguments"], dict) and bool(record["arguments"])
+            and all(re.fullmatch(r"(?:application|processing)\.[A-Za-z][A-Za-z0-9_-]*", name)
+                    and isinstance(arg, str) and not re.search(r"[\x00-\x1f\x7f]", arg)
+                    for name, arg in record["arguments"].items()),
+            "invalid invocation parameter override record")
+    require(run.get("selection", {}).get("mode") == "filtered" and set(filters) == {"module", "parameter_overrides"},
+            "invocation parameter overrides require explicit filtered scope")
+    return record
+
+
+def validate_override_arguments(overrides, record):
+    require(overrides["case"] == record["case"] and overrides["parameter_set_id"] == record.get("parameter_set_id"),
+            "invocation parameter-set identity disagrees with observed record")
+    namespaces = dict(record.get("parameters", {}))
+    namespaces.update(record.get("application_execution", {}).get("parameters", {}))
+    for name, argument in overrides["arguments"].items():
+        namespace, parameter = name.split(".", 1)
+        require(namespaces.get(namespace, {}).get(parameter, {}).get("argument") == argument,
+                "invocation parameter override disagrees with observed argument")
+
+
+
 def validate_report(directory, *, require_snapshots=False):
     directory = Path(directory).resolve()
     run = parse(safe_path(directory, "run.json").read_text(encoding="utf-8"))
@@ -438,6 +473,8 @@ def validate_report(directory, *, require_snapshots=False):
     require(run.get("status") in ("Finished", "Interrupted", "Died", "ReportingError") and run.get("finished_at"),
             "native run is not finalized")
     seen = set()
+    override_passed = 0
+    overrides = validate_override_record(run)
     summary = {"cases": 0, "files": 0, "digest_only_inputs": 0, "steps": 0}
     with safe_path(directory, "results.jsonl").open(encoding="utf-8") as source:
         for line in source:
@@ -461,6 +498,9 @@ def validate_report(directory, *, require_snapshots=False):
                     and record["status"] == entry.get("status"), "native assertion/provenance identity or outcome mismatch")
             require(record.get("application_execution") == entry.get("application_execution"),
                     "native assertion/application execution mismatch")
+            if overrides:
+                validate_override_arguments(overrides, record)
+                override_passed += int(record["status"] == "passed")
             seen.add(relative)
             summary["cases"] += 1
             for key in ("files", "digest_only_inputs", "steps"):
@@ -468,6 +508,9 @@ def validate_report(directory, *, require_snapshots=False):
     actual = {p.relative_to(directory).as_posix() for p in (directory / "timeline-actual").rglob("processing-provenance.json")
               if p.is_file() or p.is_symlink()}
     require(actual == seen, "unlinked or missing processing provenance record")
+    if overrides:
+        require(len(seen) <= 1 and (run.get("exit_code") != 0 or override_passed == 1),
+                "invocation parameter override run lacks its single verified case")
     return summary
 
 

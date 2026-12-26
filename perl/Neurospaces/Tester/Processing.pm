@@ -26,7 +26,7 @@ sub identifier {
 
 # D9a: the declaration is the value source. A binding occupies one argv slot;
 # it cannot change the program, artifact identity, paths or template syntax.
-# No caller overrides are accepted until parameter-indexed references exist.
+# D10b overrides are applied to a run-local copy of the declaration.
 sub _parameter_text {
     my ($value, $where) = @_;
     die "$where must be a scalar without control characters\n"
@@ -221,6 +221,91 @@ sub bind_parameters {
         die "parameter bindings in compare.args require explicit comparisons\n" if grep { ref($_) } @{$copy{compare}{args}};
     }
     return (\%copy, {processing => \%parameters});
+}
+
+# CLI values are data, not YAML, JSON, shell expressions or templates.
+# ASCII parameter names are qualified by their namespace; split only on
+# the first equals sign so string parameters can contain '=' or be empty.
+sub parse_parameter_overrides {
+    my ($arguments) = @_;
+    my %values;
+    for my $arg (@$arguments) {
+        die "--parameter requires application.NAME=VALUE or processing.NAME=VALUE\n"
+            unless $arg =~ /\A((?:application|processing)\.[A-Za-z][A-Za-z0-9_-]*)=(.*)\z/s;
+        my ($name, $value) = ($1, $2);
+        die "duplicate parameter override '$name'\n" if exists $values{$name};
+        $value = Encode::decode('UTF-8', $value, Encode::FB_CROAK()) unless utf8::is_utf8($value);
+        $values{$name} = _parameter_text($value, "override $name");
+    }
+    return \%values;
+}
+
+# Deliberately narrow D10b scope: one exact module, one direct local command,
+# one enabled indexed assertion. No implicit broadcasts or harness lifecycle.
+# Construct a fresh shallow copy of the changed declaration branches only.
+# Existing definition objects are not modified until all validation succeeds.
+sub parameter_override_target {
+    my ($modules, $values) = @_;
+    die "parameter overrides require exactly one module with one command and one assertion\n"
+        unless @$modules == 1 && @{$modules->[0]{command_definitions} || []} == 1
+            && @{$modules->[0]{command_definitions}[0]{command_tests} || []} == 1;
+    my ($module) = @$modules;
+    my ($command) = @{$module->{command_definitions}};
+    my ($test) = @{$command->{command_tests}};
+    for my $element ($module, $command, $test) {
+        die "parameter overrides require an enabled local case without harnessing, preparation or reparation\n"
+            if $element->{disabled} || $element->{error}
+                || grep { exists($element->{$_}) } qw(harnessing preparation reparation);
+    }
+    die "parameter overrides require a direct local command without class, recycling or command_user\n"
+        if exists($command->{class}) || $command->{recycle} || exists($command->{command_user})
+            || !defined($command->{command}) || ref($command->{command})
+            || $command->{command} !~ /\A[A-Za-z0-9_\/.][A-Za-z0-9_\/.+-]*\z/;
+    my $conversion = $test->{conversion};
+    die "parameter overrides require conversion.reference_identity: parameter-set, an explicit conversion.id and actual acquisition\n"
+        unless ref($conversion) eq 'HASH' && ($conversion->{reference_identity} // '') eq 'parameter-set'
+            && identifier($conversion->{id}) && ref($conversion->{actual}) eq 'HASH';
+    # Validate original declarations before replacing a default: an override
+    # must not conceal a malformed specification.
+    application_plan($command);
+    bind_parameters($conversion);
+    my %effective_command = %$command;
+    my %effective_conversion = %$conversion;
+    my %arguments;
+    for my $qualified (sort keys %$values) {
+        my ($namespace, $name) = split /\./, $qualified, 2;
+        my $owner = $namespace eq 'application' ? \%effective_command : \%effective_conversion;
+        my $parameters = $owner->{parameters} || {};
+        die "unknown parameter override '$qualified'\n"
+            unless ref($parameters->{$namespace}) eq 'HASH' && ref($parameters->{$namespace}{$name}) eq 'HASH';
+        my $declaration = $parameters->{$namespace}{$name};
+        my %changed = (%$declaration, default => $values->{$qualified});
+        my $entry = _parameter_declaration($name, \%changed, $namespace);
+        $owner->{parameters} = {%$parameters, $namespace => {%{$parameters->{$namespace}}, $name => \%changed}};
+        $arguments{$qualified} = $entry->{argument};
+    }
+    return { module => $module, command => $command, test => $test,
+        effective_command => \%effective_command, effective_conversion => \%effective_conversion,
+        arguments => \%arguments };
+}
+
+# Reuse the same applicability checks before an override run starts and at
+# the ordinary comparison boundary. The latter remains essential if inputs
+# change between preflight and processing.
+sub indexed_reference_preflight {
+    my ($base, $case, $stem, $processing, $application, $stages, $plan) = @_;
+    my $id = parameter_set_id($processing, $application);
+    my ($reference, $path, $fingerprint) = read_parameter_reference($base, $id, $case);
+    require_parameter_contract($reference, $processing, $application);
+    my %stages = map { $_->{name} => $_ } @$stages;
+    for my $point (@$plan) {
+        my $paths = stage_paths($case, $stem, $stages{$point->{subject}});
+        my $expected = parameter_reference_path($base, "parameter-sets/$id/$paths->{benchmark_path}");
+        $point->{expected_path} = $expected;
+        $point->{expected_fingerprint} = parameter_benchmark_fingerprint(
+            $reference, $point->{subject}, $paths->{benchmark_path}, $expected);
+    }
+    return ($id, $path, $fingerprint);
 }
 
 # D10a: hash the actual, typed argument representation, not JSON numeric

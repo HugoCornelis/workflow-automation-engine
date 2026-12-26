@@ -69,6 +69,7 @@ my $option_output_levels = [];
 my $option_output_logo = "/usr/local/neurospaces/images/images/ns-main-logo-dark2.jpg";
 my $option_output_pdf;
 my $option_output_xml_junit;
+my $option_parameters = [];
 
 # the following option is not yet available from the command line interface
 
@@ -168,6 +169,7 @@ options:
     --output-logo                The logo to use in PDF output.
     --output-pdf                 Generate PDF output.
     --output-xml-junit           Generate JUnit XML from the structured result journal.
+    --parameter                  Override a typed parameter (namespace.name=value; repeatable).
     --randomize-order            Randomize the order of the tests before executing them (require List::Util to be installed).
     --regex-selector             Defines a regex to run specific tests.
     --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).
@@ -229,6 +231,7 @@ options:
 					    "output-logo=s" => \$option_output_logo,
 					    "output-pdf" => \$option_output_pdf,
 					    "output-xml-junit!" => \$option_output_xml_junit,
+					    "parameter=s" => $option_parameters,
 					    "randomize-order=s" => \$option_random_order,
 					    "regex-selector=s" => \$option_regex_selector,
                                             "module=s" => $option_module_paths,
@@ -480,7 +483,7 @@ sub command_line_dispatch
 
     my $reporting_directory = $global_config->{reporting_directory};
 
-    if ($harness_command eq 'run-tests')
+    if ($harness_command eq 'run-tests' && !@$option_parameters)
     {
 	`rm -fr '$reporting_directory'`;
     }
@@ -700,6 +703,23 @@ sub parse_options
     if (not exists $Heterarch::Test::Reporting::console_types->{$option_console_type})
     {
 	die "$0: *** Error --console-type should specify one of " . (join ", ", sort keys %$Heterarch::Test::Reporting::console_types) . ".";
+    }
+
+    if (@$option_parameters)
+    {
+        die "$0: --parameter requires one exact --module and a fresh explicit --reporting-directory\n"
+            unless @$option_module_paths == 1 && defined($option_reporting_directory) && length($option_reporting_directory);
+        die "$0: --parameter cannot be combined with additional selection, merge, trace, cleanup or dump options\n"
+            if @$option_tags || defined($option_tag_query) || $option_select_context_path ne '.*'
+                || defined($option_random_order) || @$option_input_modules || @$option_input_commands
+                || @$option_input_command_tests || defined($option_trace) || $option_images_clean
+                || $option_dump_json || $option_dump_perl || $option_dump_yaml
+                || $option_dump_file_structured_json || $option_dump_file_structured_yaml;
+        die "$0: --parameter supports only execution, --show-parameters and specification derive\n"
+            if defined($option_output) || $option_output_html || $option_output_latex || $option_output_pdf
+                || $option_output_figures || $option_show_command_descriptions || $option_show_command_tests
+                || $option_show_images || $option_show_modules || $option_show_domains || @$option_output_levels;
+        Neurospaces::Tester::Processing::parse_parameter_overrides($option_parameters);
     }
 
     die "$0: --show-domains and --show-parameters are mutually exclusive\n"
@@ -2427,11 +2447,26 @@ sub harness_command_run_tests
         $reporter->{result_recorder} = $global_result_recorder;
     }
 
+    die "$0: --parameter does not accept positional module selectors\n" if @$option_parameters && @$arguments;
     my $test_library = load_test_library($arguments, $reporter);
 
     # randomize test module order if requested
 
     my $module_definitions = $test_library->{test_modules};
+    if (@$option_parameters)
+    {
+        die "$0: cannot apply parameter overrides to a module with loader errors\n" if $global_error_count;
+        my $record = apply_invocation_parameters($module_definitions, $option_parameters,
+            !$option_show_parameters, $global_config->{tests_directory}, $option_module_paths->[0]);
+        if ($global_result_recorder)
+        {
+            $global_result_recorder->set_parameter_overrides($record);
+        }
+        else
+        {
+            Neurospaces::Tester::Processing::write_index("$global_config->{reporting_directory}/parameter-overrides.json", $record);
+        }
+    }
 
     $global_processing_case_collisions = Neurospaces::Tester::Processing::case_collisions($module_definitions);
 
@@ -2459,7 +2494,7 @@ sub harness_command_run_tests
         push @filters, 'tags' if @$option_tags;
         push @filters, 'tag_query' if defined $option_tag_query;
         push @filters, 'context_path' if $option_select_context_path ne '.*';
-        $global_result_recorder->set_selection_scope(\@filters);
+        $global_result_recorder->set_selection_scope(\@filters) unless @$option_parameters;
     }
 
     # Register identities from definition order before any selection or
@@ -2825,6 +2860,8 @@ sub application_initialize_configuration_and_environment
 
     my $harness_command = shift;
 
+    die "$0: --parameter is only supported by run-tests or specification derive\n"
+        if @$option_parameters && $harness_command ne 'run-tests' && $harness_command ne 'derive';
     die "$0: --show-parameters is an inspection option of run-tests\n"
         if $option_show_parameters && $harness_command ne 'run-tests' && $harness_command ne 'help';
     die "$0: --show-domains is an inspection option of run-tests\n"
@@ -3071,7 +3108,18 @@ sub initialize_config
 
     my $reporting_directory = "$global_config->{reporting_directory}";
 
-    my $error = Utilities::create_directories($reporting_directory);
+    # Reserve override-run output atomically; never reuse or remove a
+    # previous report. Require its parent to exist (no implicit tree creation).
+    my $error;
+    if (@$option_parameters)
+    {
+        die "$0: --parameter reporting directory must be new: $reporting_directory ($!)\n"
+            unless mkdir($reporting_directory);
+    }
+    else
+    {
+        $error = Utilities::create_directories($reporting_directory);
+    }
 
     if ($error)
     {
@@ -17388,6 +17436,32 @@ sub _resolve_conversion_object
     return ($object, undef);
 }
 
+sub apply_invocation_parameters
+{
+    my ($modules, $assignments, $runtime, $specifications, $selected_module) = @_;
+    my $target = Neurospaces::Tester::Processing::parameter_override_target($modules,
+        Neurospaces::Tester::Processing::parse_parameter_overrides($assignments));
+    die "$0: selected module identity disagrees with parameter override target\n"
+        if defined($selected_module) && ($target->{module}{name} // '') ne $selected_module;
+    my ($object, $error) = _resolve_conversion_object($target->{effective_conversion});
+    die "$0: parameter override: $error\n" if $error;
+    my $case = Neurospaces::Tester::Processing::case_mirror($target->{module}, $target->{test});
+    my $application = Neurospaces::Tester::Processing::application_plan($target->{effective_command});
+    my $id = Neurospaces::Tester::Processing::parameter_set_id($object->{parameters}, $application);
+    if ($runtime)
+    {
+        Neurospaces::Tester::Processing::indexed_reference_preflight(File::Basename::dirname($specifications),
+            $case, Neurospaces::Tester::Processing::artifact_stem($target->{effective_conversion}{input}),
+            $object->{parameters}, $application, $object->chain(), $object->{comparison_plan});
+    }
+    # Keep the original assertion/command objects and recorder identities.
+    $target->{command}{parameters} = $target->{effective_command}{parameters}
+        if exists($target->{effective_command}{parameters});
+    $target->{test}{conversion} = $target->{effective_conversion};
+    return {schema_version => 1, case => $case, parameter_set_id => $id,
+        arguments => $target->{arguments}};
+}
+
 sub _derive_run_conversion
 {
     my ($conversion, $input, $output_directory, $mirror, $command_definition) = @_;
@@ -17483,6 +17557,14 @@ sub harness_command_derive
     my $arguments = shift;
     my $reporter = shift;
 
+    if (@$option_parameters)
+    {
+        die "$0: --parameter derive requires --output-directory, an exact module and no explicit/positional conversion options\n"
+            unless defined($option_derive_output_directory) && length($option_derive_output_directory)
+                && !defined($option_derive_conversion_type) && !defined($option_derive_input)
+                && !defined($option_derive_mirror) && !keys(%option_derive_options) && !@$arguments;
+    }
+
     # --- explicit single-conversion mode --------------------------------
     if (defined $option_derive_conversion_type or defined $option_derive_input)
     {
@@ -17533,6 +17615,13 @@ sub harness_command_derive
 	die "$0: *** Test Library Error: $library_error";
     }
 
+    if (@$option_parameters)
+    {
+        die "$0: cannot apply parameter overrides to a module with loader errors\n" if $global_error_count;
+        my $record = apply_invocation_parameters($test_library->{test_modules}, $option_parameters,
+            0, $global_config->{tests_directory}, $option_module_paths->[0]);
+        Neurospaces::Tester::Processing::write_index("$global_config->{reporting_directory}/parameter-overrides.json", $record);
+    }
     my $count = 0;
     Neurospaces::Tester::Processing::validate_cases($test_library->{test_modules} || []);
 
@@ -19205,16 +19294,13 @@ sub _ct_conversion_verify
     my ($compare, $subject, $subject_paths, $expected);
     my $legacy_cpu = 0;
     my $benchmarks_base = dirname(defined $global_config->{tests_directory} ? $global_config->{tests_directory} : './vigilia/specifications');
-    my ($parameter_id, $reference, $reference_path, $reference_fingerprint);
+    my ($parameter_id, $reference_path, $reference_fingerprint);
     my $policy = $conversion->{provenance};
     if ($object->{parameter_indexed})
     {
-        $parameter_id = Neurospaces::Tester::Processing::parameter_set_id($object->{parameters},
-            $execution_context->{application_execution});
-        ($reference, $reference_path, $reference_fingerprint) =
-            Neurospaces::Tester::Processing::read_parameter_reference($benchmarks_base, $parameter_id, $mirror);
-        Neurospaces::Tester::Processing::require_parameter_contract($reference, $object->{parameters},
-            $execution_context->{application_execution});
+        ($parameter_id, $reference_path, $reference_fingerprint) =
+            Neurospaces::Tester::Processing::indexed_reference_preflight($benchmarks_base, $mirror, $stem,
+                $object->{parameters}, $execution_context->{application_execution}, $object->chain(), $plan);
         $policy = Neurospaces::Tester::Processing::parameter_reference_policy($policy);
         $policy = {%$policy, inputs => {%{$policy->{inputs} || {}}, 'parameter-reference' => $reference_path}};
     }
@@ -19225,12 +19311,8 @@ sub _ct_conversion_verify
         {
             Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $point->{output}) if $point->{output};
             my $paths = Neurospaces::Tester::Processing::stage_paths($mirror, $stem, $stages{$point->{subject}});
-            $point->{expected_path} = $parameter_id
-                ? Neurospaces::Tester::Processing::parameter_reference_path($benchmarks_base, "parameter-sets/$parameter_id/$paths->{benchmark_path}")
-                : "$benchmarks_base/$paths->{benchmark_path}";
+            $point->{expected_path} = "$benchmarks_base/$paths->{benchmark_path}" unless $parameter_id;
             return $fail->("committed benchmark not found: $point->{expected_path}") unless -f $point->{expected_path};
-            $point->{expected_fingerprint} = Neurospaces::Tester::Processing::parameter_benchmark_fingerprint(
-                $reference, $point->{subject}, $paths->{benchmark_path}, $point->{expected_path}) if $parameter_id;
         }
     }
     else

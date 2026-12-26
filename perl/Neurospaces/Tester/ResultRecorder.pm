@@ -198,6 +198,19 @@ sub set_selection_scope
     $self->_write_run_metadata();
 }
 
+# The accepted invocation plan is not a verdict. Effective argv and observed
+# parameter provenance remain the evidence of what was actually executed.
+sub set_parameter_overrides {
+    my ($self, $record) = @_;
+    die "cannot set parameter overrides on a finalized or already configured run\n"
+        unless $self->{run_metadata}{status} eq 'Running' && !exists($self->{run_metadata}{parameter_overrides});
+    die "parameter override record must be an object\n" unless ref($record) eq 'HASH';
+    die "selection scope already set\n" unless $self->{run_metadata}{selection}{mode} eq 'unknown';
+    $self->{run_metadata}{parameter_overrides} = $record;
+    $self->{run_metadata}{selection} = {mode => 'filtered', filters => ['module', 'parameter_overrides']};
+    $self->_write_run_metadata();
+}
+
 sub filename { return $_[0]->{filename}; }
 sub run_id { return $_[0]->{run_id}; }
 

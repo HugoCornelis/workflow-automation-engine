@@ -61,6 +61,7 @@ command_tests:
           --output-logo                The logo to use in PDF output.
           --output-pdf                 Generate PDF output.
           --output-xml-junit           Generate JUnit XML from the structured result journal.
+          --parameter                  Override a typed parameter (namespace.name=value; repeatable).
           --randomize-order            Randomize the order of the tests before executing them (require List::Util to be installed).
           --regex-selector             Defines a regex to run specific tests.
           --module                     Select an exact module path relative to vigilia/specifications/ (repeatable).

@@ -63,7 +63,7 @@ sub yaml_dump_file {
     close $fh or die $!;
 }
 ''' + PACKAGES + '\npackage main;\n' + '\n'.join(function(n) for n in (
-    '_resolve_conversion_object', '_conversion_program', '_conversion_shell_quote',
+    '_resolve_conversion_object', 'apply_invocation_parameters', '_conversion_program', '_conversion_shell_quote',
     '_conversion_subject_stage', '_conversion_run_captured', '_conversion_spawn_to_file',
     '_conversion_spawn', '_conversion_fetch', '_conversion_checkpoints', 'ct_conversion_verify', '_ct_conversion_verify',
 )) + r'''
@@ -133,6 +133,11 @@ my $context = bless {module => $module, command => $command, reporter => $report
     last_command_line => {}, runtime => $data->{runtime}, ended => 0}, 'Context';
 my $executor = bless {runtime => $data->{runtime}, direct => $data->{direct}, execution_context => $context}, 'Executor';
 $context->{harness} = $data->{harness};
+my $override_record;
+if ($data->{overrides}) {
+    $override_record = apply_invocation_parameters([$module], $data->{overrides},
+        !$data->{derive}, $global_config->{tests_directory});
+}
 if ($data->{derive}) {
     my ($object, $error) = _resolve_conversion_object($test->{conversion});
     die $error if $error;
@@ -143,6 +148,7 @@ if ($data->{derive}) {
     exit 0;
 }
 $global_result_recorder = Neurospaces::Tester::ResultRecorder->new(directory => $global_config->{reporting_directory});
+$global_result_recorder->set_parameter_overrides($override_record) if $override_record;
 $global_result_recorder->register_definitions([$module]);
 $executor->ex_cd_start() if $data->{application} && $data->{runtime};
 $test->ct_run_complete($context, $executor);
@@ -207,11 +213,11 @@ class Fixture:
         (self.specs / 'case.module.yml').write_text('---\n' + json.dumps(spec) + '\n')
         (self.base / 'application-source').write_bytes(self.observed.read_bytes() if self.observed.exists() else b'expected\n')
 
-    def offline(self, derive=False, runtime=True, direct=None, application=None, harness=False):
+    def offline(self, derive=False, runtime=True, direct=None, application=None, harness=False, overrides=None):
         data = {'test': self.test, 'config': {'tests_directory': str(self.specs),
                 'reporting_directory': str(self.report)}, 'base': str(self.base),
                 'derive': derive, 'runtime': runtime, 'direct': direct,
-                'application': application, 'harness': harness}
+                'application': application, 'harness': harness, 'overrides': overrides}
         p = run(['perl', '-I' + str(ROOT / 'perl'), '-e', DRIVER], env=self.env, data=json.dumps(data))
         if p.returncode:
             raise AssertionError(p.stderr + p.stdout)
@@ -1272,6 +1278,94 @@ class ParameterSetTests(unittest.TestCase):
                 self.assertFalse(f.marker.exists())
 
 
+class ParameterOverrideTests(unittest.TestCase):
+    def fixture(self, work):
+        f = Fixture(Path(work)); c = ParameterSetTests().configure(f)
+        c['id'] = 'case'
+        command, _ = ApplicationParameterTests.configure(f)
+        return f, c, command
+
+    def test_literal_typed_overrides_and_retained_run_plan(self):
+        with tempfile.TemporaryDirectory() as work:
+            f, c, command = self.fixture(work)
+            literal = 'µV = {output} $(touch NEVER-CREATED); *'
+            overrides = ['application.amplitude=0.5', 'application.empty=',
+                         'application.enabled=true', 'processing.count=8', 'processing.label=' + literal]
+            original_spec, original_command = json.dumps(c), json.dumps(command)
+            f.offline(derive=True, application=command, overrides=overrides)
+            base, = (f.base / 'parameter-sets').iterdir()
+            reference, = base.rglob('processing-provenance.json')
+            self.assertFalse((f.base / 'app-argv').exists())
+            f.offline(application=command, overrides=overrides)
+            self.assertEqual(f.journal()[0]['status'], 'passed')
+            metadata = json.loads((f.report / 'run.json').read_text())
+            plan = metadata['parameter_overrides']
+            self.assertEqual(plan['parameter_set_id'], base.name)
+            self.assertEqual(plan['arguments'], dict(x.split('=', 1) for x in overrides))
+            self.assertIn('parameter_overrides', metadata['selection']['filters'])
+            self.assertEqual(json.dumps(c), original_spec)
+            self.assertEqual(json.dumps(command), original_command)
+            data = json.loads(reference.read_text())
+            self.assertEqual(data['parameters']['processing']['label']['argument'], literal)
+            self.assertEqual(data['reference_application_plan']['parameters']['application']['amplitude']['value'], .5)
+            self.assertFalse((f.base / 'NEVER-CREATED').exists())
+            for tool, target in [('vigilia-validate-run-metadata', f.report / 'run.json'),
+                                 ('vigilia-validate-processing', f.report)]:
+                result = run([ROOT / 'bin' / tool, target])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            output = f.base / 'publication'
+            published = run([ROOT / 'bin/vigilia-publish-processing', '--report', f.report,
+                             '--reference-base', base, '--output-directory', output])
+            self.assertEqual(published.returncode, 0, published.stdout + published.stderr)
+            page = (output / 'index.html').read_text()
+            self.assertIn('Invocation parameter overrides', page)
+            self.assertIn('application.amplitude', page)
+            # Forged invocation plan or identity must not agree with the
+            # observed processing record even if metadata shape is valid.
+            for field, value in [('parameter_set_id', '0' * 64), ('arguments', {'processing.count': '7'})]:
+                damaged = dict(plan, **{field: value})
+                (f.report / 'run.json').write_text(json.dumps(dict(metadata, parameter_overrides=damaged)))
+                result = run([ROOT / 'bin/vigilia-validate-processing', f.report])
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_invalid_or_unmatched_overrides_never_start_application(self):
+        variants = [
+            (['application.amplitude=0.5'], 'parameter-set reference not found'),
+            (['application.amplitude=20'], 'violates maximum'),
+            (['processing.count=1.5'], 'finite integer'),
+            (['processing.rate=NaN'], 'finite number'),
+            (['application.enabled=maybe'], 'must be boolean'),
+            (['processing.mode=other'], 'not a declared choice'),
+            (['application.amplitude=1', 'application.amplitude=2'], 'duplicate parameter override'),
+            (['processing.unknown=2'], 'unknown parameter override'),
+            (['presentation.zoom=2'], 'requires application.NAME'),
+            (['application.label=a\x00b'], 'control characters'),
+        ]
+        for overrides, diagnostic in variants:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as work:
+                f, c, command = self.fixture(work)
+                with self.assertRaisesRegex(AssertionError, diagnostic):
+                    f.offline(application=command, overrides=overrides)
+                self.assertFalse((f.base / 'app-argv').exists())
+                self.assertFalse(f.marker.exists())
+
+    def test_unindexed_or_harnessed_target_refused(self):
+        for fault in ('legacy', 'harness', 'disabled', 'invalid-default'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                f, c, command = self.fixture(work)
+                if fault == 'legacy':
+                    c.pop('reference_identity')
+                elif fault == 'harness':
+                    command['harnessing'] = {}
+                elif fault == 'disabled':
+                    f.test['disabled'] = True
+                else:
+                    c['parameters']['processing']['count']['default'] = 99
+                with self.assertRaisesRegex(AssertionError, 'parameter-set|enabled local case|violates maximum'):
+                    f.offline(derive=True, application=command, overrides=['processing.count=4'])
+                self.assertFalse(f.marker.exists())
+
+
 class ApplicationParameterTests(unittest.TestCase):
     @staticmethod
     def configure(f):
@@ -2269,6 +2363,67 @@ class NativeTests(unittest.TestCase):
             self.assertEqual((xml.get('tests'), xml.get('failures'), xml.get('errors')), ('1', '0', '0'))
             self.assertEqual(next((example / 'report').rglob('total/reference.txt')).read_text(), '20\n')
             self.assertEqual(next((example / 'report').rglob('residual-total/reference.txt')).read_text(), '0\n')
+
+    def test_native_invocation_parameter_overrides(self):
+        with tempfile.TemporaryDirectory() as work:
+            example = Path(work) / 'example'
+            shutil.copytree(ROOT / 'examples/signal-processing', example)
+            env = dict(os.environ, NEUROSPACES_HARNESS_OPTION_EMAIL='0',
+                       PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
+            env.pop('WV_SIGNAL_FAULT', None)
+            def invoke(*args, expected=0):
+                result = run([ROOT / 'bin/vigilia', *args], cwd=example, env=env)
+                if expected == 0:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result
+            spec = example / 'vigilia/specifications/signal.module.yml'
+            spec.write_text(spec.read_text().replace('id: signal-characterization',
+                'id: signal-characterization\n          reference_identity: parameter-set'))
+            original = spec.read_bytes()
+            (example / 'reference.csv').write_text('build,sample\n' + ''.join(
+                f'reference,{.5 * x}\n' for x in (0, 1, 0, -1, 0, 1, 0, -1)))
+            selected = ('--module', 'signal.module.yml')
+            overrides = ('--parameter', 'application.amplitude=0.5',
+                         '--parameter', 'processing.histogram-bins=8')
+            invoke(*selected, *overrides, '--reporting-directory', 'inspect', '--show-parameters')
+            inventory = json.loads((example / 'inspect/processing-parameters.json').read_text())
+            case, = inventory['cases']
+            app, = inventory['commands']
+            identity = case['parameter_set_id']
+            self.assertEqual(app['argv'][-1], '0.5')
+            self.assertEqual(case['parameters']['processing']['histogram-bins']['value'], 8)
+            self.assertFalse((example / 'observed.csv').exists())
+            for index, bad in enumerate((
+                    (*selected, '--parameter', 'application.amplitude=99'),
+                    (*selected, '--parameter', 'processing.unknown=0'),
+                    (*selected, '--parameter', 'processing.histogram-bins=2.5'),
+                    (*selected, *overrides, '--tag-query', 'example'),
+                    (*overrides,), (*selected, *overrides, '--trace', 'strace'))):
+                invoke(*bad, '--console-type', 'linear', '--reporting-directory', f'invalid-{index}', expected=1)
+                self.assertFalse((example / 'observed.csv').exists())
+            missing = invoke(*selected, *overrides, '--console-type', 'linear', '--reporting-directory', 'missing', expected=1)
+            self.assertIn('parameter-set reference not found', missing.stdout + missing.stderr)
+            self.assertFalse((example / 'observed.csv').exists())
+            invoke(*selected, *overrides, '--reporting-directory', 'derive-inspection',
+                   'derive', '--output-directory', 'vigilia')
+            self.assertFalse((example / 'observed.csv').exists())
+            self.assertTrue((example / 'vigilia/parameter-sets' / identity).is_dir())
+            invoke(*selected, *overrides, '--reporting-directory', 'report', '--console-type', 'linear', '--output-xml-junit')
+            report = example / 'report'
+            record = json.loads((report / 'run.json').read_text())
+            self.assertEqual(record['parameter_overrides']['parameter_set_id'], identity)
+            self.assertEqual(record['parameter_overrides']['arguments'],
+                             {'application.amplitude': '0.5', 'processing.histogram-bins': '8'})
+            for tool, target in [('vigilia-validate-processing', report), ('vigilia-validate-run-metadata', report / 'run.json')]:
+                validation = run([ROOT / 'bin' / tool, target])
+                self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+            # A later invocation cannot clean or replace a retained report.
+            before = {p: p.read_bytes() for p in report.rglob('*') if p.is_file()}
+            invoke(*selected, *overrides, '--reporting-directory', 'report', expected=1)
+            self.assertEqual(before, {p: p.read_bytes() for p in before})
+            self.assertEqual(spec.read_bytes(), original)
 
     def test_native_indexed_signal_references(self):
         import csv
