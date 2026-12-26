@@ -800,8 +800,8 @@ a committed benchmark. If a default changes, review its effect on the
 reference and comparison policy before adopting a newly derived benchmark.
 There is not yet a runtime override, parameter-indexed reference identity,
 or sweep. In particular `processing.sample-rate` controls the spectrum
-calculation; it does not change the application's sampling rate. D9c will
-address presentation parameters, which must not change verification credit.
+calculation; it does not change the application's sampling rate. D9c addresses
+presentation parameters without changing verification credit.
 D10 introduces parameter-indexed reference and run identities before exposing
 arbitrary new parameter sets to execution. D11–D12 will implement retained
 configuration selection and authorized interactive runs respectively.
@@ -871,6 +871,38 @@ parameter can invalidate a committed reference, even if the processing
 parameters are identical. Reference applicability, independent parameter-set
 identities, overrides and sweeps belong to D10; presentation parameters and
 selection controls must not modify evidence or create verification credit.
+
+### 5.15. D9c: typed presentation parameters
+
+Presentation parameters configure browser-local exploration of retained
+previews. They do not enter command definitions, derivations, comparisons,
+native assertion results or reference identity. Their declarations belong to a
+separate, versioned JSON publication profile rather than to executable product
+knowledge. `--show-parameters` continues to inspect only application and
+processing declarations in specifications.
+
+`vigilia-publish-processing --interactive --presentation FILE` and the
+equivalent documentation publication workflows accept a profile that selects
+exact case/artifact or case/comparison pairs. The publisher defines a bounded
+typed vocabulary for table filtering and sorting, numerical curve selection
+and row range, panel opening, and shared playback settings. No profile can
+supply a script, executable, argument template, URL or new data source.
+The publisher refuses unknown or duplicate selectors, invalid values and
+defaults incompatible with available previews. Without a profile the previous
+interactive and static defaults remain unchanged.
+
+The profile is preserved in the publication inventory, not appended to evidence.
+The page displays declared defaults and changes only the initial browser state;
+reset restores configured defaults. These defaults may be revised and
+republished without a new verification run. Browser changes are transient,
+and a shared media seek still requires an explicit action and valid durations.
+The exact consumed benchmark, derived reference and observed artifact views
+remain distinct. See the [D9c profile contract](vigilia-processing-publication.md#typed-presentation-parameters-d9c)
+for the schema, constraints and examples.
+
+D10 will introduce independent parameter-set identities and bounded execution
+of new application/processing configurations. Neither presentation defaults nor
+interactive controls can establish that a different configuration was verified.
 
 ## 6. Implementation roadmap D0–D12
 
@@ -957,7 +989,7 @@ Keep compatibility fixtures throughout the migration.
 | D8 | Tutorials and end-to-end demonstrations | Executable, tagged CPU scheduling, signal/audio and statistical examples; positive, negative and recovery cases; demonstrate shared inputs, multiple comparisons, post-comparison artifacts and publication. |
 | D9a | Typed processing parameters | Case-scoped processing declarations, fixed defaults, constrained scalar values, literal argv binding, non-executing inspection, retained reference/observed provenance and read-only publication. |
 | D9b | Typed application parameters | Command-definition scope, fixed defaults, direct local argv binding, non-executing inspection, assertion and observed processing evidence. |
-| D9c | Typed presentation parameters | Declarative controls for retained views, separate from verification and application execution. |
+| D9c | Typed presentation parameters | Versioned profile of bounded typed defaults for exact retained views, static disclosure, browser-local reset and publication inventory; separate from verification and application execution. |
 | D10 | Parameter-space verification | Explicit parameter sets and sweeps, parameter-indexed reference identity, independent verification records, resource limits and reproducible evidence. |
 | D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |
 | D12 | Authorized interactive execution | Explicit execution service and approved workflows, server-side parameter validation, fresh run identity, isolation, authorization and resource limits; no arbitrary commands from published HTML. |

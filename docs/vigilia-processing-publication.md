@@ -451,10 +451,10 @@ All existing media and confidentiality limitations continue to apply. A dossier
 can contain separately rendered, trusted project-authored manual content;
 its inventory is not a content sanitizer or signature authentication mechanism.
 
-The controls in this phase are transient presentation state inferred from the
-available previews; they do not declare or bind application parameters.
-Typed application, processing and presentation parameter schemas, parameter
-sweeps and authorized new executions belong to D9–D12.
+The controls are transient presentation state. D9c adds optional, typed initial
+defaults and retains the profile in the publication. They do not declare or bind
+application parameters. Parameter sweeps and authorized executions belong to
+D10–D12.
 
 ### Acceptance checks
 
@@ -481,6 +481,7 @@ unset WV_PUBLICATION_CHROMIUM
 WV_PUBLICATION_BROWSER=1 \
     python3 ci/tests/test-vigilia-processing.py \
     PublicationTests.test_interactive_tables_curves_and_static_fallback \
+    PublicationTests.test_typed_presentation_defaults_and_reset \
     PublicationTests.test_portable_media_assets_relocate_and_package
 ```
 
@@ -507,8 +508,9 @@ publisher neither executes a tool nor reinterprets the parameter declaration.
 Different or missing parameter records across the two sides are flagged; the
 exact consumed benchmarks and the native assertion outcome remain unchanged.
 
-These are not executable controls. Application parameters and selection of
-alternative parameter configurations require the subsequent D9–D12 contracts.
+These are not executable controls. Application execution records are described
+below (D9b); selecting alternative verified configurations and executing new
+ones require the D10–D12 contracts.
 See the [typed processing contract](vigilia-processing-pipelines.md#513-d9a-typed-processing-parameters).
 
 ## Signal processing demonstration
@@ -562,3 +564,96 @@ and do not prove that the application interpreted the values as intended.
 This information is not synthesized for reference-only publications. There
 are no interactive overrides: the reference may not apply to a different
 application parameter set. See the [D9b contract](vigilia-processing-pipelines.md#514-d9b-typed-application-parameters).
+
+
+## Typed presentation parameters (D9c)
+
+A separate JSON profile supplies defaults to the fixed publisher-owned controls.
+For example, the following profile opens the exact benchmark/observed waveform
+comparison in the signal example and selects numerical column 1 on each
+available side:
+
+```json
+{
+  "schema_version": 1,
+  "views": [
+    {
+      "case": "signal.module/signal-characterization",
+      "comparison": "waveform-check",
+      "presentation": {
+        "plot-open": true,
+        "plot-column": 1,
+        "plot-first-row": 1,
+        "plot-last-row": 8
+      }
+    }
+  ]
+}
+```
+
+Each view specifies an exact case and exactly one `artifact` or `comparison`
+identity. These target different pairs: an artifact pairs separate reference
+derivation and observed/diagnostic output, whereas a comparison pairs the
+exact expected benchmark and observed input consumed by that checkpoint.
+A profile can include both kinds. No wildcard, expression, script or
+application/processing parameter is accepted. A profile is limited to 128
+views and 256 KiB. Duplicate settings or view identities are rejected.
+
+The types and bounds are defined by the publisher, rather than user-supplied
+type annotations. Values under each view's `presentation` object are defaults:
+
+| Setting (prefix `presentation.`) | JSON type | Accepted values and meaning |
+| --- | --- | --- |
+| `table-filter` | string | At most 256 characters without ASCII control characters; applies to each available CSV table. |
+| `table-sort-column` | integer | 0 = original order; 1–16 = one-based preview column, present in every available table. |
+| `table-sort-order` | enum string | `ascending` or `descending`. |
+| `plot-column` | integer | 1–16; initially select all numerical curves from this column on available sides. Does not imply matching units. |
+| `plot-first-row`, `plot-last-row` | integer | Inclusive one-based original preview ordinals, within available numeric curves and the 1000-row cap. |
+| `plot-open` | boolean | Initially expand the curve explorer when true. |
+| `playback-seconds` | number | 0–86400; initialize the shared requested elapsed-seconds field, not automatic playback or seek. |
+| `playback-speed` | number | 0.5, 1, 1.5 or 2; initialize the shared playback speed field. |
+
+Fields not supplied retain the existing inferred defaults. A configured
+view must have compatible retained previews: unknown/unselected identities,
+missing CSVs, invalid columns or row ranges, or a missing same-kind player
+pair cause publication to fail without leaving a partial destination.
+For a partial failed run, omit settings that require unavailable previews or
+publish without a profile. Media defaults require `--media-assets` and two
+video or two audio players. Actual duration and decoder availability are
+checked in the browser on explicit playback/seek/reset; there is no autoplay.
+The row axis is always preview ordinal, not verified time or frequency
+alignment. A selected column can have different units across sides.
+
+Use the supplied example profile in a completed signal workspace:
+
+```bash
+vigilia-publish-processing --report report-fail --reference-base vigilia \
+    --interactive --presentation presentation.json \
+    --output-directory configured-publication
+```
+
+Or, from the source checkout, use the workflow with the working directory
+containing the retained report, reference base and profile:
+
+```bash
+automation-workflow documentation publication_dossier -- \
+    --workspace /path/to/retained/signal-processing \
+    --report report-fail --reference-base vigilia --tag-query example \
+    --interactive --presentation presentation.json --output-directory configured-dossier
+```
+
+`publication_reference`, `publication_verification`, `publication_combined`
+and `publication_dossier` pass the same profile to the native publisher. The
+option requires explicit `--interactive`. Relative profile paths in workflows
+are relative to `--workspace`; direct publisher paths are relative to its working
+directory.
+
+The accepted profile is copied as normalized JSON to
+`presentation-profile.json` alongside the processing index and included in
+the portable publication manifest/ZIP. Each configured pair displays its
+declared defaults as escaped text even with JavaScript disabled. The fixed
+CSP-authorized browser script reads validated data attributes and initializes
+the existing controls. **Reset table**, **Reset plot** and **Reset playback**
+restore the configured values; reset plot does not collapse an opened panel.
+Interactive changes are transient, not writes to this profile or to the
+source report. No network request or executable action is introduced.

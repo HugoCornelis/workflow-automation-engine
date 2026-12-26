@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "views": [
+    {
+      "case": "signal.module/signal-characterization",
+      "comparison": "waveform-check",
+      "presentation": {
+        "plot-open": true,
+        "plot-column": 1,
+        "plot-first-row": 1,
+        "plot-last-row": 8
+      }
+    },
+    {
+      "case": "signal.module/signal-characterization",
+      "artifact": "spectrum",
+      "presentation": {
+        "table-sort-column": 1,
+        "table-sort-order": "ascending",
+        "plot-open": true,
+        "plot-column": 2,
+        "plot-first-row": 1,
+        "plot-last-row": 5
+      }
+    }
+  ]
+}

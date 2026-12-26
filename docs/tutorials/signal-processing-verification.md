@@ -146,22 +146,30 @@ The failed run records 4 failed comparisons (`waveform-check, spectrum-check, st
 
 ## 4. Publish and preserve the diagnostic evidence
 
-The repository publication workflow helper is the implementation behind `automation-workflow documentation publication_dossier`. Invoke it directly in this disposable tutorial so no installed project configuration or launcher in your normal HOME is needed. It generates both the specification manual and the selected processing publication.
+The repository publication workflow helper is the implementation behind `automation-workflow documentation publication_dossier`. Invoke it directly in this disposable tutorial so no installed project configuration or launcher in your normal HOME is needed. It generates both the specification manual and the selected processing publication. The checked-in
+[presentation profile](../../examples/signal-processing/presentation.json) opens the exact consumed
+waveform comparison with both sample curves selected, and opens the retained spectrum artifact with
+its amplitude curves selected. This configures initial browser views, not the waveform acquisition,
+FFT, tolerance or verdict.
 
 <!-- workflow: id=publication tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
 python3 "$repository/configured-workflows/publication-workflows.py" dossier \
     --workspace "$PWD" --tag-query example --reference-base vigilia \
-    --report report-fail --require-snapshots --interactive --output-directory dossier
+    --report report-fail --require-snapshots --interactive \
+    --presentation presentation.json --output-directory dossier
 vigilia-validate-publication dossier
 vigilia-validate-publication dossier --package dossier.zip
 python3 - <<'PYTHON'
+import json
 from pathlib import Path
 page = Path('dossier/processing/index.html').read_text()
 assert 'Native assertion outcome: failed' in page
 assert 'data-vigilia-csv' in page
 assert 'Recorded typed application parameters' in page
 assert 'application.amplitude' in page
+assert page.count('data-vigilia-presentation=') == 2
+assert json.loads(Path('dossier/processing/presentation-profile.json').read_text()) == json.loads(Path('presentation.json').read_text())
 assert page.count('src="data:image/svg+xml;base64,') == 5
 assert Path('dossier/specifications/index.html').is_file()
 PYTHON
@@ -171,7 +179,7 @@ printf '\n=== Tutorial completed successfully; diagnostic publication validated 
 ```
 <!-- workflow: end -->
 
-Expand the numerical curve explorer for waveform, spectrum and residual CSV artifacts. The interactive horizontal axis is row ordinal, not automatically frequency or simulation time; the static spectrum SVG explicitly uses frequency in Hz. The recorded comparison verdicts do not change when you adjust a view. Publication is read-only and its ZIP package can be independently validated after extraction. The manifest is an integrity inventory, not authentication. Review the retained data and publication before sharing them.
+The configured waveform comparison and spectrum artifact curve explorers open automatically. Expand other numerical curve explorers, such as the residual CSV artifact, as needed. Change the range or selected curves, then use **Reset plot** to restore the declared initial settings. The interactive horizontal axis is row ordinal, not automatically frequency or simulation time; the static spectrum SVG explicitly uses frequency in Hz. The recorded comparison verdicts do not change when you adjust a view. Publication is read-only and its ZIP package can be independently validated after extraction. The manifest is an integrity inventory, not authentication. Review the retained data and publication before sharing them.
 
 ## Retain and explore the result
 
@@ -210,3 +218,10 @@ reference applicable. The original
 test outcomes remain authoritative; these tables do not rerun or alter the
 application. For now, changes to parameter defaults belong in a reviewed
 specification and reference derivation, not an interactive override.
+
+
+The presentation profile is independent of the test specification and inspected
+application/processing parameters. Edit a copy of `presentation.json` and
+republish into a new directory using the existing immutable report and
+reference; no new application execution is needed. See the [D9c profile
+contract](../vigilia-processing-publication.md#typed-presentation-parameters-d9c).

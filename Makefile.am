@@ -106,6 +106,7 @@ EXTRA_DIST = \
 	examples/signal-processing/vigilia.config \
 	examples/signal-processing/produce.py \
 	examples/signal-processing/reference.csv \
+	examples/signal-processing/presentation.json \
 	examples/signal-processing/vigilia/specifications/signal.module.yml \
 	examples/processing-graph/vigilia.config \
 	examples/processing-graph/processing.py \

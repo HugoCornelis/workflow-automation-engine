@@ -2195,11 +2195,14 @@ class NativeTests(unittest.TestCase):
                 publication = example / ('publication-' + label)
                 p = run([ROOT / 'bin/vigilia-publish-processing', '--reference-base', example / 'vigilia',
                          '--report', report, '--selection', selection, '--output-directory', publication,
-                         '--require-snapshots', *(['--interactive'] if fault else [])])
+                         '--require-snapshots', *(['--interactive', '--presentation', example / 'presentation.json'] if fault else [])])
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                 page = (publication / 'index.html').read_text()
                 self.assertIn('application.amplitude', page)
                 if fault:
+                    self.assertEqual(page.count('data-vigilia-presentation='), 2)
+                    self.assertEqual(json.loads((publication / 'presentation-profile.json').read_text()),
+                                     json.loads((example / 'presentation.json').read_text()))
                     self.assertIn('data-vigilia-csv', page)
                     self.assertIn("script-src 'sha256-", page)
                 else:
