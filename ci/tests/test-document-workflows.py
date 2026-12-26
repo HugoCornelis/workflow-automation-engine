@@ -775,6 +775,178 @@ class ExecutionWorkflowTests(unittest.TestCase):
             self.assertIn(option, completion['option_descriptions'])
 
 
+DEMO_ADAPTER = ROOT / 'configured-workflows/automation-commands-demos.py'
+DEMO_PROCESSOR = ROOT / 'configured-workflows/demo-workflows.py'
+DEMO_NAMES = ('integrated_engineering', 'cpu_scheduling', 'signal_processing',
+              'statistical_verification', 'signal_sweep', 'approved_execution')
+
+
+class DemoWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="wv demo's ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.main = runpy.run_path(str(DEMO_PROCESSOR))['main']
+        self.repo = self.root / 'repository'
+        docs = self.repo / 'docs/demos'
+        docs.mkdir(parents=True)
+        (self.repo / 'configured-workflows').mkdir()
+        shutil.copyfile(PROCESSOR, self.repo / 'configured-workflows/document-workflows.py')
+        self.document = docs / 'signal-parameter-sweep.md'
+        self.document.write_text(
+            block('prepare', 'demo', 'touch prepared')
+            + block('sweeps', 'demo', 'test -f prepared\ntouch swept')
+            + block('publish', 'demo', 'test -f swept\nmkdir sweep-publication sweep-fault-publication\n'
+                    'touch sweep-publication/index.html sweep-fault-publication/index.html '
+                    'sweep-publication.zip sweep-fault-publication.zip')
+            + block('request', 'demo', 'test -f prepared\nprintf "%s" "$WV_DEMO_POINT" > selected\n'
+                    'mkdir request-publication\ntouch request-publication/index.html request-publication.zip'))
+
+    def call(self, *args, expected=0, invoke=None):
+        globals_ = {'ROOT': self.repo}
+        if invoke is not None:
+            globals_['invoke'] = invoke
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(self.main.__globals__, globals_), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = self.main(list(args))
+            except SystemExit as error:
+                code = error.code
+        self.assertEqual(code, expected, out.getvalue() + err.getvalue())
+        return out.getvalue(), err.getvalue()
+
+    def test_adapter_help_completion_and_literal_scheduling(self):
+        scheduled = []
+        ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),
+              '_completor_generic_expander': lambda data: data}
+        exec(compile(DEMO_ADAPTER.read_text(), str(DEMO_ADAPTER), 'exec'), ns)
+        self.assertEqual(set(self.main.__globals__['MODES']), set(DEMO_NAMES))
+        for name in DEMO_NAMES:
+            op = 'demo_' + name
+            args = ['--trusted', '--workspace', "demo path's; $(touch NEVER-CREATED)"]
+            ns[op](args)
+            commands, options = scheduled.pop()
+            self.assertEqual(commands, ['python3 "$(git rev-parse --show-toplevel)/configured-workflows/'
+                                        'demo-workflows.py" ' + name + ' ' + shlex.join(args)])
+            self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
+            help_text = ns[op + '_help']('automation-workflow demo ' + name, ['manual'])
+            completion = ns[op + '_completor'](op, [], {})
+            self.assertEqual(completion['operation_path'], ['demo', name])
+            self.assertIn('--trusted', help_text)
+            self.assertIn('--trusted', completion['option_descriptions'])
+            self.assertEqual('--show' in completion['option_descriptions'], name != 'integrated_engineering')
+            self.assertEqual('--point' in completion['option_descriptions'], name == 'approved_execution')
+            self.assertEqual('--through' in completion['option_descriptions'], name in TUTORIAL_NAMES)
+        help_text = ns['demo_signal_sweep_help']('automation-workflow demo signal_sweep', ['manual'])
+        for number in range(1, 6):
+            self.assertIn(f'{number}. ', help_text)
+        self.assertIn('No such', help_text)
+        self.assertIn('quality gate', help_text)
+
+    def test_declared_document_inventory_and_syntax(self):
+        document = ROOT / 'docs/demos/signal-parameter-sweep.md'
+        result = subprocess.run([sys.executable, PROCESSOR, 'list', document, '--format', 'json'],
+                                check=True, capture_output=True, text=True)
+        blocks = json.loads(result.stdout)
+        self.assertEqual([block['id'] for block in blocks], ['prepare', 'sweeps', 'publish', 'request'])
+        self.assertTrue(all('demo' in block['tags'] for block in blocks))
+        subprocess.run([sys.executable, PROCESSOR, 'validate', document, '--tags', 'demo'], check=True)
+        self.assertIn(DEMO_ADAPTER.name, (ROOT / 'configured-workflows/automation-configuration-data/workflow_filenames.yml').read_text())
+        self.assertIn('  demo:\n', (ROOT / 'configured-workflows/automation-configuration-data/targets.yml').read_text())
+
+    def test_fresh_sweep_and_approved_request_sequences(self):
+        calls = []
+        actual = self.main.__globals__['invoke']
+
+        def invoke(argv, env=None):
+            calls.append(argv)
+            if argv[0] == 'xdg-open':
+                self.assertTrue(Path(argv[1]).is_file())
+                return 0
+            return actual(argv, env)
+
+        workspace = self.root / "sweep demo's"
+        with mock.patch.dict(os.environ, {'WV_DEMO_POINT': 'invalid'}):
+            out, _ = self.call('signal_sweep', '--trusted', '--workspace', str(workspace), '--show', invoke=invoke)
+        self.assertTrue((workspace / 'swept').is_file())
+        self.assertFalse((workspace / 'selected').exists())
+        self.assertIn(shlex.quote(str(workspace / 'sweep-fault-publication/index.html')), out)
+        self.assertEqual(calls[-1], ['xdg-open', workspace / 'sweep-publication/index.html'])
+        self.call('signal_sweep', '--trusted', '--workspace', str(workspace), expected=2)
+        workspace = self.root / 'request-demo'
+        out, _ = self.call('approved_execution', '--trusted', '--workspace', str(workspace), '--point', 'half')
+        self.assertEqual((workspace / 'selected').read_text(), 'half')
+        self.assertFalse((workspace / 'swept').exists())
+        self.assertIn('request-publication.zip', out)
+
+    def test_tutorial_and_integrated_demo_delegation(self):
+        calls = []
+        def tutorial(argv, env=None):
+            calls.append(argv)
+            return 0
+        workspace = self.root / 'cpu-demo'
+        self.call('cpu_scheduling', '--trusted', '--workspace', str(workspace), '--through', 'reference', invoke=tutorial)
+        self.assertEqual(calls[0], [sys.executable, self.repo / 'configured-workflows/tutorial-workflows.py',
+                                    'cpu_scheduling', '--trusted', '--workspace', workspace, '--through', 'reference'])
+        # The integrated example runs its existing marked document, not a second build script.
+        docs = self.repo / 'docs/tutorials'
+        docs.mkdir()
+        (docs / 'integrated-engineering-example.md').write_text(
+            block('build', 'tutorial', 'touch built')
+            + block('specification', 'tutorial', 'test -f built')
+            + block('regression', 'tutorial', 'true')
+            + block('recovery', 'tutorial', 'mkdir report-recovered\ntouch report-recovered/evidence-manifest.json'))
+        out, _ = self.call('integrated_engineering', '--trusted', '--workspace', str(self.root / 'integrated'))
+        self.assertIn('intentional defect', out)
+
+    def test_refusal_and_failure_retain_diagnostics_without_browser(self):
+        workspace = self.root / 'refused'
+        for args in (['signal_sweep'], ['approved_execution', '--trusted', '--point', 'unknown'],
+                     ['integrated_engineering', '--trusted', '--show'],
+                     ['signal_processing', '--trusted', '--through', 'inspect', '--show']):
+            self.call(*args, '--workspace', str(workspace), expected=2)
+            self.assertFalse(workspace.exists())
+        for marker in ('sweep-manifest.json', 'execution-manifest.json', 'publication-manifest.json', 'run.json'):
+            protected = self.root / ('protected-' + marker)
+            protected.mkdir()
+            (protected / marker).write_text('{}')
+            self.call('signal_sweep', '--trusted', '--workspace', str(protected / 'refused'), expected=2)
+            self.assertFalse((protected / 'refused').exists())
+        self.document.write_text(block('prepare', 'demo', 'touch partial\nexit 7')
+                                 + block('sweeps', 'demo', 'touch after')
+                                 + block('publish', 'demo', 'true'))
+        _, err = self.call('signal_sweep', '--trusted', '--workspace', str(workspace), '--show', expected=7)
+        self.assertTrue((workspace / 'partial').is_file())
+        self.assertFalse((workspace / 'after').exists())
+        self.assertIn('workspace retained', err)
+
+
+@unittest.skipUnless(os.environ.get('WV_DEMO_REAL') == '1', 'set WV_DEMO_REAL=1 for the additional native demonstrations')
+class DemoNativeTests(unittest.TestCase):
+    def test_signal_sweep_and_approved_execution(self):
+        # Opt-in: native demo execution is intentionally not repeated in each smoke run.
+        with tempfile.TemporaryDirectory(prefix="wv-native-demo-") as tmp:
+            root = Path(tmp)
+            for name, options in [('signal_sweep', []), ('approved_execution', ['--point', 'half'])]:
+                workspace = root / name
+                result = subprocess.run([sys.executable, DEMO_PROCESSOR, name, '--trusted',
+                                         '--workspace', workspace, *options], cwd=ROOT, timeout=180,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if name == 'signal_sweep':
+                    for sweep, status in [('sweep', 'passed'), ('sweep-fault', 'failed')]:
+                        record = json.loads((workspace / sweep / 'sweep.json').read_text())
+                        self.assertEqual([p['status'] for p in record['points']], [status, status])
+                        self.assertTrue((workspace / (sweep + '-publication.zip')).is_file())
+                else:
+                    self.assertEqual((workspace / 'approval.json').read_bytes(),
+                                     (workspace / 'approval-after.json').read_bytes())
+                    record = json.loads((workspace / 'request-half/request.json').read_text())
+                    self.assertEqual(record['point'], 'half')
+                    self.assertEqual(record['sweep_exit_code'], 0)
+                    self.assertTrue((workspace / 'request-publication.zip').is_file())
+
+
 @unittest.skipUnless(os.environ.get('WV_DOCUMENT_REAL_ENGINE') == '1',
                      'set WV_DOCUMENT_REAL_ENGINE=1 to exercise installed workflow')
 class InstalledAdapterTests(unittest.TestCase):
@@ -812,6 +984,31 @@ class InstalledAdapterTests(unittest.TestCase):
             points = json.loads(run(sweep_command))['points']
             self.assertEqual([point['id'] for point in points], ['unit', 'half'])
             self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
+            for name in DEMO_NAMES:
+                self.assertIn('demo ' + name, workflows)
+            demo_command = [launcher, 'demo', 'signal_sweep']
+            demo_workspace = root / 'not-created-demo'
+            preview = run([*demo_command, '--dry-run', '--', '--trusted', '--workspace', str(demo_workspace)])
+            self.assertIn('demo-workflows.py" signal_sweep', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            self.assertFalse(demo_workspace.exists())
+            help_text = run([*demo_command, '--help'])
+            self.assertIn('3. Return to the overview', help_text)
+            self.assertIn('5. Open the fault publication', help_text)
+            self.assertIn('--point', run([launcher, 'demo', 'approved_execution', '--help']))
+            run([*demo_command, '--', '--workspace', str(demo_workspace)], expected=2)
+            self.assertFalse(demo_workspace.exists())
+            # Exercise the actual builtin manual generation without PDF/viewer dependencies.
+            run([launcher, 'builtin', 'manual', 'demo', '--', '--no-output-pdf',
+                 '--no-view', '--no-include-interactions'])
+            manuals = list((root / 'configured-workflows').rglob('*-manual-demo.rst'))
+            self.assertEqual(len(manuals), 1)
+            manual = manuals[0].read_text()
+            self.assertIn('The workflow engine captures process knowledge', manual)
+            self.assertIn('3. Return to the overview', manual)
+            self.assertIn('Approved fresh execution', manual)
+            self.assertIn('Executable process and product knowledge', manual)
+            self.assertFalse(demo_workspace.exists())
             for mode in ('approve', 'list', 'request', 'validate'):
                 self.assertIn('test execution_' + mode, workflows)
             reviewed_project = root / 'reviewed project'
