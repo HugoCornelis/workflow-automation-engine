@@ -8,6 +8,11 @@ _collection_output = 'New directory outside all retained evidence, indexes and p
 _collection_options = {
     'build': {'--source-root': _collection_root, '--output-directory': _collection_output},
     'validate': {'--source-root': _collection_root},
+    'extend': {'--source-root': _collection_root, '--output-directory': _collection_output,
+               '--index-sha256': 'Independently retained parent index SHA-256 pin',
+               '--request': 'ID PATH APPROVAL_PIN PROPOSAL_PIN MANIFEST_PIN; source-root-relative request path; repeat'},
+    'validate_epoch': {'--source-root': _collection_root,
+                       '--receipt-sha256': 'Independently retained epoch receipt SHA-256 pin'},
     'query': {'--source-root': _collection_root, '--source': 'Exact source ID',
               '--outcome': 'Exact recorded verification outcome',
               '--parameter': 'NAME TYPE ARGUMENT UNIT; exact typed value, repeat for AND; empty unit if absent',
@@ -39,7 +44,8 @@ _collection_options = {
               '--execution-workspace': 'Reviewed dedicated project directory; all three preparation options required together',
               '--execution-trusted': 'Explicitly enable browser authorization of reviewed local code, not a sandbox',
               '--execution-output-directory': 'New separate request evidence directory, required with --execution-trusted',
-              '--max-executions': 'Maximum one-shot execution admissions (1..8; default 1 when enabled)'},
+              '--max-executions': 'Maximum one-shot execution admissions (1..8; default 1 when enabled)',
+              '--epoch-output-directory': 'Optional new epoch destination; session request output must be within source root'},
     'compare': {'--source-root': _collection_root, '--output-directory': _collection_output,
                 '--point': 'SOURCE POINT; repeat for 2..8 distinct exact retained points',
                 '--checkpoint': 'Exact completed comparison checkpoint name',
@@ -60,11 +66,13 @@ _collection_options = {
 _collection_descriptions = {
     'build': 'Validate explicitly declared sweeps and approved requests and create a new canonical collection index.',
     'validate': 'Reconcile the entire index against independently validated original evidence and approval pins.',
+    'extend': 'Reconcile the pinned parent and independently pinned proposal-bound requests; create a separate collection epoch, query snapshot and ancestry receipt. No execution or modification of earlier evidence.',
+    'validate_epoch': 'Reconcile the independently pinned epoch receipt, reconstructed parent prefix, new index, original evidence and query snapshot.',
     'query': 'Read a bounded selection of exact retained point records; no application execution.',
     'prepare_query': 'Reconcile the collection against original evidence and materialize a new pinned SQLite metadata snapshot. Retain the printed JSON pin independently.',
     'query_index': 'Read a bounded page of pinned metadata without reading source evidence. Results describe the reconciled snapshot at preparation time, NOT live validation or execution authorization.',
     'detail': 'Reconcile only the selected source against a pinned collection and create one retained point publication. Revalidate cached packages against their independently retained manifest pins; retain the emitted JSON receipt.',
-    'serve': 'Start a loopback explorer of pinned metadata and retained publications. Read-only by default; optional approved proposal preparation. Only explicit trusted execution provisioning enables one-shot browser confirmation and execution. Open the private session URL printed by the command; stop with Ctrl-C. New separate destinations per session. No sandbox.',
+    'serve': 'Start a loopback explorer of pinned metadata and retained publications. Read-only by default; optional approved proposal preparation. Only explicit trusted execution provisioning enables one-shot browser confirmation and execution. Open the private session URL printed by the command; stop with Ctrl-C. Optionally create a separate collection epoch from selected validated session requests. New separate destinations per session. No sandbox.',
     'compare': 'Compare exact consumed benchmark and observed numerical inputs across retained points; display descriptive residuals without computing a verdict.',
     'publish': 'Publish a portable collection overview and optional explicitly selected source details.',
 }
@@ -79,7 +87,8 @@ def _collection_schedule(operation, argv):
 
 def _collection_help(operation):
     argument = ('CATALOG.json' if operation == 'build' else
-                'QUERY_SNAPSHOT_DIRECTORY' if operation == 'query_index' else 'COLLECTION_DIRECTORY')
+                'QUERY_SNAPSHOT_DIRECTORY' if operation == 'query_index' else
+                'EPOCH_DIRECTORY' if operation == 'validate_epoch' else 'COLLECTION_DIRECTORY')
     return (f'{_collection_descriptions[operation]}\n\n'
             'Sources retain their separate native outcomes. A collection is neither a merged report '
             'nor a quality gate. Run from the source checkout.\n\n'
@@ -199,3 +208,27 @@ def documentation_collection_serve_help(command, argv):
 
 def documentation_collection_serve_completor(command, argv, analysis):
     return _collection_complete('serve', argv, analysis)
+
+
+def documentation_collection_extend(argv):
+    _collection_schedule('extend', argv)
+
+
+def documentation_collection_extend_help(command, argv):
+    return _collection_help('extend')
+
+
+def documentation_collection_extend_completor(command, argv, analysis):
+    return _collection_complete('extend', argv, analysis)
+
+
+def documentation_collection_validate_epoch(argv):
+    _collection_schedule('validate_epoch', argv)
+
+
+def documentation_collection_validate_epoch_help(command, argv):
+    return _collection_help('validate_epoch')
+
+
+def documentation_collection_validate_epoch_completor(command, argv, analysis):
+    return _collection_complete('validate_epoch', argv, analysis)
