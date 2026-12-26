@@ -20,6 +20,8 @@ documentation:
     literal dry-run, fresh retained workspaces, prefix selection and optional
     browser opening without duplicating the marked tutorial code.
     Verify native parameter-sweep operation discovery, planning, help and literal dry-run.
+    Verify retained sweep publication discovery, help, literal dry-run, delegation
+    and output protection without loading project configuration.
 command_definitions:
   - description: Exercise the tagged document workflow processor
     command: env WV_DOCUMENT_REAL_ENGINE=1 python3 ci/tests/test-document-workflows.py

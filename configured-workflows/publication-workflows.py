@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import shlex
+import runpy
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SELECTION_OPTIONS = ('module', 'tags', 'tag-query', 'regex-selector', 'select-context-path')
-MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'dossier', 'validate', 'package', 'show')
+MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'dossier', 'sweep', 'validate', 'package', 'show')
 
 
 def parser_for():
@@ -26,6 +27,11 @@ def parser_for():
         if mode in ('show', 'validate', 'package'):
             if mode == 'package':
                 p.add_argument('--archive', required=True, type=Path, help='new ZIP archive')
+            continue
+        if mode == 'sweep':
+            p.add_argument('--sweep', required=True, type=Path, help='finalized retained parameter sweep')
+            p.add_argument('--interactive', action='store_true', help='filter exact retained configurations')
+            p.add_argument('--media-assets', action='store_true', help='include retained media assets')
             continue
         p.add_argument('--config-filename', type=Path, help='trusted Vigilia configuration for native inspection')
         for name in SELECTION_OPTIONS:
@@ -59,12 +65,9 @@ def fresh_output(path):
     if not path.parent.is_dir():
         raise ValueError(f'output parent must exist: {path.parent}')
     resolved = path.resolve()
-    # Also protect an archived report when it was not supplied as --report
-    # (for example during a manual or selection-only publication).
-    for parent in resolved.parents:
-        if ((parent / 'evidence-manifest.json').is_file()
-                or ((parent / 'run.json').is_file() and (parent / 'results.jsonl').is_file())):
-            raise ValueError(f'publication must be outside native evidence directory: {parent}')
+    # Protect archived native and sweep evidence, even when it was not
+    # supplied explicitly (for example during a selection-only publication).
+    runpy.run_path(str(ROOT / 'bin/vigilia-validate-publication'))['outside_evidence'](resolved)
     return resolved
 
 
@@ -98,6 +101,13 @@ def execute(args):
         return invoke(command, workspace)
 
     output = fresh_output(output)
+    if args.operation == 'sweep':
+        command = [ROOT / 'bin/vigilia-sweep', 'publish', path(args.sweep), '--output-directory', output]
+        if args.interactive:
+            command += ['--interactive']
+        if args.media_assets:
+            command += ['--media-assets']
+        return invoke(command, workspace)
     selectors = []
     if args.tags and args.tag_query is not None:
         raise ValueError('--tags and --tag-query cannot be combined')

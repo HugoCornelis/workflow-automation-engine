@@ -10,6 +10,7 @@ _publication_operations = {
     'verification': 'Publish existing native verification evidence.',
     'combined': 'Publish existing reference and verification artifacts together.',
     'dossier': 'Publish a specification manual and retained processing artifacts with shared navigation.',
+    'sweep': 'Publish independently validated retained parameter sweep results; no application execution.',
     'validate': 'Validate a portable publication inventory and local links.',
     'package': 'Validate and package a portable publication as a new ZIP archive.',
     'show': 'Open an existing publication index in the browser.',
@@ -30,6 +31,11 @@ def _publication_options(operation):
     if operation in ('show', 'validate', 'package'):
         if operation == 'package':
             options['--archive'] = 'New ZIP archive outside the publication'
+        return options
+    if operation == 'sweep':
+        options.update({'--sweep': 'Existing finalized sweep evidence directory (required)',
+                        '--interactive': 'Filter exact retained typed values and outcomes',
+                        '--media-assets': 'Include retained media assets for local playback'})
         return options
     options.update({'--config-filename': 'Trusted Vigilia configuration for inspection',
                     '--module': 'Exact module path (repeatable)', '--tags': 'Tag filter (repeatable)',
@@ -172,3 +178,16 @@ def documentation_publication_package_help(command, argv):
 
 def documentation_publication_package_completor(command, argv, analysis):
     return _publication_complete('package', argv, analysis)
+
+
+
+def documentation_publication_sweep(argv):
+    _publication_schedule('sweep', argv)
+
+
+def documentation_publication_sweep_help(command, argv):
+    return _publication_help('sweep', command)
+
+
+def documentation_publication_sweep_completor(command, argv, analysis):
+    return _publication_complete('sweep', argv, analysis)

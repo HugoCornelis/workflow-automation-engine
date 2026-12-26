@@ -158,7 +158,7 @@ class AdapterTests(unittest.TestCase):
 
 PUBLICATION_ADAPTER = ROOT / 'configured-workflows/automation-commands-publication.py'
 PUBLICATION_PROCESSOR = ROOT / 'configured-workflows/publication-workflows.py'
-PUBLICATION_MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'dossier', 'validate', 'package', 'show')
+PUBLICATION_MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'dossier', 'sweep', 'validate', 'package', 'show')
 
 
 class PublicationWorkflowTests(unittest.TestCase):
@@ -313,6 +313,32 @@ class PublicationWorkflowTests(unittest.TestCase):
         self.call('validate')
         self.call('package', '--archive', 'portable.zip')
         self.assertTrue((self.root / 'portable.zip').is_file())
+
+    def test_sweep_publication_delegates_only_retained_input(self):
+        source = "existing sweep's results"
+        self.call('sweep', '--sweep', source, '--interactive', '--media-assets')
+        self.assertEqual(self.calls, [([str(ROOT / 'bin/vigilia-sweep'), 'publish', str(self.root / source),
+                                       '--output-directory', str(self.root / 'publication'),
+                                       '--interactive', '--media-assets'], self.root)])
+        self.calls.clear()
+        self.status = 7
+        self.call('sweep', '--sweep', source, expected=7)
+        self.assertEqual(len(self.calls), 1)
+        self.calls.clear()
+        # A retained publication must not expose selectors that load
+        # specifications or an option to authorize new execution.
+        for option in ('--trusted', '--module=other.yml', '--config-filename=config'):
+            with self.assertRaisesRegex(SystemExit, '2'):
+                self.call('sweep', '--sweep', source, option)
+        self.assertEqual(self.calls, [])
+        sweep = self.root / 'retained'
+        sweep.mkdir()
+        (sweep / 'sweep-manifest.json').write_text('{}')
+        self.call('sweep', '--sweep', source, output='retained/page', expected=1)
+        self.call('specifications', output='retained/manual', expected=1)
+        self.assertFalse((sweep / 'page').exists())
+        self.assertFalse((sweep / 'manual').exists())
+        self.assertEqual(self.calls, [])
 
     def test_dossier_failure_removes_only_new_output(self):
         self.status = 3
@@ -781,6 +807,17 @@ class InstalledAdapterTests(unittest.TestCase):
             self.assertEqual((root / 'result').read_text(), 'OK')
             document.write_text(block('fail', 'local', 'exit 7'))
             run(command, expected=7)
+
+            sweep_publication = [launcher, 'documentation', 'publication_sweep']
+            self.assertIn('--sweep', run([*sweep_publication, '--help']))
+            self.assertIn('--interactive', run([*sweep_publication, '--help']))
+            preview = run([*sweep_publication, '--dry-run', '--', '--sweep', 'missing-sweep',
+                           '--output-directory', str(root / 'sweep-publication'), '--interactive'])
+            self.assertIn('publication-workflows.py" sweep', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            run([*sweep_publication, '--', '--sweep', 'missing-sweep',
+                 '--output-directory', str(root / 'sweep-publication')], expected=1)
+            self.assertFalse((root / 'sweep-publication').exists())
 
             # D7a: the installed configuration delegates publication to the
             # source engine and publisher, without a new application run.
