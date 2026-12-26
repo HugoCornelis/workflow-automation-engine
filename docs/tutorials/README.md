@@ -11,7 +11,7 @@ These pages are for engineers who have completed the [first examples](../../READ
 | [AI-assisted engineering](ai-assisted-engineering.md) | Drafting, knowledge queries and review | Verify a proposed change without an AI account |
 | [Integrated engineering example](integrated-engineering-example.md) | Build, verify, diagnose and seal | Exercise a complete C project lifecycle |
 | [CPU scheduling verification](cpu-scheduling-verification.md) | Gap-log normalization, quantization, tolerance, timelines | Synthetic scheduling observations |
-| [Signal-processing verification](signal-processing-verification.md) | Shared graph, FFT, statistics, residuals, interactive dossier | Eight sampled signal values |
+| [Signal-processing verification](signal-processing-verification.md) | Shared graph, FFT, statistics, residuals, interactive dossier and optional parameter sweep | Eight sampled signal values |
 | [Statistical verification](statistical-verification.md) | Filtering, binning, statistical policies, interactive tables | Synthetic service latency distribution |
 
 ## Run the examples
@@ -99,3 +99,9 @@ under your evidence policy.
 The [builtin manual source](../../workflow-engine-manual-builtin.rst), the [feature-testing configuration](../../vigilia/specifications/workflow-configurations/feature-testing/README.md), the [Vigilia specification library](../../vigilia/specifications/) and the [reference index](../../README.md#documentation-and-examples) provide the next level of detail. The [CI architecture](../ci-cd-architecture.md) explains how process knowledge, product knowledge and independent evidence validation fit together.
 
 The [technical tutorial module](../../vigilia/specifications/20_vigilia/18_technical_tutorials.module.yml) executes each marked page independently in the smoke and regression profiles. Run `python3 ci/tests/test-technical-tutorials.py --validate-only` from the repository root for syntax and inventory checks without the installed engines.
+
+After completing the signal tutorial's optional D10a/D10b exercises,
+[run a bounded parameter sweep](signal-processing-verification.md#optional-parameter-sweep-d10c)
+using independently prepared references. This separate optional exercise retains
+one native verification report per configuration; the four-stage tutorial
+launcher remains unchanged.

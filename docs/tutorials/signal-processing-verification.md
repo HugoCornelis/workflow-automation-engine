@@ -399,3 +399,75 @@ This is expected to return a nonzero status before starting the tested
 application. Do not remove the earlier report directories to retry; choose
 fresh output names. To actually verify the new value, first prepare and
 review its applicable reference using the same parameters.
+
+
+## Optional: parameter sweep (D10c)
+
+Continue in the disposable D10b exercise workspace after `verify_configuration
+unit 1 4` and `verify_configuration half 0.5 8` have independently derived and
+validated both reference configurations. The checked-in `sweep.json` declares
+these same two named points. No specification edits or reference generation
+occur during the sweep. Preview the plan from `$work/signal`:
+
+```bash
+cd "$work/signal"
+vigilia-sweep plan sweep.json
+```
+
+Run the sweep and validate both its integrity and its all-points quality gate:
+
+```bash
+vigilia-sweep run sweep.json --trusted --workspace "$work/signal" \
+    --output-directory "$work/sweep"
+vigilia-sweep validate "$work/sweep"
+vigilia-sweep validate "$work/sweep" --require-pass
+sha256sum -c "$work/spec.sha256"
+```
+
+Both points should pass with distinct native run IDs and parameter-set IDs.
+Inspect `$work/sweep/sweep.json`, the separate native reports under `runs/unit`
+and `runs/half`, and the corresponding inspection and console logs. The
+original D10b reports and publications are not overwritten. To demonstrate
+independent verified mismatches, explicitly inject the example's application
+fault for a *new* sweep:
+
+```bash
+if WV_SIGNAL_FAULT=1 vigilia-sweep run sweep.json --trusted \
+        --workspace "$work/signal" --output-directory "$work/sweep-fault"; then
+    echo 'Unexpected pass with the injected fault' >&2
+    exit 1
+else
+    test "$?" -eq 1
+fi
+vigilia-sweep validate "$work/sweep-fault"
+python3 - "$work/sweep-fault/sweep.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+result = json.loads(Path(sys.argv[1]).read_text())
+assert result['inspection_gate'] == 'ready'
+assert [point['status'] for point in result['points']] == ['failed', 'failed']
+PYTHON
+```
+
+The integrity validator accepts this correctly retained failed sweep;
+`--require-pass` refuses it. An infrastructure error or missing reference is
+not a verified mismatch and stops subsequent points.
+
+The source automation configuration offers the same interface from the
+repository checkout (using the same retained workspace and fresh destination):
+
+```bash
+cd "$repository"
+automation-workflow test parameter_sweep_plan "$work/signal/sweep.json"
+automation-workflow test parameter_sweep_run "$work/signal/sweep.json" --dry-run -- \
+    --trusted --workspace "$work/signal" --output-directory "$work/workflow-sweep"
+automation-workflow test parameter_sweep_run "$work/signal/sweep.json" -- \
+    --trusted --workspace "$work/signal" --output-directory "$work/workflow-sweep"
+automation-workflow test parameter_sweep_validate "$work/workflow-sweep" -- --require-pass
+```
+
+The sweep does not (yet) publish an aggregate interactive page. The next phase
+will make it possible to navigate the different *retained* verified parameter
+configurations without rerunning the tested application. See the
+[parameter sweep contract](../vigilia-processing-pipelines.md#518-d10c-bounded-declarative-parameter-sweeps)
+for Cartesian axes, execution limits and evidence semantics.

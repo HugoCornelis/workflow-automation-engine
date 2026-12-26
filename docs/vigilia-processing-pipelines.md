@@ -1094,6 +1094,154 @@ Multiple commands/cases, parameter sweeps, automatic reference adoption,
 parallel execution and browser-initiated runtime execution remain outside
 D10b.
 
+### 5.18. D10c: bounded declarative parameter sweeps
+
+A sweep is a process over **one exact indexed verification case**, not a new
+assertion type. The installed `vigilia-sweep` command delegates every point to
+the D10b native invocation interface. It does not derive or adopt references,
+modify a specification, change presentation parameters, execute arbitrary
+commands from a plan, or combine passing assertions from different runs into
+one native coverage result.
+
+A version 1 JSON plan contains `schema_version: 1`, `module` (an exact path
+relative to the configured specification directory), and exactly one of
+`sets` or `axes`. All parameter values are JSON **strings** representing the
+literal D10b CLI argument. Native declarations determine their types and
+bounds; a JSON number is not an implicit argument conversion. For example:
+
+```json
+{
+  "schema_version": 1,
+  "module": "signal.module.yml",
+  "max_runs": 2,
+  "timeout_seconds": 60,
+  "on_mismatch": "continue",
+  "require_snapshots": true,
+  "sets": [
+    {"id": "unit", "parameters": {"application.amplitude": "1", "processing.histogram-bins": "4"}},
+    {"id": "half", "parameters": {"application.amplitude": "0.5", "processing.histogram-bins": "8"}}
+  ]
+}
+```
+
+Named sets execute in declared list order. Alternatively, replace `sets` with
+`"axes": {"application.amplitude": ["1", "0.5"], "processing.histogram-bins": ["4", "8"]}`
+and increase `max_runs` to 4. The Cartesian product orders parameter names
+lexicographically and values in each declared list order; point identities
+are `point-0001`, `point-0002`, etc. No zip, range expression, random sampling,
+automatic benchmark generation or interpolation exists. Every effective
+configuration needs an applicable independent reference.
+
+Optional keys are `max_runs` (default 16, hard maximum 64),
+`timeout_seconds` (default 120, integer 1–600 per native inspection or
+verification invocation), `on_mismatch` (`continue` by default, or `stop`),
+`require_snapshots` (default false; require all retained input snapshots when
+validating runtime processing), and `config_filename` (a relative filename
+inside the trusted workspace, otherwise Vigilia's normal configuration).
+Module/configuration path components use ASCII letters, numbers, dots,
+underscores and hyphens, with no traversal. Named point IDs use up to 63 ASCII
+letters, numbers, underscores and hyphens, starting with a letter/number;
+case-insensitive duplicates are refused. Plans are at most 1 MiB, each point
+contains at most 32 overrides and each argument at most 4096 UTF-8 bytes.
+Duplicate JSON keys, malformed shape, unqualified names, duplicate literal
+sets, presentation parameters and excessive expansion are refused before any
+project configuration is loaded. CLI-equivalent numeric spellings are
+accepted when the native canonical value represents the same decimal value;
+lossy numeric spellings are refused rather than silently quantized.
+
+```bash
+vigilia-sweep plan sweep.json
+vigilia-sweep run sweep.json --trusted --workspace . --output-directory sweep-results
+vigilia-sweep validate sweep-results
+vigilia-sweep validate sweep-results --require-pass
+```
+
+`plan` only expands the JSON; it does not inspect declarations or run project
+code. `run` requires explicit `--trusted` because loading Vigilia configuration
+can execute trusted engineering code, even when inspecting parameters. The
+output directory must be new, have an existing parent and be outside previous
+native/sweep evidence. Relative output paths are relative to the invocation
+working directory, not `--workspace`. The ordinary native execution and
+configuration boundaries still apply even though the runner itself uses
+literal argument vectors and no shell.
+
+All points first undergo native `--show-parameters` inspection in distinct
+report directories. The runner reconciles the accepted override plan with the
+typed parameter inventory, recomputes the effective identity using the
+processing validator, and checks requested versus accepted literal/canonical
+values. All inspections must succeed, describe the same case and have unique
+effective parameter-set IDs. Otherwise **no tested application is started**.
+The inspected values are not proof of execution or reference applicability.
+Each subsequent native D10b run independently preflights its indexed reference
+before starting that point's application. A missing reference at a later point
+does not retroactively invalidate earlier verified points; it stops remaining
+execution. There is no sweep-wide reference derivation or automatic adoption.
+
+Execution is deliberately sequential, in one trusted project workspace, with
+separate native run IDs, reporting directories and process groups. The native
+application can still produce ordinary workspace side effects. The runner
+captures combined output into a separate log for each inspection/verification,
+and uses the configured wall-clock timeout to terminate its process group.
+An interrupt during a child invocation terminates that group, preserves partial
+logs, and stops execution. This is a bounded orchestration interface, not a
+sandbox: it does not impose disk, memory, CPU or network quotas, control
+detached processes or guarantee cleanup of project-created resources. An
+abrupt termination outside normal finalization leaves partial files, not a
+valid finalized sweep; start a fresh sweep directory rather than resuming it.
+
+The `sweep.json` result records every planned point, the inspection exit and
+status, accepted case/parameter-set identity and arguments, the separate native
+verification exit, native run ID (if validated) and verdict. The inspection
+gate (`ready`/`refused`) and separate inspection and verification counts make
+it explicit whether runtime verification occurred. `passed` requires a single
+linked passing processing assertion, matched invocation plan and inspected
+typed declarations/application argv, native metadata, JUnit and verified
+evidence seal. `failed` means a corresponding **verified
+processing mismatch**, not an arbitrary nonzero application exit. `error`,
+`timeout`, `interrupted` and `not-run` are never credited. `on_mismatch: continue`
+permits subsequent independent points after a verified mismatch; `stop`
+blocks them. Errors and timeouts always stop verification. The sweep command
+returns 0 only if every point passed, 1 for refusal or a nonpassing sweep, and
+130 for a handled interruption during a child invocation. It does not assign
+new requirement or native assertion identities to the aggregate.
+
+A typical retained sweep has this layout:
+
+```text
+sweep-results/
+  plan.json                  canonical retained source plan
+  inspection/<point>/        native parameter inspection reports
+  runs/<point>/              independent native verification reports
+  logs/<point>.inspect.log   inspection console transcript
+  logs/<point>.run.log       verification console transcript
+  sweep.json                 aggregate plan/identity/outcome reconciliation
+  sweep-manifest.json        sorted SHA-256 inventory of all retained files
+```
+
+Native reports with a validated invocation and completed evidence are sealed
+using `vigilia-evidence`; partial/refused reports that cannot be sealed remain
+retained only as diagnostics. `sweep-manifest.json` uses the native evidence
+inventory, hashing and atomic-write utilities to cover every retained regular
+file (including each nested native evidence manifest). Symlinks and special
+files are refused. The independently callable `validate` recomputes the outer
+inventory, re-expands the retained plan, rechecks inspections, inner native
+seals, application/processing identities, JUnit and point outcomes, and
+reconciles ordering and stop/continue gates. It does not consult the project or
+rerun the tested application, so a finalized sweep is relocatable. Valid
+failed or refused evidence returns 0 from `validate`; `--require-pass` is the
+separate all-points quality gate. The inventory is unsigned and does not by
+itself establish authorship, authenticity or completeness of a parameter
+space. The reports remain separate, not a fabricated merged verification run.
+Do not change or reseal nested files after finalizing the aggregate.
+
+The [signal example](tutorials/signal-processing-verification.md#optional-parameter-sweep-d10c)
+includes a two-point plan. The same operations are exposed through the source
+`automation-workflow test` target (`parameter_sweep_plan`,
+`parameter_sweep_run`, `parameter_sweep_validate`), with help, completion,
+literal dry-run and native exit propagation. D11 will consume this portable
+aggregate for comparative publications and retained parameter navigation;
+D12 remains a separate authorized live execution design.
+
 ## 6. Implementation roadmap D0–D12
 
 This is the next high-priority development cycle. The initial documentation and
@@ -1156,7 +1304,10 @@ smoke). Their marked Markdown remains the executable source of truth. See the
 [tutorial launcher guide](tutorials/README.md#launch-the-processing-tutorials-with-automation-workflow) and
 [publication workflow reference](vigilia-processing-publication.md#publication-through-automation-workflow-d7a).
 
-D10a passed the 32 targeted parameter/publication/domain tests, both native
+D10b passed all 35 focused processing/publication tests, all 21 run metadata tests,
+three native signal integration tests, eight tutorial inventories and installation.
+The dispatcher-fixture correction at `5e88a25` passed all 35 Docker regression
+tests and the smoke profile. D10a passed the 32 targeted parameter/publication/domain tests, both native
 signal integration tests, the eight tutorial inventory checks, installation
 and the smoke profile at `e837364`. D9a–D9c passed the targeted parameter, native, publication and workflow tests
 and smoke profiles on the user's checkout. The full Vigilia suite before

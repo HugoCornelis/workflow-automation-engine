@@ -453,8 +453,9 @@ its inventory is not a content sanitizer or signature authentication mechanism.
 
 The controls are transient presentation state. D9c adds optional, typed initial
 defaults and retains the profile in the publication. They do not declare or bind
-application parameters. Parameter sweeps and authorized executions belong to
-D10–D12.
+application parameters. D10c supports bounded native parameter sweeps, while
+comparative publication and authorized browser-initiated execution remain
+separate D11 and D12 increments.
 
 ### Acceptance checks
 
@@ -691,3 +692,13 @@ reference selection. Use the existing publication workflows with the new
 report directory and the appropriate indexed reference base; no additional
 publication option is necessary. Values may be sensitive, so review them
 before distributing the publication. See the [invocation override contract](vigilia-processing-pipelines.md#517-d10b-explicit-invocation-time-parameter-overrides).
+
+## Retained sweep evidence (D10c)
+
+`vigilia-sweep` executes independent indexed verification runs and retains an
+aggregate inventory. After `vigilia-sweep validate SWEEP_DIRECTORY`, existing
+publication workflows can publish each sealed native report individually from
+`SWEEP_DIRECTORY/runs/POINT_ID`, using its exact parameter-set identity.
+Publish into a new directory **outside** the sweep so its retained inventory
+remains valid. No aggregate navigation or browser-triggered execution is
+introduced in D10c. See the [declarative sweep contract](vigilia-processing-pipelines.md#518-d10c-bounded-declarative-parameter-sweeps).
