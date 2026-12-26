@@ -2408,14 +2408,20 @@ class SweepTests(unittest.TestCase):
                 self.assertEqual(rows.count(), 3)
                 self.assertEqual(visible.count(), 3)
                 totals = page.locator('#sweep-totals').inner_text()
-                page.get_by_label('processing.count', exact=True).select_option(label='integer: "3"')
+                page.get_by_label('processing.count', exact=True).select_option(label='integer: "3" (1)')
                 self.assertEqual(visible.count(), 1)
                 self.assertIn('case-1', visible.inner_text())
                 # Both values occur in accepted inspections, but not together.
-                page.get_by_label('application.amplitude', exact=True).select_option(label='number: "0.5"')
+                page.get_by_label('application.amplitude', exact=True).select_option(label='number: "0.5" (0)')
                 self.assertEqual(visible.count(), 0)
                 self.assertIn('No retained point matches', page.get_by_role('status').inner_text())
                 self.assertEqual(page.locator('#sweep-totals').inner_text(), totals)
+                page.get_by_role('button', name='Explore outcome matrix').click()
+                # Both axes have accepted values, but the selected cross
+                # combination has no accepted coordinate or borrowed verdict.
+                page.get_by_label('Horizontal parameter').select_option(label='application.amplitude')
+                page.get_by_label('Vertical parameter').select_option(label='processing.count')
+                self.assertEqual(page.locator('#sweep-matrix td').inner_text(), 'No accepted point')
                 page.get_by_role('button', name='Reset filters').click()
                 self.assertEqual(visible.count(), 3)
                 page.get_by_label('Verification outcome', exact=True).select_option(label='not-run')
@@ -2456,6 +2462,182 @@ class SweepTests(unittest.TestCase):
             refusal = run([tool, 'publish', relocated, '--output-directory', bad])
             self.assertNotEqual(refusal.returncode, 0)
             self.assertFalse(bad.exists())
+
+    def test_sweep_view_numeric_ranks_preserve_literal_types_and_units(self):
+        def entry(kind, argument, unit=''):
+            return {'type': kind, 'argument': argument, 'unit': unit}
+        values = [
+            {'processing.value': entry('number', '9007199254740992', 'Hz'),
+             'processing.mixed': entry('number', '1', 'Hz'),
+             'processing.kind': entry('integer', '1'),
+             'processing.label': entry('string', 'literal')},
+            {'processing.value': entry('number', '9007199254740993', 'Hz'),
+             'processing.mixed': entry('number', '1', 'kHz'),
+             'processing.kind': entry('enum', '1')},
+            {'processing.value': entry('number', '1e-2', 'Hz')},
+            {},
+            {'processing.value': entry('number', '0.010', 'Hz')},
+        ]
+        copy = json.loads(json.dumps(values))
+        indexed = self.sweep['sweep_view_values'](values)
+        self.assertEqual(values, copy)
+        self.assertEqual([row['processing.value']['rank'] if row else None for row in indexed],
+                         [1, 2, 0, None, 0])
+        self.assertEqual(indexed[4]['processing.value']['argument'], '0.010')
+        self.assertEqual(indexed[1]['processing.value']['argument'], '9007199254740993')
+        self.assertNotIn('rank', indexed[0]['processing.mixed'])
+        self.assertNotIn('rank', indexed[1]['processing.mixed'])
+        self.assertNotIn('rank', indexed[0]['processing.kind'])
+        self.assertNotIn('rank', indexed[1]['processing.kind'])
+        self.assertNotIn('rank', indexed[0]['processing.label'])
+        self.assertEqual(indexed[3], {})
+
+    def test_sweep_explorer_pagination_ranges_facets_and_sparse_matrix(self):
+        # Presentation-only synthetic index: exercise a larger navigation
+        # model without producing extra native runs or accepting fake source
+        # evidence. The adjacent publisher test exercises the actual validated
+        # sweep and refusal boundaries.
+        import collections
+        import hashlib
+        import re
+        import base64
+
+        def entry(kind, argument, unit=''):
+            return {'type': kind, 'argument': str(argument), 'unit': unit}
+
+        records, values = [], []
+
+        def point(id_, x, y, status, mode='normal'):
+            recorded = ({} if x is None else {
+                'application.axis': entry('number', x, 'Hz'),
+                'processing.bins': entry('integer', y),
+                'processing.mode': entry('enum', mode),
+                'processing.mixed-unit': entry('number', 1, 'Hz' if mode == 'normal' else 'kHz')})
+            parameters = {name: data['argument'] for name, data in recorded.items()}
+            row = {'id': id_, 'parameters': parameters, 'accepted': (
+                {'case': 'case.module/case', 'parameter_set_id': 'a' * 64} if recorded else None),
+                'inspection_status': 'accepted' if recorded else 'error', 'inspection_exit': 0 if recorded else 1,
+                'status': status, 'execution_exit': 0 if status == 'passed' else 1 if status == 'failed' else None,
+                'run_id': id_ + '-native' if status in ('passed', 'failed') else None}
+            records.append(row)
+            values.append(recorded)
+
+        for i in range(21):
+            point(f'p-{i:02d}', i, i, 'passed' if i != 2 else 'failed')
+        point('p-mixed', 1, 1, 'failed', 'alternate')
+        point('p-unrun', 1, 1, 'not-run', 'alternate')
+        point('p-error', 2, 1, 'error')
+        point('p-timeout', 2, 0, 'timeout')
+        point('p-interrupted', 0, 2, 'interrupted')
+        point('p-refused', None, None, 'not-run')
+
+        result = {'points': records, 'counts': dict(collections.Counter(row['status'] for row in records)),
+                  'inspection_counts': dict(collections.Counter(row['inspection_status'] for row in records)),
+                  'inspection_gate': 'refused', 'exit_code': 1}
+        # Synthetic rows model navigation states only; the publisher still
+        # refuses an inconsistent native aggregate.
+        plan = {'module': 'case.module.yml'}
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work)
+            static = self.sweep['sweep_page'](plan, result, values, 'a' * 64, False)
+            interactive = self.sweep['sweep_page'](plan, result, values, 'a' * 64, True)
+            self.assertEqual(static.count('<tr data-status='), 27)
+            self.assertEqual(interactive.count('<tr data-status='), 27)
+            self.assertNotIn('<script>', static)
+            self.assertNotIn('sweep-projection', static.split('</style>', 1)[1])
+            script, = re.findall(r'<script>(.*?)</script>', interactive, re.S)
+            digest = base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode()
+            self.assertIn(f"script-src 'sha256-{digest}'", interactive)
+            self.assertIn("default-src 'none'", interactive)
+            self.assertNotIn('points/p-unrun/index.html', interactive)
+            self.assertNotIn('points/p-refused/index.html', interactive)
+            (output / 'index.html').write_text(interactive)
+
+            def exercise(page):
+                visible = page.locator('#sweep-points tr:visible')
+                message = page.locator('#sweep-matches')
+                totals = page.locator('#sweep-totals').inner_text()
+
+                def choose(name, prefix):
+                    control = page.get_by_label(name, exact=True)
+                    matching = [o for o in control.locator('option').all_text_contents()
+                                if o == prefix or o.startswith(prefix + ' (')]
+                    self.assertEqual(len(matching), 1, matching)
+                    control.select_option(label=matching[0])
+
+                self.assertEqual(visible.count(), 10)
+                self.assertIn('27 of 27', message.inner_text())
+                choose('Points per page', '5')
+                self.assertEqual(visible.count(), 5)
+                page.get_by_role('button', name='Next page').click()
+                self.assertIn('p-05', visible.first.inner_text())
+                choose('Sort points by', 'application.axis')
+                choose('Point sort direction', 'Descending')
+                self.assertIn('p-20', visible.first.inner_text())
+                choose('Points per page', 'All')
+                self.assertIn('p-refused', visible.last.inner_text())
+                page.get_by_role('button', name='Explore outcome matrix').click()
+                self.assertIn('limit 256', page.locator('#sweep-projection-message').inner_text())
+                self.assertEqual(page.locator('#sweep-matrix td').count(), 0)
+                self.assertEqual(page.get_by_label('processing.mixed-unit minimum', exact=True).count(), 0)
+
+                # Inclusive numeric bounds use server-side ranks, no browser
+                # conversion or lexical ordering of numeric values.
+                choose('application.axis minimum', 'number: "1" Hz')
+                choose('application.axis maximum', 'number: "2" Hz')
+                choose('processing.bins maximum', 'integer: "2"')
+                self.assertEqual(visible.count(), 6)
+                matrix = page.locator('#sweep-matrix')
+                self.assertEqual(matrix.locator('td').count(), 6)
+                self.assertIn('p-01: passed', matrix.locator('.matrix-mixed').inner_text())
+                self.assertIn('p-mixed: failed', matrix.locator('.matrix-mixed').inner_text())
+                self.assertIn('p-unrun: not-run', matrix.locator('.matrix-mixed').inner_text())
+                self.assertEqual(matrix.locator('.matrix-mixed a').count(), 2)
+                self.assertEqual(matrix.locator('.matrix-error').inner_text(), 'p-error: error')
+                self.assertEqual(matrix.locator('.matrix-timeout').inner_text(), 'p-timeout: timeout')
+                self.assertEqual(matrix.locator('.matrix-unrecorded').count(), 2)
+                self.assertIn('1 of 27', page.locator('#sweep-projection-message').inner_text())
+                # Facet counts reflect the other filters (but not the field's
+                # own range/exact filter); zero-count choices are not disabled.
+                choose('processing.mode', 'enum: "alternate"')
+                self.assertEqual(visible.count(), 2)
+                self.assertEqual(matrix.locator('.matrix-filtered').count(), 3)
+                label_control = page.get_by_label('processing.bins', exact=True)
+                self.assertIn('integer: "2" (0)', label_control.locator('option').all_text_contents())
+                choose('processing.bins', 'integer: "2"')
+                self.assertEqual(visible.count(), 0)
+                self.assertIn('No retained point matches', message.inner_text())
+                self.assertEqual(page.locator('#sweep-totals').inner_text(), totals)
+                page.get_by_role('button', name='Reset filters').click()
+                self.assertEqual(visible.count(), 27)
+                # Search unplaced/refused point and prove no link or projected verdict.
+                page.get_by_label('Search points and evidence identities').fill('P-REFUSED')
+                self.assertEqual(visible.count(), 1)
+                self.assertEqual(visible.get_by_role('link').count(), 0)
+                self.assertIn('p-refused', visible.inner_text())
+                page.get_by_role('button', name='Reset filters').click()
+                choose('application.axis minimum', 'number: "10" Hz')
+                choose('application.axis maximum', 'number: "2" Hz')
+                self.assertIn('Minimum exceeds maximum', message.inner_text())
+                self.assertEqual(visible.count(), 0)
+                page.get_by_role('button', name='Reset filters').click()
+                choose('Horizontal parameter', 'processing.bins')
+                self.assertIn('Choose two different', page.locator('#sweep-projection-message').inner_text())
+                self.assertEqual(page.locator('#sweep-totals').inner_text(), totals)
+                # With scripting disabled, the full original source order and
+                # links are visible; there is no matrix masquerading as evidence.
+                context = page.context.browser.new_context(java_script_enabled=False)
+                try:
+                    static_page = context.new_page()
+                    static_page.goto((output / 'index.html').resolve().as_uri())
+                    self.assertEqual(static_page.locator('#sweep-points tr:visible').count(), 27)
+                    self.assertIn('p-00', static_page.locator('#sweep-points tr').first.inner_text())
+                    self.assertFalse(static_page.locator('#sweep-controls').is_visible())
+                    self.assertFalse(static_page.locator('#sweep-projection').is_visible())
+                finally:
+                    context.close()
+
+            PublicationTests.interactive_browser(self, output, exercise, local=True)
 
     def test_sweep_publication_refused_inspection_and_unverified_runtime(self):
         with tempfile.TemporaryDirectory() as work:
