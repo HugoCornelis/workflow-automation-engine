@@ -462,6 +462,8 @@ use JSON::PP;
 use Neurospaces::Tester::DockerBuild;
 my ($dir, $mode, $tty, $twice) = @ARGV;
 my $option_console_type = $mode;
+# Match the dispatcher default: no invocation-time parameter overrides.
+my $option_parameters = [];
 my $global_fd_output;
 my $global_console_width = 120;
 my $global_test_report = { description => { package => { name => 'fixture' } } };
@@ -563,6 +565,8 @@ use warnings;
 use IO::File;
 use IO::Handle;
 my ($dir, $option_console_type, $pause) = @ARGV;
+# Match the dispatcher default: no invocation-time parameter overrides.
+my $option_parameters = [];
 # Exercise default SIGINT handling even when the test launcher inherited
 # SIG_IGN (for example from a non-interactive background shell).
 $SIG{'INT'} = 'DEFAULT';
