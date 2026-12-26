@@ -2163,13 +2163,17 @@ class SweepTests(unittest.TestCase):
             path.write_text('{"schema_version":1,"schema_version":1,"module":"m","axes":{"processing.x":["1"]}}')
             self.assertNotEqual(run([ROOT / 'bin/vigilia-sweep', 'plan', path]).returncode, 0)
 
-    def fixture(self, root, value, mismatch=False, extra_overrides=()):
+    def fixture(self, root, value, mismatch=False, extra_overrides=(), numeric=False):
         root.mkdir()
         f, _, application = ParameterOverrideTests().fixture(root)
         overrides = [f'processing.count={value}', *extra_overrides]
+        if numeric:
+            f.reference.write_text('x,y,edge\n0,1,1\n1,2,2\n')
+            f.observed.write_bytes(f.reference.read_bytes())
         f.offline(derive=True, application=application, overrides=overrides)
         if mismatch:
-            f.observed.write_text('different\n')
+            f.observed.write_text(('x,y,edge\n0,0.5,1\n2,2,2\n' if numeric == 'unaligned' else
+                                   'x,y,edge\n0,0.5,1\n1,2,2\n') if numeric else 'different\n')
         f.offline(application=application, overrides=overrides)
         metadata = json.loads((f.report / 'run.json').read_text())
         record = metadata['parameter_overrides']
@@ -2733,6 +2737,102 @@ class CollectionTests(unittest.TestCase):
         result = run([self.tool, operation, directory, '--source-root', root or self.sources, *options], timeout=60)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
+
+    def test_comparison_numeric_input_bounds(self):
+        parse = self.collection['decimal_cell']
+        for value in ('NaN', 'Infinity', '1e500', '1e-500', ' 1', '1'*129):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse(value)
+        self.assertEqual(str(parse('0.0001')), '0.0001')
+        reader = self.collection['numeric_csv']
+        from types import SimpleNamespace
+        case = SimpleNamespace(base=self.root)
+        def retained(base, entry, limit):
+            return content
+        for content in (b'x,y\n0,1\n1', b'x,x\n0,1', b'x,y\n0,nan',
+                        b'x,y\n' + b'0,1\n'*1025):
+            with self.subTest(content=content[:40]), self.assertRaises(ValueError):
+                reader({'retained': retained}, case, {'retention': 'snapshot', 'size': len(content)}, ['x', 'y'])
+        with self.assertRaises(ValueError):
+            reader({}, case, {'retention': 'digest-only', 'size': 1}, ['x'])
+        with self.assertRaises(ValueError):
+            reader({}, case, {'retention': 'snapshot', 'size': 524289}, ['x'])
+
+    def test_comparative_publication_exact_values_and_refusals(self):
+        fixtures = {'case-1': self.fixture.fixture(self.root / 'native-1', '3', numeric=True),
+                    'case-2': self.fixture.fixture(self.root / 'native-2', '4', mismatch=True, numeric=True)}
+        plan = self.fixture.plan('3', '4', require_snapshots=True)
+        self.assertEqual(self.sweep['execute'](plan, self.root, self.sources / 'sweep-one',
+                         self.fixture.runner(fixtures, self.calls)), 1)
+        other = {'case-1': self.fixture.fixture(self.root / 'native-3', '4', mismatch=True, numeric='unaligned')}
+        self.assertEqual(self.sweep['execute'](self.fixture.plan('4'), self.root, self.sources / 'sweep-other',
+                         self.fixture.runner(other, self.calls)), 1)
+        repeated = {'case-1': self.fixture.fixture(self.root / 'native-4', '3', numeric=True)}
+        project = self.root / 'reviewed'
+        project.mkdir()
+        catalog = project / 'sweep.json'
+        catalog.write_text(json.dumps(plan))
+        approval = self.root / 'approval.json'
+        pin = self.execution['approve'](catalog, project, approval)
+        self.assertEqual(self.execution['request'](approval, pin, 'case-1', project,
+                         self.sources / 'request', self.fixture.runner(repeated, self.calls)), 0)
+        self.catalog_path.write_text(json.dumps({'schema_version': 1, 'sources': [
+            {'id': 'first', 'kind': 'sweep', 'path': 'sweep-one'},
+            {'id': 'other', 'kind': 'sweep', 'path': 'sweep-other'},
+            {'id': 'repeat', 'kind': 'request', 'path': 'request', 'approval_sha256': pin}]}))
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        before = self.execution['manifest'](self.sources)
+        options = ['--point', 'first', 'case-1', '--point', 'first', 'case-2',
+                   '--checkpoint', 'residual', '--domain', 'text', '--x-column', 'x',
+                   '--y-column', 'y', '--match-column', 'edge']
+        for interactive in (False, True):
+            dest = self.root / ('interactive' if interactive else 'static')
+            self.call('compare', None, '--output-directory', dest, *options,
+                      '--vary-parameter', 'processing.count', *(['--interactive'] if interactive else []))
+            data = json.loads((dest / 'comparison.json').read_text())
+            self.assertEqual([s['native_outcome'] for s in data['series']], ['passed', 'failed'])
+            self.assertEqual([s['checkpoint_outcome'] for s in data['series']], ['passed', 'failed'])
+            self.assertEqual(data['series'][1]['rows'][0]['residual'], '-0.5')
+            self.assertEqual(data['series'][0]['rows'][0]['residual'], '0')
+            self.assertEqual(data['series'][0]['rows'][1]['coordinates'], ['1', '2'])
+            self.assertEqual('<script>' in (dest / 'index.html').read_text(), interactive)
+            zip_path = self.root / (dest.name + '.zip')
+            result = run([ROOT / 'bin/vigilia-validate-publication', dest, '--package', zip_path])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        def exercise(page):
+            self.assertEqual(page.locator('svg g[data-series="0"]:visible').count(), 2)
+            page.get_by_label('first/case-1', exact=True).uncheck()
+            self.assertEqual(page.locator('svg g[data-series="0"]:visible').count(), 0)
+            self.assertEqual(page.locator('svg g[data-series="1"]:visible').count(), 2)
+            page.get_by_role('button', name='Reset series').click()
+            self.assertEqual(page.locator('svg g[data-series="0"]:visible').count(), 2)
+        PublicationTests.interactive_browser(self, self.root / 'interactive', exercise, local=True)
+        invalid = self.root / 'invalid'
+        self.call('compare', None, '--output-directory', invalid, *options, expected=1)
+        for option, value in [('--domain', 'unknown'), ('--y-column', 'missing'),
+                              ('--checkpoint', 'unknown'), ('--vary-parameter', 'processing.unknown')]:
+            self.call('compare', None, '--output-directory', invalid, *options,
+                      '--vary-parameter', 'processing.count', option, value, expected=1)
+            self.assertFalse(invalid.exists())
+        self.call('compare', None, '--output-directory', self.output / 'nested', *options,
+                  '--vary-parameter', 'processing.count', expected=1)
+        self.call('compare', None, '--output-directory', invalid,
+                  '--point', 'first', 'case-1', '--point', 'other', 'case-1',
+                  *options[6:], '--vary-parameter', 'processing.count', expected=1)
+        self.assertFalse(invalid.exists())
+        cross = self.root / 'cross-source'
+        self.call('compare', None, '--output-directory', cross,
+                  '--point', 'first', 'case-1', '--point', 'repeat', 'case-1', *options[6:])
+        cross_data = json.loads((cross / 'comparison.json').read_text())
+        self.assertEqual(len({s['run_id'] for s in cross_data['series']}), 2)
+        self.assertEqual(len({s['parameter_set_id'] for s in cross_data['series']}), 1)
+        self.assertEqual(self.execution['manifest'](self.sources), before)
+        # Reconciliation must refuse an independently changed retained source.
+        manifest = self.sources / 'sweep-other' / 'sweep-manifest.json'
+        manifest.write_bytes(manifest.read_bytes() + b' ')
+        self.call('compare', None, '--output-directory', invalid, *options,
+                  '--vary-parameter', 'processing.count', expected=1)
+        self.assertFalse(invalid.exists())
 
     def test_collection_reconciliation_query_relocation_and_publication(self):
         self.prepare_sources()
