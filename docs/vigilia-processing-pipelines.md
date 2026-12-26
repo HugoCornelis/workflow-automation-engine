@@ -1323,9 +1323,36 @@ narrows the axes. Verified detail links are copied from the original table,
 not constructed from filter input.
 
 D11a does not change planning, parameter-set selection, approvals, execution
-or evidence validation. The 64-point sweep cap remains. A multi-sweep index,
+or evidence validation. The 64-point sweep cap remains. D11b adds the separate multi-sweep index;
 lazy detail retrieval and domain-compatible comparative numerical plots
-are separate future contracts. See the [bounded explorer guide](vigilia-processing-publication.md#bounded-retained-point-explorer-d11a).
+remain future contracts. See the [bounded explorer guide](vigilia-processing-publication.md#bounded-retained-point-explorer-d11a).
+
+#### D11b: independent retained experiment collections
+
+A collection explicitly catalogs finalized sweeps and complete approved
+execution request envelopes under one relocatable source root. The
+catalog requires the independently retained approval pin for every request.
+The canonical collection index records source and nested sweep manifest
+digests, request identity, independent source outcomes, and original point
+identities and typed effective arguments. It refuses overlapping sources,
+duplicate manifest, request and native run identities, unvalidated source
+trees and inconsistent indexes. Repeat observations of an effective
+parameter set are permitted as separate independent native runs.
+
+`vigilia-collection build|validate|query|publish` and the corresponding
+`automation-workflow documentation collection_*` wrappers delegate to
+the existing validators and publishers without starting application code.
+Every query revalidates the index against the original evidence. The
+portable overview can include a bounded, explicitly selected subset of
+source publications. A collection is neither a fresh run nor a composite
+quality gate. The original source reports and seals remain authoritative.
+The 64-source/32 MiB index limits and eight-source detail-publication cap
+bound this local increment; the 64-point execution cap is unchanged.
+
+See the [collection guide](vigilia-processing-publication.md#collections-of-independent-retained-experiments-d11b)
+and `automation-workflow demo retained_collection`. Database-backed
+search, on-demand validated detail retrieval, comparative numerical views
+and a separately authorized execution service remain distinct increments.
 
 ### 5.20. D12a: approved local execution requests
 
@@ -1429,8 +1456,8 @@ configuration tests, the installed adapter and native demo tests, installation,
 manual generation, direct demonstration exploration and the smoke profile.
 
 The [scaling roadmap](vigilia-processing-publication.md#scaling-parameter-space-exploration)
-distinguishes the bounded multidimensional D11a explorer from a future
-indexed collection and comparative data visualization layer. It is not a request to increase the sweep execution cap or bypass
+distinguishes the bounded multidimensional D11a explorer and D11b
+collection index from future on-demand retrieval and comparative data visualization. It is not a request to increase the sweep execution cap or bypass
 reviewed reference applicability.
 
 D12b remains a separate future increment. Before a browser can request a
@@ -1509,7 +1536,9 @@ integration tests and the smoke profile. D11 passed the focused processing and
 workflow tests, native and installed adapter integration, the eight tutorial
 inventories, the opt-in Chromium test, installation and the smoke profile at
 `4413ed7`. D11 extends publication only, without changing the parameter
-identity or native execution contract.
+identity or native execution contract. D11a passed 32 focused processing,
+19 configuration and two Chromium tests, demo/manual generation,
+installation and smoke at `fae5d1b`; the previous full native suite also passed.
 
 D10b passed all 35 focused processing/publication tests, all 21 run metadata tests,
 three native signal integration tests, eight tutorial inventories and installation.
@@ -1551,6 +1580,7 @@ Keep compatibility fixtures throughout the migration.
 | D10c | Parameter-space verification | Bounded explicit parameter sets and sweeps, independent run records, resource limits and reproducible aggregate evidence. |
 | D11 | Interactive parameter selection | Controls selecting already recorded parameter configurations, with no fabricated result for untested values; verified evidence remains immutable. |
 | D11a | Bounded sweep explorer | Contextual facets, exact numeric ranges, searchable sortable paginated retained rows, and sparse two-axis outcome matrix; no execution or evidence change. |
+| D11b | Retained experiment collections | Explicit relative catalog, independently reconciled source/point identities, approved request pins, bounded structured queries and selective portable detail publication. |
 | D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
 | D12b | Authorized browser-triggered execution | Explicitly provisioned service, server-side authorization and validation, job admission and resource quotas, execution isolation; no arbitrary commands from published HTML. |
 

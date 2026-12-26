@@ -798,6 +798,182 @@ publications and native reports are not modified.
 See the [local execution contract](vigilia-processing-pipelines.md#520-d12a-approved-local-execution-requests)
 for staging, authorization and trust limitations.
 
+## Collections of independent retained experiments (D11b)
+
+The collection index relates independently finalized sweeps and approved
+local execution requests. A collection is not a native report, a new
+assertion, an authorization catalog or a composite quality gate. It can
+contain repeat observations at the same effective parameter set, passing
+and failing observations, refused inspections and unexecuted points.
+The original native run IDs, source outcomes and approval boundaries
+remain independent.
+
+### Explicit catalog and source root
+
+Create a JSON catalog with schema version 1. Paths are relative to one
+explicit retained source root, not to the catalog or current working
+directory. For example, after running the signal sweep and approved
+execution demonstrations into sibling directories under a common root:
+
+```json
+{
+  "schema_version": 1,
+  "sources": [
+    {"id": "passing", "kind": "sweep", "path": "sweeps/sweep"},
+    {"id": "fault", "kind": "sweep", "path": "sweeps/sweep-fault"},
+    {
+      "id": "approved-half",
+      "kind": "request",
+      "path": "approved/request-half",
+      "approval_sha256": "REPLACE_WITH_INDEPENDENTLY_RETAINED_64_HEX_DIGEST"
+    }
+  ]
+}
+```
+
+Replace the placeholder with the independently retained operator pin,
+not merely a digest copied from an untrusted request. For the deterministic
+demo, the pin is retained by the demo in `approved/approval.sha256`. A
+request source must identify the request envelope, not its nested sweep.
+A digest is not a signature or user authentication; collection validation
+does not independently authorize additional execution.
+
+Every source ID is distinct, case-insensitively, with the same safe token
+syntax as sweep point IDs. The source paths must be regular directories
+without symlink components below the declared root. Absolute, escaping,
+duplicate and overlapping paths, sources nested inside other evidence
+envelopes, duplicate source or nested sweep manifest digests, duplicate
+request IDs and duplicate native run IDs are refused. Repeating an
+experiment at the same parameter-set identity is legitimate when it has
+its own independent run identity.
+
+### Build, reconcile and query
+
+```bash
+root=/path/to/retained-experiments
+vigilia-collection build "$root/catalog.json" --source-root "$root" \
+    --output-directory "$root/collection"
+vigilia-collection validate "$root/collection" --source-root "$root"
+vigilia-collection query "$root/collection" --source-root "$root" \
+    --outcome failed --limit 25
+vigilia-collection query "$root/collection" --source-root "$root" \
+    --parameter application.amplitude number 0.5 '' --limit 10 --offset 0
+```
+
+The build produces a new directory containing only canonical
+`collection-index.json`. It embeds the input catalog, source and nested
+sweep manifest hashes, original source counts, gates and exit codes,
+request identifiers and approval pins, and one record per planned point.
+Each point retains requested overrides, accepted effective typed
+arguments and units, inspection/verification statuses and exits, case,
+parameter-set and native run IDs, and the native seal digest when available.
+An unaccepted inspection has no effective values. No source evidence,
+application project or reference material is copied into the index.
+
+Validation reconstructs the complete index from the embedded catalog and
+the original retained sources. It delegates to the existing independent
+sweep and request validators and compares canonical bytes. The entire
+collection may be relocated by moving its source root (preserving relative
+paths) and the index independently, and passing the new root. Neither
+original application sources nor the original catalog pathname are needed.
+A changed, missing or tampered source refuses validation. A valid failed
+or interrupted source may still belong to an integrity-valid collection.
+Use the appropriate native or sweep/request quality gate separately.
+
+Queries always reconcile the complete index first. They support exact
+source ID, original verification outcome, case-insensitive substring
+search, exact typed argument predicates (repeat for AND; supply the unit,
+or an empty argument for unitless parameters), offset and a limit of
+1–256 rows (default 50). Source and point order follow the original
+catalog and sweep order. Output JSON reports the matching record count,
+offset, limit, index hash and selected point records. Zero matches is
+a successful empty selection, not failed verification. Exact values are
+not converted between units, types, cases or different literal argument
+identities; the index does not establish cross-domain comparability.
+
+To extend a collection, explicitly update a **new or separately maintained
+catalog** and build a new index destination. No implicit recursive
+discovery, in-place update or source execution occurs. The index is not
+signed: if a party replaces the entire index and catalog together, retain
+its expected digest separately if that substitution must be detected.
+
+### Publish a portable overview
+
+```bash
+vigilia-collection publish "$root/collection" --source-root "$root" \
+    --output-directory "$root/collection-publication" --interactive \
+    --include-source passing --include-source approved-half
+vigilia-validate-publication "$root/collection-publication"
+vigilia-validate-publication "$root/collection-publication" \
+    --package "$root/collection-publication.zip"
+xdg-open "$root/collection-publication/index.html"
+```
+
+Default publication contains the independent source summaries and point
+index only. Each repeated `--include-source ID` chooses a source whose
+native sweep publication is generated, reusing D11a and its detail
+controls. Requests retain their approval and request metadata in the
+collection summary; their nested sweeps provide the detail pages.
+Only independently verified passes/mismatches have processing evidence
+links. Other outcomes remain explicit; verified points whose source was
+not included are marked as such, with no broken or external file link.
+Use the browser's back navigation to return from a native source view.
+
+The overview is static by default. With `--interactive` it supports local
+search, source and outcome filters, and paging of matching points
+(10, 25/default, 50, 100 or all). All rows remain available with scripting
+disabled. A fixed CSP-hashed script does not use a network, run commands
+or perform application execution. Each source’s original summary is
+unchanged by filtering. `--media-assets` requires at least one included
+source. The whole package is independently inventoried, including its
+included source publications. Its manifest verifies the portable
+presentation, not the original source or authority to execute it.
+
+Use these equivalent configuration operations:
+
+```bash
+automation-workflow documentation collection_build "$root/catalog.json" -- \
+    --source-root "$root" --output-directory "$root/collection"
+automation-workflow documentation collection_validate "$root/collection" -- --source-root "$root"
+automation-workflow documentation collection_query "$root/collection" -- \
+    --source-root "$root" --outcome passed
+automation-workflow documentation collection_publish "$root/collection" -- \
+    --source-root "$root" --output-directory "$root/collection-publication" \
+    --interactive --include-source passing
+```
+
+Use new destinations when repeating the example operations. The existing
+`publication_validate`, `publication_package` and `publication_show`
+operations also work on collection publications. The
+[retained collection demo](demos/retained-collection.md) prepares and
+publishes the three independent sources in a fresh workspace:
+
+```bash
+automation-workflow demo retained_collection -- --trusted --show
+```
+
+### Scope and remaining scale limitations
+
+D11b admits at most 64 source envelopes of at most 64 points each,
+a 32 MiB canonical index, and at most eight explicitly included source
+publications at a time. Individual sweeps keep their existing limits.
+The index and its source reconciliation are intentionally local and
+bounded; each query revalidates original artifacts. This avoids
+trusting a stale index but does not yet provide database-backed
+interactive query latency, lazy artifact retrieval or incremental
+validation. The overview keeps all index rows in HTML, and selected
+detail pages are generated eagerly. A later locally served index may
+load details on demand after checking each referenced source.
+
+Use quiescent sources. Reconciliation checks source bytes against their
+manifests, and publication checks the index and sources again after
+rendering. These checks are not a concurrent-write sandbox or signature
+authentication. Existing output directories and destinations inside
+native evidence, sweep/request evidence, collection indexes and
+publications are refused. Review retained parameter values and artifacts
+before distribution.
+
+
 ## Scaling parameter-space exploration
 
 ### Bounded retained-point explorer (D11a)
@@ -857,12 +1033,12 @@ Further work should distinguish three axes of scalability:
   incremental exploration, and bounded admission. A set of observed points
   is not evidence that the full parameter space was covered. Any sampling or
   selection policy must itself be recorded.
-* Presentation: build on the bounded D11a explorer with indexed collections
-  and comparative waveform/spectrum/distribution plots for explicitly
+* Presentation: build on the bounded D11a explorer and D11b collection
+  index with comparative waveform/spectrum/distribution plots for explicitly
   selected compatible observations.
-* Storage and rendering: a separate validated catalog index referencing each
-  native run and source manifest, batched or lazy detail loading, and
-  independent validation of referenced artifacts. Do not copy all heavy media
+* Storage and rendering: extend the D11b validated catalog index with
+  batched or lazy detail loading and an efficiently reconciled local query
+  service for larger collections. Do not copy all heavy media
   into the overview or merge independent assertions into one synthetic report.
 
 Any future quantitative heatmap must distinguish verified passing points, verified mismatches,
@@ -895,5 +1071,6 @@ expand an approved catalog merely to support a more capable viewer.
 The [demo target](demos/README.md) provides the small deterministic reference
 example for these invariants. It teaches the difference between selecting
 observed values, combining values that were never verified together, and
-explicitly starting a separate approved execution. The demo also illustrates the bounded two-axis outcome matrix. Larger-scale
-indexing and cross-point numerical overlays remain follow-up work.
+explicitly starting a separate approved execution. The demo also illustrates the bounded two-axis outcome matrix. D11b adds bounded
+indexed collections with selective detail publication; larger served
+collections and cross-point numerical overlays remain follow-up work.

@@ -182,6 +182,7 @@ engineering and publication demonstrations through the automation configuration:
 
 ```bash
 automation-workflow demo signal_sweep -- --trusted --show
+automation-workflow demo retained_collection -- --trusted --show
 automation-workflow builtin manual demo
 ```
 

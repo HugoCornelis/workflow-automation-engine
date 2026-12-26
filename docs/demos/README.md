@@ -46,6 +46,7 @@ The manual resides in the automation configuration's volatile data, under
 | `demo statistical_verification` | Metadata filtering, latency statistics, histograms and interactive tables | [Statistical processing](../tutorials/statistical-verification.md) |
 | `demo signal_sweep` | Indexed references, two sweeps (pass and verified mismatch), exact retained configuration navigation, portable packages | [Signal sweep](signal-parameter-sweep.md) |
 | `demo approved_execution` | Reviewed catalog and workspace, approved point selection, fresh request verification, publication | [Approved execution](signal-parameter-sweep.md#4-alternative-sequence-explicitly-approve-and-request-a-fresh-run) |
+| `demo retained_collection` | Index and explore independent passing, failing and approved experiments | [Collection demo](retained-collection.md) |
 
 All demonstrations require explicit `--trusted` authorization after reviewing
 the corresponding code. This is ordinary local execution, not a sandbox.
@@ -62,6 +63,7 @@ automation-workflow demo signal_processing -- --trusted --show
 automation-workflow demo statistical_verification -- --trusted --show
 automation-workflow demo signal_sweep -- --trusted --workspace "$HOME/signal-sweep-demo" --show
 automation-workflow demo approved_execution -- --trusted --point half --show
+automation-workflow demo retained_collection -- --trusted --show
 ```
 
 The launcher creates and prints a fresh retained directory under HOME unless
@@ -72,6 +74,8 @@ and accept the tutorial prefix option `--through inspect|reference|verification|
 The signal sweep and approved execution demonstrations execute distinct
 marked sequences of the same sweep document. They prepare their own indexed
 references; neither requires a preceding tutorial or an existing sweep.
+The retained collection demo composes both procedures into a new workspace,
+then indexes and publishes their independent outcomes without executing them again.
 
 Use `--show` only if a desktop browser is available. If absent, the launcher
 prints the full paths and quoted `xdg-open` commands. A browser error does
