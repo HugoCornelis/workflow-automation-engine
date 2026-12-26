@@ -1472,8 +1472,9 @@ distinguishes the bounded multidimensional D11a explorer and D11b
 collection index and D11c comparative publication from D11d indexed metadata retrieval, on-demand detail publication and broader domain-specific visualization. It is not a request to increase the sweep execution cap or bypass
 reviewed reference applicability.
 
-D12b remains a separate future increment. Before a browser can request a
-new run, a service needs explicit operator provisioning, independent
+D12b.1 introduces explicitly provisioned browser review of a pinned approved
+point without execution. Before a browser can request a new run (D12b.2),
+a service still needs independent
 server-side catalog enforcement, origin/CSRF protection and authentication
 as appropriate, job admission and concurrency limits, OS-level execution
 isolation and a separate request/evidence namespace. Static exported
@@ -1578,9 +1579,12 @@ local acceptance at `daf6edf`: 41 processing tests, 21 configured workflow
 tests, installed integration, native collection demo, actual Chromium
 interaction, installation, manual generation, direct pinned cache reuse
 and smoke. D11d.3 adds a bounded loopback-only browser service for
-historical indexed queries and evidence-validated selected publications;
-it awaits local acceptance. D12a and the demo target have passed local
-acceptance; D12b remains planned.
+historical indexed queries and evidence-validated selected publications. It
+passed local acceptance at `d99b7bc`: 43 focused processing tests, configured
+workflow tests, installed and native demo integration, actual Chromium form
+submissions, installation and smoke. D12a and the demo target have passed local
+acceptance. D12b.1 delivers nonexecuting proposal preparation and review
+for local acceptance; D12b.2 and D12b.3 remain planned.
 
 Each increment should be delivered as reviewable Git commits with targeted
 unit/native tests and local smoke acceptance. The regression and full profiles
@@ -1617,7 +1621,9 @@ Keep compatibility fixtures throughout the migration.
 | D11d.2 | Evidence-validated on-demand detail publication | Reconcile the selected source envelope against the pinned index; render one completed native point or reuse an independently pinned publication inventory. No claim about other sources or new verdicts. |
 | D11d.3 | Read-only local interactive exploration | Loopback-only, session-bound indexed queries, exact typed filters, bounded detail and comparative publications; in-memory cache pins, explicit resource ceilings and no application execution. |
 | D12a | Approved local execution requests | Explicit trust, independently pinned catalog and workspace, exact point selection, fresh private copy, bounded native execution and separate retained evidence. No network service. |
-| D12b | Authorized browser-triggered execution | Explicitly provisioned service, server-side authorization and validation, job admission and resource quotas, execution isolation; no arbitrary commands from published HTML. |
+| D12b.1 | Approved experiment proposal preparation | Explicit optional operator provisioning; verify the approval pin and workspace, select one catalog point, review and download canonical proposal bytes. No execution or authorization. |
+| D12b.2 | Explicitly authorized controlled execution | Independently revalidate the proposal, approval and workspace, require explicit operator authorization, job admission, bounded resources and an appropriate isolation boundary; no arbitrary commands from published HTML. |
+| D12b.3 | New evidence integration | Reconcile separately retained execution results and add them to a new collection/query epoch with explicit provenance; preserve old evidence and verdicts. |
 
 D0–D2 establish correctness and compatibility boundaries; D3–D4 extend the
 processing model; D5–D8 mature its usable applications. D9–D12 extend the

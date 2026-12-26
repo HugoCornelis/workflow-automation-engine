@@ -1295,8 +1295,64 @@ eviction or refresh of prior-session packages is performed. Retain the
 displayed manifest pin independently if a detail must later be reused
 through the CLI. This service does not provide any code execution
 endpoint, generate reference artifacts, invoke comparators, or calculate
-new verification verdicts. The browser-triggered approved execution
-milestone (D12b) remains separate.
+new verification verdicts. D12b.1 adds optional preparation and review,
+not an execution endpoint.
+
+## Approved experiment proposal review (D12b.1)
+
+A local operator can explicitly provision the explorer with all three
+options:
+
+* `--execution-approval APPROVAL.json`: the previously reviewed D12a catalog
+  and workspace inventory;
+* `--execution-approval-sha256 PIN`: the independently retained SHA-256 pin;
+* `--execution-workspace DIRECTORY`: the reviewed dedicated workspace.
+
+If any option is present all three are required. The server verifies the
+approval and the workspace inventory at startup, and again for every
+proposal. The output must be outside the reviewed workspace. With none of
+these options the preparation link and routes are unavailable. The
+original read-only explorer retains its behavior.
+
+**Prepare approved experiment** lists at most 64 exact points from the
+approved plan. Select a point and submit **Review proposal**. Only the exact
+point ID crosses the form boundary; the service supplies every other
+constraint from the pinned approval. Unknown or repeated point IDs,
+additional form fields, foreign/missing Origin and altered approval or
+workspace bytes are refused. No configuration is loaded or interpreted;
+the parameter strings are the requested literal arguments, not newly
+inspected effective parameter values.
+
+The same review operation is available offline:
+
+```bash
+vigilia-execute prepare APPROVAL.json --approval-sha256 PIN \
+    --point POINT --workspace DIRECTORY
+# or equivalently:
+automation-workflow test execution_prepare APPROVAL.json -- \
+    --approval-sha256 PIN --point POINT --workspace DIRECTORY
+```
+
+The canonical JSON record has kind `vigilia-local-execution-proposal`,
+schema version 1, status `prepared-not-authorized`, and
+`execution_authorized: false`. It includes the approval SHA-256, canonical
+workspace inventory SHA-256, exact point ID, bounded one-point plan and
+canonical plan SHA-256. The review page shows a readable, HTML-escaped
+representation and the canonical JSON byte digest. The download serves
+the exact canonical bytes used for that digest, not a fresh calculation; retain the digest independently. Only the most recent
+review is available in session memory, and a new review replaces it.
+The record has no authority to run anything; it is not a signature, a
+live validation, a job or evidence of application behavior. No proposal
+file is written by the server, no queue is created, and no reference
+derivation, native inspection, comparison or application execution takes
+place. The existing loopback, bearer URL and same-origin protections
+remain unchanged. A reviewed workspace must remain quiescent during
+inventory checks.
+
+The next increment must require separate explicit authorization and
+fresh validation before execution. The final increment must integrate
+new separately retained evidence without altering earlier collection
+epochs. Static exported HTML remains unable to start applications.
 
 ## Scaling parameter-space exploration
 

@@ -94,6 +94,11 @@ collection overview links to independently published source details.
    typed parameters, open a retained point, and compare selected rows
    using explicit checkpoint and coordinate fields. Stop with Ctrl-C.
    The service has no application execution endpoint.
+8. Optionally restart with the approved demo catalog, independent approval
+   pin and reviewed workspace. Choose an exact point, review the one-point
+   proposal and optionally download its JSON and retain the digest.
+   Preparation never authorizes or executes an application. See the
+   optional approved experiment preparation in the demonstration document.
 
 The overview never combines independent assertions into a new native report
 or starts an application. Only explicitly included sources have overview detail

@@ -230,7 +230,7 @@ execution authorization is needed for this read-only operation.
    independent native outcomes and descriptive residuals.
 4. Repeat for checkpoint `spectrum-check`, domain `amplitude-spectrum`,
    Y column `amplitude`, alignment **Coordinate column**, X column
-   `frequency`, leaving other optional fields empty (or use `Hz` as
+   `frequency_hz`, leaving other optional fields empty (or use `Hz` as
    an analyst X-axis unit label). See the exact comparison fields in the
    executable procedure above.
 5. Stop the service with Ctrl-C. The publications remain in
@@ -242,3 +242,46 @@ Publication pins are kept in process memory during the session; retain
 a displayed pin independently for later CLI reuse. See the
 [local explorer contract](../vigilia-processing-publication.md#local-read-only-collection-explorer-d11d3)
 for resource limits and evidence semantics.
+
+## Optional approved experiment preparation
+
+The demonstration already retains a reviewed D12a catalog and workspace
+in `approved/`. To explore D12b.1, stop the previous explorer and start a
+new session with the three explicit preparation options. As above, set
+`work`, `index_pin` and `snapshot_pin` first. The demo retains the approval
+pin in a file for convenience; in operational use retain it independently.
+
+```bash
+approval_pin=$(cat "$work/approved/approval.sha256")
+automation-workflow documentation collection_serve "$work/collection" -- \
+    --source-root "$work" --index-sha256 "$index_pin" \
+    --query-snapshot "$work/query-snapshot" --snapshot-sha256 "$snapshot_pin" \
+    --output-directory "$work/explorer-review-$(date +%Y%m%d-%H%M%S)-$$" \
+    --execution-approval "$work/approved/approval.json" \
+    --execution-approval-sha256 "$approval_pin" \
+    --execution-workspace "$work/approved/signal"
+```
+
+1. Open the private URL and follow **Prepare approved experiment**.
+2. Inspect the two reviewed point IDs and their requested argument strings.
+3. Choose `unit` and click **Review proposal**. Inspect the selected
+   one-point plan, approval, workspace inventory and plan digests, and the
+   explicit **Prepared, not authorized** status.
+4. Save the proposal JSON if desired, and retain its displayed digest.
+   Use the other point to prepare a different proposal; the prior session
+   download is replaced.
+5. Return to the collection. All historical observations and independent
+   outcomes are unchanged: you have prepared a proposal, not a run.
+6. Stop the service with Ctrl-C. There is intentionally no execution
+   button in this increment.
+
+The same proposal can be prepared from the CLI without starting a browser:
+
+```bash
+automation-workflow test execution_prepare "$work/approved/approval.json" -- \
+    --approval-sha256 "$approval_pin" --point unit \
+    --workspace "$work/approved/signal"
+```
+
+See the [proposal contract](../vigilia-processing-publication.md#approved-experiment-proposal-review-d12b1)
+for the scope of its integrity checks and what the record does not authorize.

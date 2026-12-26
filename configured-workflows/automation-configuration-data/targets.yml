@@ -51,6 +51,10 @@ targets:
         query snapshot; request details and comparative publications from
         the browser without running the application. This is a separate
         local service, not part of the portable offline HTML.
+        With an explicitly provisioned approval, independent approval pin and
+        reviewed workspace, select an approved point and review a canonical
+        proposal. The proposal is not an authorization or verification result;
+        this increment cannot execute an application from the browser.
         The collection and comparative views are not new verification or quality gates.
 
       Start from the source checkout after installing the automation
