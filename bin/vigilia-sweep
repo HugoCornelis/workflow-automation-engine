@@ -325,7 +325,8 @@ def protected_sweep_directory(directory):
 
 def protected_evidence_directory(directory):
     return (any(present(directory / marker) for marker in (
-                'run.json', EVIDENCE['MANIFEST'], 'execution-manifest.json', 'execution-incomplete.json'))
+                'run.json', EVIDENCE['MANIFEST'], 'execution-manifest.json', 'execution-incomplete.json',
+                'collection-index.json'))
             or protected_sweep_directory(directory))
 
 

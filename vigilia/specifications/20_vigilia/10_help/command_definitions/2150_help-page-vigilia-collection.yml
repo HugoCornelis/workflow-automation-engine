@@ -1,0 +1,23 @@
+---
+command: env LC_ALL=C COLUMNS=80 PYTHON_COLORS=0 NO_COLOR=1 bin/vigilia-collection --help
+command_tests:
+  - description: Help page of vigilia-collection
+    exit_code: 0
+    read: |
+      usage: vigilia-collection [-h] {build,validate,query,publish} ...
+
+      Index and explore independent retained sweeps and approved execution requests.
+
+      positional arguments:
+        {build,validate,query,publish}
+          build               build a new index from an explicit retained-source
+                              catalog
+          validate            reconcile the index with all original source evidence
+          query               list a bounded selection of exact retained point
+                              records
+          publish             publish an index with optional selected detail
+                              publications
+
+      options:
+        -h, --help            show this help message and exit
+description: Help page of vigilia-collection

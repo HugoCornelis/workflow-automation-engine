@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Index and explore independent retained sweeps and approved execution requests."""
+
+import argparse
+import hashlib
+from html import escape
+import json
+from pathlib import Path
+import runpy
+import shlex
+import shutil
+import sys
+
+BIN = Path(__file__).resolve().parent
+EXECUTION = runpy.run_path(str(BIN / 'vigilia-execute'))
+SWEEP = EXECUTION['SWEEP']
+EVIDENCE = SWEEP['EVIDENCE']
+PUBLICATION = runpy.run_path(str(BIN / 'vigilia-validate-publication'))
+require = SWEEP['require']
+canonical = EVIDENCE['canonical_json']
+read_bounded = EXECUTION['read_bounded']
+INDEX = 'collection-index.json'
+MAX_SOURCES = 64
+MAX_INDEX_BYTES = 32 * 1024 * 1024
+MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+MAX_INCLUDED = 8
+OUTCOMES = ('passed', 'failed', 'error', 'timeout', 'interrupted', 'not-run')
+
+
+def load_json(path, limit):
+    content = read_bounded(path, limit)
+    return content, SWEEP['PROCESSING']['parse'](content.decode('utf-8'))
+
+
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def validate_catalog(catalog):
+    require(isinstance(catalog, dict) and set(catalog) == {'schema_version', 'sources'}
+            and type(catalog['schema_version']) is int and catalog['schema_version'] == 1
+            and isinstance(catalog['sources'], list) and 1 <= len(catalog['sources']) <= MAX_SOURCES,
+            f'catalog must declare 1..{MAX_SOURCES} sources and schema_version 1')
+    ids, paths = set(), []
+    for entry in catalog['sources']:
+        require(isinstance(entry, dict) and entry.get('kind') in ('sweep', 'request'),
+                'source kind must be sweep or request')
+        fields = {'id', 'kind', 'path'} | ({'approval_sha256'} if entry['kind'] == 'request' else set())
+        require(set(entry) == fields and isinstance(entry['id'], str) and SWEEP['POINT'].fullmatch(entry['id']),
+                'invalid collection source fields or ID')
+        require(entry['id'].casefold() not in ids, 'duplicate collection source ID')
+        ids.add(entry['id'].casefold())
+        path = Path(EXECUTION['relative'](entry['path']))
+        require(not any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths),
+                'duplicate or overlapping source paths')
+        paths.append(path)
+        if entry['kind'] == 'request':
+            require(isinstance(entry['approval_sha256'], str)
+                    and EXECUTION['SHA256'].fullmatch(entry['approval_sha256']),
+                    'request source requires an independently retained approval SHA-256 pin')
+    return catalog
+
+
+def source_directory(root, entry):
+    # Reject symlinks at every catalog-relative component, not only the leaf.
+    directory = root
+    for component in entry['path'].split('/'):
+        directory = directory / component
+        require(directory.is_dir() and not directory.is_symlink(),
+                f'missing or unsafe source directory: {directory}')
+    # A nested request sweep must be admitted as a request, with its pin.
+    # Do not let a catalog select an arbitrary fragment of another envelope.
+    for parent in directory.parents:
+        require(not SWEEP['protected_evidence_directory'](parent)
+                and not SWEEP['present'](parent / PUBLICATION['MANIFEST']),
+                f'collection source is nested inside evidence or publication: {directory}')
+    return directory
+
+
+def source_record(root, entry):
+    directory = source_directory(root, entry)
+    is_request = entry['kind'] == 'request'
+    sweep = directory / 'sweep' if is_request else directory
+    manifest_path = directory / (EXECUTION['MANIFEST'] if is_request else SWEEP['MANIFEST'])
+    original = read_bounded(manifest_path, MAX_MANIFEST_BYTES)
+    if is_request:
+        request, result = EXECUTION['validate'](directory, entry['approval_sha256'])
+    else:
+        request, result = None, SWEEP['validate'](directory)
+    sweep_manifest = read_bounded(sweep / SWEEP['MANIFEST'], MAX_MANIFEST_BYTES)
+    plan = SWEEP['read_json'](sweep / 'plan.json', SWEEP['MAX_PLAN_BYTES'])
+    points = []
+    for row in result['points']:
+        values = SWEEP['inspection_values'](sweep, row)
+        accepted = row['accepted']
+        native_manifest = (digest(read_bounded(sweep / 'runs' / row['id'] / EVIDENCE['MANIFEST'],
+                                               MAX_MANIFEST_BYTES)) if row['run_id'] is not None else None)
+        points.append({
+            'id': row['id'], 'requested': row['parameters'],
+            'effective': {name: {'type': value['type'], 'argument': value['argument'],
+                                 'unit': value.get('unit', '')} for name, value in values.items()},
+            'case': accepted['case'] if accepted else None,
+            'parameter_set_id': accepted['parameter_set_id'] if accepted else None,
+            'inspection_status': row['inspection_status'], 'inspection_exit': row['inspection_exit'],
+            'status': row['status'], 'execution_exit': row['execution_exit'], 'run_id': row['run_id'],
+            'native_manifest_sha256': native_manifest,
+        })
+    # Reconcile the bytes read while indexing, including source artifacts,
+    # against the validated envelope. This assumes a quiescent source; it
+    # does not claim resistance to adversarial concurrent file replacement.
+    inventory = EXECUTION['manifest'](directory) if is_request else SWEEP['manifest'](directory)
+    require(canonical(inventory) == original
+            and read_bounded(manifest_path, MAX_MANIFEST_BYTES) == original
+            and read_bounded(sweep / SWEEP['MANIFEST'], MAX_MANIFEST_BYTES) == sweep_manifest,
+            f'source changed while indexing: {entry["id"]}')
+    return dict(entry, manifest_sha256=digest(original), sweep_manifest_sha256=digest(sweep_manifest),
+                module=plan['module'], request=request, inspection_gate=result['inspection_gate'],
+                inspection_counts=result['inspection_counts'], counts=result['counts'],
+                exit_code=result['exit_code'], points=points)
+
+
+def reconcile(catalog, root):
+    root = EXECUTION['workspace_root'](root)
+    validate_catalog(catalog)
+    sources, envelopes, sweeps, requests, native_runs = [], set(), set(), set(), set()
+    size = len(canonical(catalog))
+    for entry in catalog['sources']:
+        record = source_record(root, entry)
+        require(record['manifest_sha256'] not in envelopes
+                and record['sweep_manifest_sha256'] not in sweeps,
+                'duplicate retained source or nested sweep identity')
+        envelopes.add(record['manifest_sha256'])
+        sweeps.add(record['sweep_manifest_sha256'])
+        if record['request']:
+            request_id = record['request']['request_id']
+            require(request_id not in requests, 'duplicate approved request identity')
+            requests.add(request_id)
+        for point in record['points']:
+            if point['run_id'] is not None:
+                require(point['run_id'] not in native_runs, 'duplicate native run identity across sources')
+                native_runs.add(point['run_id'])
+        # Bound accumulated index bytes before admitting each source.
+        size += len(canonical(record))
+        require(size <= MAX_INDEX_BYTES, 'collection index byte limit exceeded')
+        sources.append(record)
+    result = {'schema_version': 1, 'kind': 'vigilia-retained-collection', 'catalog': catalog, 'sources': sources}
+    require(len(canonical(result)) <= MAX_INDEX_BYTES, 'collection index byte limit exceeded')
+    return result
+
+
+def new_destination(path):
+    require(not SWEEP['present'](path), f'output already exists: {path}')
+    destination = path.parent.resolve(strict=True) / path.name
+    for parent in destination.parents:
+        require(not SWEEP['protected_evidence_directory'](parent)
+                and not SWEEP['present'](parent / PUBLICATION['MANIFEST']),
+                f'output would modify retained evidence, collection or publication: {parent}')
+    return destination
+
+
+def build(catalog_path, root, output):
+    output = new_destination(output)
+    _, catalog = load_json(catalog_path, SWEEP['MAX_PLAN_BYTES'])
+    index = reconcile(catalog, root)
+    output.mkdir(mode=0o700)
+    try:
+        # A collection snapshot has one canonical, independently reproducible
+        # file. Never amend an old snapshot or the catalog/source trees.
+        (output / INDEX).write_bytes(canonical(index))
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return index
+
+
+def validate(directory, root):
+    require(directory.is_dir() and not directory.is_symlink()
+            and {p.name for p in directory.iterdir()} == {INDEX},
+            'collection directory must contain exactly its index')
+    content, stored = load_json(directory / INDEX, MAX_INDEX_BYTES)
+    require(isinstance(stored, dict) and set(stored) == {'schema_version', 'kind', 'catalog', 'sources'}
+            and type(stored['schema_version']) is int and stored['schema_version'] == 1
+            and stored['kind'] == 'vigilia-retained-collection',
+            'invalid collection index schema')
+    expected = reconcile(stored['catalog'], root)
+    require(content == canonical(expected), 'collection index differs from independently validated sources')
+    return expected, digest(content)
+
+
+def query(index, source=None, outcome=None, parameters=(), search='', offset=0, limit=50):
+    require(type(offset) is int and offset >= 0 and type(limit) is int and 1 <= limit <= 256,
+            'query requires nonnegative offset and limit in 1..256')
+    require(source is None or any(s['id'] == source for s in index['sources']), 'unknown collection source')
+    require(outcome is None or outcome in OUTCOMES, 'unknown outcome')
+    require(all(SWEEP['PARAMETER'].fullmatch(name) and SWEEP['literal'](argument)
+                and SWEEP['literal'](unit) and kind in ('integer', 'number', 'boolean', 'enum', 'string')
+                for name, kind, argument, unit in parameters), 'invalid typed query parameter')
+    require(len(parameters) <= 32 and len({p[0] for p in parameters}) == len(parameters),
+            'duplicate or excessive typed query parameters')
+    rows = []
+    for record in index['sources']:
+        if source is not None and record['id'] != source:
+            continue
+        for point in record['points']:
+            if outcome is not None and outcome != point['status']:
+                continue
+            if any(point['effective'].get(name) != {'type': kind, 'argument': argument, 'unit': unit}
+                   for name, kind, argument, unit in parameters):
+                continue
+            item = dict(point, source=record['id'], source_kind=record['kind'],
+                        module=record['module'], sweep_manifest_sha256=record['sweep_manifest_sha256'],
+                        request_id=record['request']['request_id'] if record['request'] else None)
+            if search.casefold() in json.dumps(item, ensure_ascii=False).casefold():
+                rows.append(item)
+    return {'matched_points': len(rows), 'offset': offset, 'limit': limit,
+            'points': rows[offset:offset + limit]}
+
+
+# Fixed CSP-hashed script: browser-local selection of rows, not query
+# execution or loading of arbitrary data. All rows remain in static HTML.
+VIEW_SCRIPT = r"""(() => {
+  'use strict';
+  const controls = document.getElementById('collection-controls');
+  const rows = [...document.querySelectorAll('#collection-points tr')];
+  const search = document.getElementById('collection-search');
+  const source = document.getElementById('collection-source');
+  const outcome = document.getElementById('collection-outcome');
+  const size = document.getElementById('collection-size');
+  const previous = document.getElementById('collection-previous');
+  const next = document.getElementById('collection-next');
+  const message = document.getElementById('collection-matches');
+  let first = 0;
+  const refresh = () => {
+    const term = search.value.trim().toLowerCase();
+    const matches = rows.filter(row => (!source.value || row.dataset.source === source.value)
+      && (!outcome.value || row.dataset.outcome === outcome.value)
+      && (!term || row.textContent.toLowerCase().includes(term)));
+    const width = size.value === 'all' ? Math.max(matches.length, 1) : Number(size.value);
+    const page = matches.slice(first, first + width);
+    const visible = new Set(page);
+    rows.forEach(row => { row.hidden = !visible.has(row); });
+    previous.disabled = first === 0;
+    next.disabled = first + width >= matches.length;
+    message.textContent = matches.length
+      ? `${matches.length} of ${rows.length} retained points match; showing ${first + 1}–${first + page.length}.`
+      : 'No retained point matches this selection.';
+  };
+  const reset = () => { first = 0; refresh(); };
+  search.addEventListener('input', reset);
+  [source, outcome, size].forEach(input => input.addEventListener('change', reset));
+  previous.addEventListener('click', () => { first = Math.max(0, first - Number(size.value)); refresh(); });
+  next.addEventListener('click', () => { first += Number(size.value); refresh(); });
+  document.getElementById('collection-reset').addEventListener('click', () => {
+    search.value = source.value = outcome.value = ''; reset();
+  });
+  controls.hidden = false;
+  refresh();
+})();
+"""
+
+
+def collection_page(index, index_hash, included, interactive):
+    import base64
+
+    def esc(value):
+        return escape(str(value), quote=True)
+
+    def code(value):
+        return '<code>' + esc(value) + '</code>' if value is not None else '—'
+
+    def choices(values):
+        return '<option value="">All</option>' + ''.join(
+            f'<option value="{esc(value)}">{esc(value)}</option>' for value in values)
+
+    def typed(values):
+        return '<br>'.join(esc(name) + ' = ' + code(entry['type'] + ': ' +
+            json.dumps(entry['argument'], ensure_ascii=False)) +
+            (' ' + esc(entry['unit']) if entry['unit'] else '') for name, entry in values.items()) or 'No accepted inspection'
+
+    def counts(values):
+        return ' · '.join(esc(f'{name}: {n}') for name, n in values.items())
+
+    csp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    if interactive:
+        hash_value = base64.b64encode(hashlib.sha256(VIEW_SCRIPT.encode()).digest()).decode()
+        csp += f"; script-src 'sha256-{hash_value}'"
+    out = [f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
+<title>Vigilia retained experiment collection</title>
+<style>body{{font:16px/1.5 system-ui,sans-serif;color:#17283b;max-width:1350px;margin:2rem auto;padding:0 1rem}}
+h1,h2{{line-height:1.25}}a{{color:#174e83}}code,td{{overflow-wrap:anywhere}}table{{border-collapse:collapse;width:100%;font-size:.88rem}}
+td,th{{border:1px solid #c8d2dc;padding:.5rem;text-align:left;vertical-align:top}}th{{background:#e5edf5}}
+.scroll{{overflow:auto}}.passed{{color:#18633b}}.failed,.error,.timeout,.interrupted{{color:#913814}}.status{{font-weight:bold}}
+fieldset{{border:1px solid #c8d2dc;border-radius:.35rem;padding:1rem;margin:1rem 0}}label{{display:inline-flex;flex-direction:column;margin:.25rem .6rem .25rem 0}}
+input,select,button{{font:inherit;padding:.25rem .4rem;max-width:100%}}button{{margin:.25rem .5rem .25rem 0}}[hidden]{{display:none!important}}</style></head><body>
+<h1>Vigilia retained experiment collection</h1>
+<p>Independent retained sweeps and approved requests. Source outcomes are not merged into a new native report or a collection quality gate. Accepted parameter values are inspection evidence, not proof of execution.</p>
+<p>Collection index SHA-256: {code(index_hash)}</p><h2>Independent sources</h2>
+<p>{len(index['sources'])} sources · {sum(len(s['points']) for s in index['sources'])} retained point records. Detail publications are included only for explicitly selected sources.</p>
+<div class="scroll"><table><thead><tr><th>Source / kind</th><th>Module</th><th>Original inspection / verification</th><th>Manifest identities / approval</th><th>Publication</th></tr></thead><tbody>"""]
+    for entry in index['sources']:
+        id_ = entry['id']
+        publication = (f'<a href="sources/{id_}/index.html">Sweep publication</a>' if id_ in included
+                       else 'Not included in this package')
+        request = entry['request']
+        approval = (f'<br>Request: {code(request["request_id"])}<br>Approval pin: {code(request["approval_sha256"])}'
+                    if request else '')
+        out.append(f'<tr><th scope="row">{esc(id_)}<br>{esc(entry["kind"])}</th><td>{code(entry["module"])}</td>'
+                   f'<td>Inspection: {esc(entry["inspection_gate"])}<br>{counts(entry["inspection_counts"])}'
+                   f'<br>Exit: {esc(entry["exit_code"])}<br>{counts(entry["counts"])}</td>'
+                   f'<td>Source: {code(entry["manifest_sha256"])}<br>Sweep: {code(entry["sweep_manifest_sha256"])}'
+                   f'{approval}</td><td>{publication}</td></tr>')
+    out.append('</tbody></table></div><h2>Retained points</h2>')
+    if interactive:
+        out.append(f"""<fieldset id="collection-controls" hidden><legend>Find retained points</legend>
+<label>Search points and evidence identities<input id="collection-search" aria-label="Search points and evidence identities" type="search"></label>
+<label>Collection source<select id="collection-source" aria-label="Collection source">{choices(s['id'] for s in index['sources'])}</select></label>
+<label>Verification outcome<select id="collection-outcome" aria-label="Verification outcome">{choices(OUTCOMES)}</select></label>
+<label>Points per page<select id="collection-size" aria-label="Points per page"><option>10</option><option selected>25</option><option>50</option><option>100</option><option value="all">All</option></select></label>
+<button type="button" id="collection-reset">Reset filters</button><button type="button" id="collection-previous">Previous page</button><button type="button" id="collection-next">Next page</button>
+</fieldset><p role="status" id="collection-matches"></p><noscript>All retained points are shown.</noscript>""")
+    out.append('<div class="scroll"><table><thead><tr><th>Source / point</th><th>Effective typed values</th>'
+               '<th>Inspection</th><th>Verification</th><th>Case and evidence identities</th><th>Detail</th></tr>'
+               '</thead><tbody id="collection-points">')
+    for entry in index['sources']:
+        id_ = entry['id']
+        for point in entry['points']:
+            status, point_id = point['status'], point['id']
+            if status not in ('passed', 'failed'):
+                detail = 'No verified processing result'
+            elif id_ in included:
+                detail = f'<a href="sources/{id_}/points/{point_id}/index.html">Processing evidence</a>'
+            else:
+                detail = 'Not included in this package'
+            out.append(f'<tr data-source="{esc(id_)}" data-outcome="{esc(status)}">'
+                       f'<th scope="row">{esc(id_)} / {esc(point_id)}</th>'
+                       f'<td>{typed(point["effective"])}</td><td>{esc(point["inspection_status"])}</td>'
+                       f'<td class="status {esc(status)}">{esc(status)}</td>'
+                       f'<td>Case: {code(point["case"])}<br>Parameter set: {code(point["parameter_set_id"])}'
+                       f'<br>Native run: {code(point["run_id"])}<br>Native seal: {code(point["native_manifest_sha256"])}</td>'
+                       f'<td>{detail}</td></tr>')
+    out.append('</tbody></table></div><p>Validate the collection against its source evidence separately. The publication inventory is not a signature, approval or native evidence seal.</p>')
+    if interactive:
+        out.append('<script>' + VIEW_SCRIPT + '</script>')
+    return ''.join(out) + '</body></html>\n'
+
+
+def publish(directory, root, output, include=(), interactive=False, media_assets=False):
+    output = new_destination(output)
+    index, index_hash = validate(directory, root)
+    ids = {s['id'] for s in index['sources']}
+    require(len(include) <= MAX_INCLUDED and len(set(include)) == len(include) and set(include) <= ids,
+            f'choose at most {MAX_INCLUDED} distinct existing source IDs')
+    require(not media_assets or include, '--media-assets requires an included source')
+    root = EXECUTION['workspace_root'](root)
+    output.mkdir(mode=0o700)
+    try:
+        if include:
+            (output / 'sources').mkdir()
+        for entry in index['catalog']['sources']:
+            if entry['id'] not in include:
+                continue
+            source = source_directory(root, entry)
+            sweep = source / 'sweep' if entry['kind'] == 'request' else source
+            SWEEP['publish'](sweep, output / 'sources' / entry['id'], interactive, media_assets)
+        (output / 'index.html').write_text(collection_page(index, index_hash, include, interactive), encoding='utf-8')
+        require(validate(directory, root) == (index, index_hash), 'collection changed while publishing')
+        PUBLICATION['create_manifest'](output)
+        PUBLICATION['validate'](output)
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return output
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest='operation', required=True)
+    for operation, description in (
+            ('build', 'build a new index from an explicit retained-source catalog'),
+            ('validate', 'reconcile the index with all original source evidence'),
+            ('query', 'list a bounded selection of exact retained point records'),
+            ('publish', 'publish an index with optional selected detail publications')):
+        command = commands.add_parser(operation, help=description, allow_abbrev=False)
+        command.add_argument('catalog' if operation == 'build' else 'directory', type=Path)
+        command.add_argument('--source-root', type=Path, required=True, help='root of catalog-relative source paths')
+        if operation in ('build', 'publish'):
+            command.add_argument('--output-directory', type=Path, required=True, help='new directory outside evidence and collections')
+        if operation == 'query':
+            command.add_argument('--source', help='exact source ID')
+            command.add_argument('--outcome', choices=OUTCOMES)
+            command.add_argument('--parameter', action='append', nargs=4, default=[],
+                                 metavar=('NAME', 'TYPE', 'ARGUMENT', 'UNIT'),
+                                 help='exact effective typed argument; use empty string for no unit')
+            command.add_argument('--search', default='', help='case-insensitive substring in point record')
+            command.add_argument('--offset', type=int, default=0)
+            command.add_argument('--limit', type=int, default=50, help='maximum rows (1..256)')
+        if operation == 'publish':
+            command.add_argument('--include-source', action='append', default=[], metavar='ID',
+                                 help='include this source’s sweep publication (repeat, maximum 8)')
+            command.add_argument('--interactive', action='store_true', help='enable browser-local filters and pagination')
+            command.add_argument('--media-assets', action='store_true', help='include retained media of selected sources')
+    args = parser.parse_args(argv)
+    try:
+        if args.operation == 'build':
+            index = build(args.catalog, args.source_root, args.output_directory.absolute())
+            print(f'Collection indexed: {len(index["sources"])} independent sources; {args.output_directory / INDEX}')
+        elif args.operation == 'publish':
+            output = publish(args.directory, args.source_root, args.output_directory.absolute(),
+                             args.include_source, args.interactive, args.media_assets)
+            print(f'Collection publication: {output / "index.html"}\nxdg-open {shlex.quote(str(output / "index.html"))}')
+        else:
+            index, index_hash = validate(args.directory, args.source_root)
+            if args.operation == 'query':
+                result = query(index, args.source, args.outcome, args.parameter, args.search, args.offset, args.limit)
+                print(canonical(dict(result, index_sha256=index_hash)).decode(), end='')
+            else:
+                print(f'Collection index reconciled (unsigned): {len(index["sources"])} independent sources; SHA-256 {index_hash}')
+        return 0
+    except SWEEP['INVALID'] + (RecursionError,) as error:
+        print(f'Vigilia collection: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
