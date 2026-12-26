@@ -148,6 +148,57 @@ vigilia-collection validate collection --source-root "$work"
 ```
 <!-- workflow: end -->
 
+## Extend the collection with one fresh reviewed observation
+
+The original collection has five observations. This stage explicitly prepares,
+reviews (as part of the trusted demo), submits and validates the half-amplitude
+proposal, and admits the new version-2 request into a **separate** collection
+epoch with six observations. The previous index and snapshot remain intact.
+
+<!-- workflow: id=epoch tags=demo,local -->
+```bash
+cd "$work"
+approval_pin=$(cat approved/approval.sha256)
+vigilia-execute prepare approved/approval.json --approval-sha256 "$approval_pin" \
+    --point half --workspace approved/signal > epoch-proposal.json
+proposal_pin=$(sha256sum epoch-proposal.json | cut -d' ' -f1)
+cat epoch-proposal.json
+vigilia-execute submit approved/approval.json --approval-sha256 "$approval_pin" \
+    --proposal epoch-proposal.json --proposal-sha256 "$proposal_pin" \
+    --workspace approved/signal --output-directory epoch-request --trusted
+vigilia-execute validate epoch-request --approval-sha256 "$approval_pin" \
+    --proposal-sha256 "$proposal_pin" --require-pass
+request_pin=$(sha256sum epoch-request/execution-manifest.json | cut -d' ' -f1)
+vigilia-collection extend collection --source-root "$work" --index-sha256 "$index_pin" \
+    --request fresh-half epoch-request "$approval_pin" "$proposal_pin" "$request_pin" \
+    --output-directory extended-epoch > extended-epoch-receipt.json
+epoch_pin=$(python3 -c 'import json; print(json.load(open("extended-epoch-receipt.json"))["receipt_sha256"])')
+vigilia-collection validate-epoch extended-epoch --source-root "$work" --receipt-sha256 "$epoch_pin"
+vigilia-collection publish extended-epoch/collection --source-root "$work" \
+    --output-directory epoch-publication --include-source fresh-half --interactive
+vigilia-collection compare extended-epoch/collection --source-root "$work" \
+    --point passing half --point fault half --point approved-half half --point fresh-half half \
+    --checkpoint waveform-check --domain normalized-waveform --row-index --y-column sample \
+    --interactive --output-directory epoch-comparison
+vigilia-validate-publication epoch-publication --package epoch-publication.zip
+vigilia-validate-publication epoch-comparison --package epoch-comparison.zip
+sha256sum -c source-manifests.sha256
+vigilia-collection validate collection --source-root "$work"
+python3 - <<'PYTHON'
+import json
+from pathlib import Path
+epoch = json.loads(Path('extended-epoch-receipt.json').read_text())
+old = json.loads(Path('query-snapshot-receipt.json').read_text())
+assert epoch['parent_index_sha256'] == old['index_sha256']
+assert old['point_count'] == 5 and epoch['point_count'] == 6
+data = json.loads(Path('epoch-comparison/comparison.json').read_text())
+assert [s['native_outcome'] for s in data['series']] == ['passed', 'failed', 'passed', 'passed']
+assert len({s['run_id'] for s in data['series']}) == 4
+assert len({s['parameter_set_id'] for s in data['series']}) == 1
+PYTHON
+```
+<!-- workflow: end -->
+
 ## Explore
 
 1. Inspect the independent source summaries: two original passes, two
@@ -187,6 +238,12 @@ vigilia-collection validate collection --source-root "$work"
    `application.amplitude` and `processing.histogram-bins` to vary.
    Comparing histograms with different bin edges is refused if the edges
    are selected as alignment columns.
+
+7. Open `epoch-publication/index.html` and `epoch-comparison/index.html`.
+   Inspect the four half-amplitude observations: same parameter-set identity,
+   four native run IDs and independently recorded verdicts. The fresh source
+   has proposal, approval and manifest pins in `extended-epoch-receipt.json`.
+   The original collection still has five observations; the new epoch has six.
 
 Read the [collection contract](../vigilia-processing-publication.md#collections-of-independent-retained-experiments-d11b)
 for catalog paths, approval pins, relocation, duplicate identity refusal and
@@ -305,7 +362,8 @@ automation-workflow documentation collection_serve "$work/collection" -- \
     --execution-approval-sha256 "$approval_pin" \
     --execution-workspace "$work/approved/signal" \
     --execution-trusted --execution-output-directory "$requests" \
-    --max-executions 2
+    --max-executions 2 \
+    --epoch-output-directory "$work/explorer-epoch-$session_id"
 ```
 
 1. Open the private printed URL and prepare `unit`. Confirm that the
@@ -322,7 +380,16 @@ automation-workflow documentation collection_serve "$work/collection" -- \
    old native identities are unchanged. Reloading the result or resubmitting
    the same review does not repeat the run. Prepare and confirm `half`
    separately to use the second admission.
-5. Stop the service with Ctrl-C. Independently validate the new request
+5. On **Execution requests**, select one or both retained requests and click
+   **Create collection epoch**. This option is present only with an explicitly
+   provisioned new epoch destination. No application is executed in this step.
+   The new receipt shows the ancestry and lists independently admitted requests.
+   Retain its digest, and copy the new read-only explorer command shown there.
+6. Stop the service with Ctrl-C. Run the new explorer command and filter by
+   `application.amplitude`, type `number`, argument `0.5`, empty unit. Select
+   the earlier and freshly executed half-amplitude observations to compare
+   their waveforms with the fields in the read-only example above.
+7. Independently validate the new request
    with the displayed proposal pin (substitute the actual digest):
 
 ```bash
@@ -351,3 +418,30 @@ automation-workflow test execution_submit "$work/approved/approval.json" -- \
 
 See the [trusted execution contract](../vigilia-processing-publication.md#trusted-local-execution-of-reviewed-proposals-d12b2).
 The original collection is not updated by this operation.
+
+To inspect the newly created epoch independently, use the displayed receipt pin:
+
+```bash
+epoch_pin=YOUR_RETAINED_EPOCH_RECEIPT_SHA256
+automation-workflow documentation collection_validate_epoch \
+    "$work/explorer-epoch-$session_id" -- --source-root "$work" \
+    --receipt-sha256 "$epoch_pin"
+```
+
+If you did not enable epoch creation in the session, you can still admit a
+completed version-2 request using the CLI. Use the independently retained
+approval, proposal and request manifest SHA-256 pins, not arbitrary paths
+entered by a browser:
+
+```bash
+request_pin=YOUR_RETAINED_REQUEST_MANIFEST_SHA256
+automation-workflow documentation collection_extend "$work/collection" -- \
+    --source-root "$work" --index-sha256 "$index_pin" \
+    --request fresh-unit "explorer-requests-$session_id/request-0001" \
+    "$approval_pin" "$proposal_pin" "$request_pin" \
+    --output-directory "$work/epoch-$session_id"
+```
+
+The root-relative request path may contain spaces when quoted. A new epoch
+does not replace the original index or query snapshot. Both remain independently
+usable; the new receipt binds the reconstructed parent prefix and new pins.

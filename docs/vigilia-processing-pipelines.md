@@ -1485,9 +1485,12 @@ one), and uses the existing approved per-invocation timeout. This is
 explicitly trusted local execution, not OS-level sandboxing. Authentication,
 hard resource quotas and OS-level isolation are prerequisites for any
 future untrusted or hosted execution service. Static publications remain
-unable to initiate a run. D12b.3 will provide explicit new collection epochs
-for retained new requests; no automatic change to an existing index or
-snapshot occurs in D12b.2.
+unable to initiate a run. D12b.3 provides explicit new collection epochs
+for retained proposal-bound requests. Reconcile the entire expanded catalog
+against original evidence and preserve the pinned parent as an exact prefix.
+Generate a new independent query snapshot and epoch receipt, and optionally
+admit selected validated session requests through the browser. The current
+session and all earlier index and snapshot bytes remain unchanged.
 
 
 ## 6. Implementation roadmap D0–D12
@@ -1595,8 +1598,15 @@ workflow tests, installed and native demo integration, actual Chromium form
 submissions, installation and smoke. D12a and the demo target have passed local
 acceptance. D12b.1 passed local acceptance at `6051639`: 45 processing tests,
 21 workflow tests, both Chromium tests, installed configuration and native
-collection demo, installation, manual generation and smoke. D12b.2 delivers
-trusted-local proposal execution for acceptance; D12b.3 remains planned.
+collection demo, installation, manual generation and smoke. D12b.2 passed
+local acceptance at `a1524d8`: focused processing and workflow tests, real
+Chromium, native demo and installed configuration tests, installation, manual
+generation and smoke. D12b.3 delivers explicit new collection epochs for
+acceptance, concluding the planned D0–D12 development cycle once the
+focused tests, native demo, browser integration and smoke are accepted.
+Further scalability, usability, hard isolation and release qualification are
+separate follow-up work; the current local trusted execution boundary is
+unchanged.
 
 Each increment should be delivered as reviewable Git commits with targeted
 unit/native tests and local smoke acceptance. The regression and full profiles

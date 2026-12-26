@@ -76,7 +76,7 @@ def main(argv=None):
             tag = 'tutorial'
         elif args.demo == 'retained_collection':
             document = ROOT / 'docs/demos/retained-collection.md'
-            stages, tag = ('prepare', 'collect', 'compare'), 'demo'
+            stages, tag = ('prepare', 'collect', 'compare', 'epoch'), 'demo'
         else:
             document = ROOT / 'docs/demos/signal-parameter-sweep.md'
             stages = ('prepare', 'sweeps', 'publish') if args.demo == 'signal_sweep' else ('prepare', 'request')
@@ -101,7 +101,8 @@ def main(argv=None):
         names = {
             'signal_sweep': ('sweep-publication', 'sweep-fault-publication'),
             'approved_execution': ('request-publication',),
-            'retained_collection': ('collection-publication', 'waveform-comparison', 'spectrum-comparison'),
+            'retained_collection': ('collection-publication', 'waveform-comparison', 'spectrum-comparison',
+                                    'epoch-publication', 'epoch-comparison'),
         }[args.demo]
         indexes = []
         for name in names:

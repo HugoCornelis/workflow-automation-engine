@@ -106,6 +106,14 @@ collection overview links to independently published source details.
    native outcome and evidence path. A new review is required for another
    admission. The five historical observations are unchanged. This
    is not a sandbox; review the local project and environment first.
+10. The demo also submits a fresh reviewed half-amplitude proposal, validates
+    its request and creates a separate six-observation epoch. Open
+    epoch-publication and epoch-comparison to compare four half-amplitude
+    observations. Retain the epoch receipt digest; the parent index and
+    snapshot remain unchanged. In a trusted browser session, optionally
+    provision --epoch-output-directory, select validated retained requests
+    on Execution requests, and create an epoch. Use its printed command
+    to start a fresh read-only explorer of the new and historical points.
 
 The overview never combines independent assertions into a new native report
 or starts an application. Only explicitly included sources have overview detail

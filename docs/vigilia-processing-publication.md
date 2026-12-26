@@ -1351,7 +1351,7 @@ remain unchanged. A reviewed workspace must remain quiescent during
 inventory checks.
 
 D12b.2 requires separate explicit authorization and fresh validation before
-execution. D12b.3 will integrate new separately retained evidence without
+execution. D12b.3 integrates new separately retained evidence without
 altering earlier collection epochs. Static exported HTML remains unable to
 start applications.
 
@@ -1442,7 +1442,79 @@ browser-supplied code or filesystem paths.
 The original collection and query snapshot are **not** changed or
 automatically refreshed. New validated request envelopes may be inspected
 using the existing CLI and are eligible for a separately declared new
-collection; the explicit integrated new-epoch workflow is D12b.3.
+collection; the explicit integrated new-epoch workflow is described below.
+
+## Explicit new collection epochs (D12b.3)
+
+A retained request is not automatically part of the collection that was
+open when it was made. A separately authorized extension admits one or
+more explicitly selected, independently pinned version-2 request envelopes.
+The operation does not execute the application or regenerate reference
+benchmarks.
+
+```bash
+vigilia-collection extend collection --source-root "$work" \
+    --index-sha256 "$index_pin" \
+    --request fresh-half epoch-request "$approval_pin" "$proposal_pin" "$request_pin" \
+    --output-directory extended-epoch
+```
+
+All source paths are relative to the same catalog source root. The five
+arguments of each repeated `--request` are the new source ID, request
+directory, approval pin, proposal pin and request manifest pin.
+The full expanded catalog is independently reconciled; original source
+records and catalog entries must reproduce the pinned parent index as
+an exact canonical prefix. Duplicate source paths, aliases, envelope
+identities, request identities and native run identities are refused;
+the existing collection source and size limits apply. Version-1 requests
+remain readable in original collections but are not new epoch admissions.
+A complete retained request may record a mismatch, error, timeout or
+not-run outcome; admission is not a quality gate.
+
+The new exclusive output directory contains:
+
+* `collection/collection-index.json`: the normal version-1 collection index,
+  usable by all existing query, publication, detail and comparison operations.
+* `query-snapshot/collection-query.sqlite3`: a newly reconciled metadata
+  snapshot bound to the new index; queries remain preparation-time metadata.
+* `collection-epoch-receipt.json`: canonical version-1 epoch receipt binding
+  the parent index digest and source count, new index and snapshot digests,
+  new source/point counts, and each admitted request's path, IDs, outcome,
+  approval, proposal and manifest pins, and available native identities.
+  The command prints the receipt with the additional `receipt_sha256`
+  field. Retain this digest independently; it is not a signature.
+
+```bash
+vigilia-collection validate-epoch extended-epoch --source-root "$work" \
+    --receipt-sha256 "$epoch_pin"
+```
+
+Validation rechecks the pinned canonical receipt against the independently
+reconciled expanded index and its reconstructed parent prefix, and checks
+the pinned query snapshot bytes and bound metadata. The parent directory
+need not be present for that check. It does not claim that a parent pin
+or receipt was signed or that host files cannot change concurrently.
+As with other retained evidence tools, use quiescent source trees and
+independently retained pins. The epoch directory is protected from nested
+publication or evidence output. Repeated extensions can use a previous
+epoch's collection index as their parent; never overwrite it.
+
+The session option `--epoch-output-directory` requires trusted execution
+provisioning with a separate request output directory within the catalog
+source root. After the broker has validated at least one request, select
+the desired retained requests on **Execution requests**. The browser
+submits only exact retained request IDs; the service supplies paths and
+pins from its own session state. A successful epoch is created at most
+once per session, and the original explorer does not switch indexes.
+A fresh, read-only explorer command with the new index and snapshot pins
+is displayed. Its selected detail and comparative publications remain
+evidence-based; they do not compute new verification verdicts.
+
+The [retained collection demonstration](demos/retained-collection.md)
+creates a fresh half-amplitude request and a six-observation epoch in
+addition to the original five-observation collection. It packages the
+new overview and four-run waveform comparison and documents independent
+validation and manual browser interaction.
 
 ## Scaling parameter-space exploration
 
@@ -1521,7 +1593,7 @@ Retain two complementary publication modes:
 
 * Portable, offline HTML and archives for bounded experiments, documentation,
   reviews and evidence sharing, with a meaningful static fallback.
-* Locally served indexed collections for larger experiments (future), with
+* Locally served indexed collections for larger experiments, with
   pagination and on-demand artifact retrieval. A collection relates sealed
   sweeps and requests; it does not change their original outcomes, run IDs
   or approval boundaries. The index must be independently reconcilable to the

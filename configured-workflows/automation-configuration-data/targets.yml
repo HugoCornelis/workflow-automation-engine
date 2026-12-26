@@ -58,7 +58,11 @@ targets:
         A separately enabled trusted local session can explicitly confirm an
         exact proposal and retain a new independent native request. Each
         admission consumes a one-shot review; private staging is not an
-        operating-system sandbox. Earlier collection epochs stay unchanged.
+        operating-system sandbox. Explicitly admit independently pinned reviewed
+        requests into a new collection epoch and query snapshot. The receipt
+        binds the parent index and the new sources; earlier epochs stay
+        unchanged. The retained-collection demo compares fresh and historical
+        observations without recomputing their original verdicts.
         The collection and comparative views are not new verification or quality gates.
 
       Start from the source checkout after installing the automation

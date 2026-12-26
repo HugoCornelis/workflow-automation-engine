@@ -786,7 +786,8 @@ class CollectionWorkflowTests(unittest.TestCase):
         for mode, option in [('build', '--output-directory'), ('validate', '--source-root'),
                              ('query', '--parameter'), ('publish', '--include-source'), ('compare', '--point'),
                              ('prepare_query', '--output-directory'), ('query_index', '--snapshot-sha256'),
-                             ('detail', '--publication-sha256'), ('serve', '--query-snapshot')]:
+                             ('detail', '--publication-sha256'), ('serve', '--query-snapshot'),
+                             ('extend', '--request'), ('validate_epoch', '--receipt-sha256')]:
             prefix = 'documentation_collection_' + mode
             args = ["catalog path's; $(touch NEVER-CREATED)"]
             if mode != 'query_index':
@@ -804,7 +805,8 @@ class CollectionWorkflowTests(unittest.TestCase):
             self.assertIn(option, completion['option_descriptions'])
             if mode == 'serve':
                 for key in ('--execution-approval', '--execution-approval-sha256', '--execution-workspace',
-                            '--execution-trusted', '--execution-output-directory', '--max-executions'):
+                            '--execution-trusted', '--execution-output-directory', '--max-executions',
+                            '--epoch-output-directory'):
                     self.assertIn(key, help_text)
                     self.assertIn(key, completion['option_descriptions'])
             if mode == 'query_index':
@@ -849,7 +851,10 @@ class DemoWorkflowTests(unittest.TestCase):
                                     'touch collection-publication/index.html collection-publication.zip')
                             + block('compare', 'demo', 'mkdir waveform-comparison spectrum-comparison\n'
                                     'touch waveform-comparison/index.html waveform-comparison.zip '
-                                    'spectrum-comparison/index.html spectrum-comparison.zip'))
+                                    'spectrum-comparison/index.html spectrum-comparison.zip')
+                            + block('epoch', 'demo', 'mkdir epoch-publication epoch-comparison\n'
+                                    'touch epoch-publication/index.html epoch-publication.zip '
+                                    'epoch-comparison/index.html epoch-comparison.zip'))
         workspace = self.root / 'collection demo'
         out, _ = self.call('retained_collection', '--trusted', '--workspace', str(workspace))
         self.assertTrue((workspace / 'collection-publication/index.html').is_file())
@@ -910,7 +915,7 @@ class DemoWorkflowTests(unittest.TestCase):
         document = ROOT / 'docs/demos/retained-collection.md'
         result = subprocess.run([sys.executable, PROCESSOR, 'list', document, '--format', 'json'],
                                 check=True, capture_output=True, text=True)
-        self.assertEqual([block['id'] for block in json.loads(result.stdout)], ['prepare', 'collect', 'compare'])
+        self.assertEqual([block['id'] for block in json.loads(result.stdout)], ['prepare', 'collect', 'compare', 'epoch'])
         subprocess.run([sys.executable, PROCESSOR, 'validate', document, '--tags', 'demo'], check=True)
         self.assertIn(DEMO_ADAPTER.name, (ROOT / 'configured-workflows/automation-configuration-data/workflow_filenames.yml').read_text())
         self.assertIn('  demo:\n', (ROOT / 'configured-workflows/automation-configuration-data/targets.yml').read_text())
@@ -1044,6 +1049,16 @@ class DemoNativeTests(unittest.TestCase):
                 self.assertEqual([item['native_outcome'] for item in data['series']], ['passed', 'failed', 'passed'])
                 self.assertEqual(len({item['run_id'] for item in data['series']}), 3)
 
+            epoch = json.loads((workspace / 'extended-epoch-receipt.json').read_text())
+            self.assertEqual(epoch['point_count'], 6)
+            self.assertEqual(epoch['parent_index_sha256'], receipt['index_sha256'])
+            self.assertEqual(epoch['added_requests'][0]['id'], 'fresh-half')
+            self.assertTrue((workspace / 'epoch-publication.zip').is_file())
+            data = json.loads((workspace / 'epoch-comparison/comparison.json').read_text())
+            self.assertEqual([item['native_outcome'] for item in data['series']],
+                             ['passed', 'failed', 'passed', 'passed'])
+            self.assertEqual(len({item['run_id'] for item in data['series']}), 4)
+
             # Exercise the actual loopback service against the real native
             # signal demo (fixture-based HTTP tests use synthetic sweeps).
             import http.client
@@ -1064,7 +1079,8 @@ class DemoNativeTests(unittest.TestCase):
                                      '--output-directory', session, '--max-publications', '2',
                                      '--execution-approval', approval, '--execution-approval-sha256', approval_pin,
                                      '--execution-workspace', reviewed, '--execution-trusted',
-                                     '--execution-output-directory', requests],
+                                     '--execution-output-directory', requests,
+                                     '--epoch-output-directory', workspace / 'explorer-epoch'],
                                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 self.assertTrue(select.select([proc.stdout], [], [], 30)[0])
@@ -1117,6 +1133,21 @@ class DemoNativeTests(unittest.TestCase):
                 self.assertEqual((workspace / 'collection/collection-index.json').read_bytes(), before_index)
                 self.assertFalse((reviewed / 'observed.csv').exists())
                 self.assertIn('5 of 5 points match', request())
+                page = request('epoch', {'request': record['request_id']})
+                self.assertIn('New collection epoch', page)
+                self.assertIn('5 of 5 points match', request())
+                epoch_path = workspace / 'explorer-epoch'
+                import hashlib
+                epoch_pin = hashlib.sha256((epoch_path / 'collection-epoch-receipt.json').read_bytes()).hexdigest()
+                checked = subprocess.run([sys.executable, ROOT / 'bin/vigilia-collection', 'validate-epoch',
+                                          epoch_path, '--source-root', workspace, '--receipt-sha256', epoch_pin],
+                                         cwd=ROOT, text=True, capture_output=True, timeout=60)
+                self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                new = json.loads(checked.stdout)
+                self.assertEqual(new['parent_index_sha256'], receipt['index_sha256'])
+                self.assertEqual(new['point_count'], 6)
+                self.assertEqual(new['added_requests'][0]['request_id'], record['request_id'])
+                self.assertEqual((workspace / 'collection/collection-index.json').read_bytes(), before_index)
                 page = request('detail', {'observation': 'fault/half'})
                 self.assertIn('Generated detail publication', page)
                 path = re.search(r'href="([^"]+/index.html)"', page)[1]
@@ -1178,7 +1209,7 @@ class InstalledAdapterTests(unittest.TestCase):
             points = json.loads(run(sweep_command))['points']
             self.assertEqual([point['id'] for point in points], ['unit', 'half'])
             self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
-            for mode in ('build', 'validate', 'query', 'publish', 'compare', 'prepare_query', 'query_index', 'detail', 'serve'):
+            for mode in ('build', 'validate', 'query', 'publish', 'compare', 'prepare_query', 'query_index', 'detail', 'serve', 'extend', 'validate_epoch'):
                 self.assertIn('documentation collection_' + mode, workflows)
             collection_command = [launcher, 'documentation', 'collection_build']
             preview = run([*collection_command, '--dry-run', 'catalog.json', '--',
