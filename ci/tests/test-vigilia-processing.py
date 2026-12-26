@@ -1445,7 +1445,7 @@ class PublicationTests(unittest.TestCase):
         def exercise(browser):
             table = browser.locator('table[data-vigilia-csv]').first
             controls = browser.get_by_role('group', name='Table presentation controls').first
-            controls.get_by_label('Sort by').select_option('0')
+            controls.get_by_role('combobox', name='Sort by', exact=True).select_option('0')
             self.assertEqual(table.locator('tr').nth(1).locator('td').first.inner_text(), '-3')
             controls.get_by_label('Filter rows').fill('gamma')
             self.assertEqual(table.locator('tr:visible').count(), 2)
@@ -1515,13 +1515,13 @@ class PublicationTests(unittest.TestCase):
             controls = pair.get_by_role('group', name='Table presentation controls').first
             self.assertEqual(controls.get_by_label('Filter rows').input_value(), 'gamma')
             self.assertEqual(table.locator('tr:visible').count(), 2)
-            self.assertEqual(controls.get_by_label('Sort by').input_value(), '0')
-            self.assertEqual(controls.get_by_label('Order').input_value(), '-1')
+            self.assertEqual(controls.get_by_role('combobox', name='Sort by', exact=True).input_value(), '0')
+            self.assertEqual(controls.get_by_role('combobox', name='Sort order', exact=True).input_value(), '-1')
             controls.get_by_label('Filter rows').fill('')
-            controls.get_by_label('Order').select_option('1')
+            controls.get_by_role('combobox', name='Sort order', exact=True).select_option('1')
             controls.get_by_role('button', name='Reset table').click()
             self.assertEqual(controls.get_by_label('Filter rows').input_value(), 'gamma')
-            self.assertEqual(controls.get_by_label('Order').input_value(), '-1')
+            self.assertEqual(controls.get_by_role('combobox', name='Sort order', exact=True).input_value(), '-1')
             panel = pair.locator('xpath=following-sibling::details[contains(@class, "interactive-plot")][1]')
             self.assertTrue(panel.evaluate('panel => panel.open'))
             self.assertEqual(panel.locator('polyline').count(), 2)

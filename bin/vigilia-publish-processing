@@ -93,9 +93,12 @@ INTERACTIVE_SCRIPT = r'''(() => {
     const filter = element('input');
     filter.type = 'search';
     const column = element('select');
+    // Keep accessible names independent of the text of the select options.
+    column.setAttribute('aria-label', 'Sort by');
     column.append(new Option('Original row order', '-1'));
     header.forEach((name, i) => column.append(new Option(name || `Column ${i+1}`, String(i))));
     const direction = element('select');
+    direction.setAttribute('aria-label', 'Sort order');
     direction.append(new Option('Ascending', '1'), new Option('Descending', '-1'));
     const count = element('span');
     count.setAttribute('aria-live', 'polite');
@@ -126,7 +129,7 @@ INTERACTIVE_SCRIPT = r'''(() => {
     filter.addEventListener('input', update);
     column.addEventListener('change', update);
     direction.addEventListener('change', update);
-    controls.append(field('Filter rows', filter), field('Sort by', column), field('Order', direction),
+    controls.append(field('Filter rows', filter), field('Sort by', column), field('Sort order', direction),
       button('Reset table', reset), count);
     table.closest('.scroll').before(controls);
     reset();

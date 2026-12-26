@@ -473,13 +473,15 @@ python -m pip install playwright
 python -m playwright install --with-deps chromium
 ```
 
-From the repository root, use the same Python environment for the optional DOM
-checks. Unset the executable override to select Playwright's own browser:
+From the repository root, invoke the dedicated virtual environment's Python
+directly for the optional DOM checks. This works even after `deactivate`;
+using the system Python instead can cause `ModuleNotFoundError: playwright`.
+Unset the executable override to select Playwright's own browser:
 
 ```bash
 unset WV_PUBLICATION_CHROMIUM
 WV_PUBLICATION_BROWSER=1 \
-    python3 ci/tests/test-vigilia-processing.py \
+    "$HOME/.venvs/vigilia-browser/bin/python" ci/tests/test-vigilia-processing.py \
     PublicationTests.test_interactive_tables_curves_and_static_fallback \
     PublicationTests.test_typed_presentation_defaults_and_reset \
     PublicationTests.test_portable_media_assets_relocate_and_package
