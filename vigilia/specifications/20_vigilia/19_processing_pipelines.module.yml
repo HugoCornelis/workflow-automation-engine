@@ -23,6 +23,9 @@ documentation:
     exact consumed benchmarks, missing/failed outputs and safe bounded previews.
     Validate typed processing parameters, literal argument bindings, selection,
     retained reference/observed values and read-only publication.
+    Verify typed application parameters before local command startup, literal
+    argv, failure refusal, selected declarations and native application evidence
+    links; ensure reference derivation does not claim application execution.
 command_definitions:
   - description: Verify reusable processing utilities and legacy comparison boundaries
     command: python3 ci/tests/test-vigilia-process-utilities.py

@@ -67,6 +67,81 @@ def number(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
+def validate_parameter_entry(name, entry):
+    def text(value):
+        return isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f]", value)
+
+    def numeric(value, kind):
+        return (type(value) is int and abs(value) <= 9007199254740991
+                if kind == "integer" else number(value))
+
+    require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name) and isinstance(entry, dict),
+            "invalid parameter identity")
+    required = {"type", "value", "argument", "bindings"}
+    require(required <= set(entry) <= required | {"minimum", "maximum", "choices", "unit", "description"},
+            "invalid parameter fields")
+    kind, value, arg = (entry[key] for key in ("type", "value", "argument"))
+    require(kind in ("integer", "number", "boolean", "string", "enum") and text(arg),
+            "invalid typed parameter")
+    for field in ("unit", "description"):
+        require(field not in entry or text(entry[field]), "invalid parameter metadata")
+    if kind in ("integer", "number"):
+        require(numeric(value, kind), "invalid numeric parameter value")
+        require(re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", arg)
+                and numeric(json.loads(arg), kind) and json.loads(arg) == value,
+                "numeric parameter argument disagrees with value")
+        for field in ("minimum", "maximum"):
+            if field in entry:
+                bound = entry[field]
+                require(numeric(bound, kind) and (bound <= value if field == "minimum" else value <= bound),
+                        "parameter value violates bounds")
+    else:
+        require(not ({"minimum", "maximum"} & set(entry)), "nonnumeric parameter has bounds")
+        if kind == "boolean":
+            require(type(value) is bool and arg == ("true" if value else "false"),
+                    "boolean parameter argument disagrees with value")
+        else:
+            require(text(value) and arg == value, "text parameter argument disagrees with value")
+    if kind == "enum":
+        choices = entry.get("choices")
+        require(isinstance(choices, list) and bool(choices) and all(text(c) for c in choices)
+                and len(set(choices)) == len(choices) and value in choices, "invalid parameter choices")
+    else:
+        require("choices" not in entry, "non-enum parameter has choices")
+
+    return arg
+
+
+def validate_application_execution(execution):
+    """Check literal argv bindings, not the application's interpretation."""
+    require(isinstance(execution, dict)
+            and set(execution) == {"schema_version", "argv", "parameters", "transport", "status"}
+            and type(execution["schema_version"]) is int and execution["schema_version"] == 1
+            and execution["transport"] == "local-expect" and execution["status"] == "spawned",
+            "invalid application execution record")
+    argv = execution["argv"]
+    require(isinstance(argv, list) and len(argv) >= 2
+            and all(isinstance(arg, str) and not re.search(r"[\x00-\x1f\x7f]", arg) for arg in argv)
+            and re.fullmatch(r"[A-Za-z0-9_/.][A-Za-z0-9_/.+-]*", argv[0]),
+            "invalid application argv")
+    parameters = execution["parameters"]
+    require(isinstance(parameters, dict) and set(parameters) == {"application"}
+            and isinstance(parameters["application"], dict) and bool(parameters["application"]),
+            "invalid application parameter namespace")
+    seen = set()
+    for name, entry in parameters["application"].items():
+        arg = validate_parameter_entry(name, entry)
+        bindings = entry["bindings"]
+        require(isinstance(bindings, list) and bool(bindings), "unused application parameter")
+        for binding in bindings:
+            require(isinstance(binding, dict) and set(binding) == {"argv_index"},
+                    "invalid application binding")
+            index = binding["argv_index"]
+            require(type(index) is int and 1 <= index < len(argv) and index not in seen
+                    and argv[index] == arg, "application binding disagrees with recorded argv")
+            seen.add(index)
+
+
 def validate_parameters(journal):
     """Validate opt-in typed values against the recorded, expanded argv.
 
@@ -86,47 +161,8 @@ def validate_parameters(journal):
         by_operation.setdefault((step["kind"], step["name"]), []).append(step)
     seen_slots = set()
 
-    def text(value):
-        return isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f]", value)
-
-    def numeric(value, kind):
-        return (type(value) is int and abs(value) <= 9007199254740991
-                if kind == "integer" else number(value))
-
     for name, entry in entries.items():
-        require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name) and isinstance(entry, dict),
-                "invalid processing parameter identity")
-        required = {"type", "value", "argument", "bindings"}
-        require(required <= set(entry) <= required | {"minimum", "maximum", "choices", "unit", "description"},
-                "invalid processing parameter fields")
-        kind, value, arg = (entry[key] for key in ("type", "value", "argument"))
-        require(kind in ("integer", "number", "boolean", "string", "enum") and text(arg),
-                "invalid typed processing parameter")
-        for field in ("unit", "description"):
-            require(field not in entry or text(entry[field]), "invalid parameter metadata")
-        if kind in ("integer", "number"):
-            require(numeric(value, kind), "invalid numeric parameter value")
-            require(re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", arg)
-                    and numeric(json.loads(arg), kind) and json.loads(arg) == value,
-                    "numeric parameter argument disagrees with value")
-            for field in ("minimum", "maximum"):
-                if field in entry:
-                    bound = entry[field]
-                    require(numeric(bound, kind) and (bound <= value if field == "minimum" else value <= bound),
-                            "parameter value violates bounds")
-        else:
-            require(not ({"minimum", "maximum"} & set(entry)), "nonnumeric parameter has bounds")
-            if kind == "boolean":
-                require(type(value) is bool and arg == ("true" if value else "false"),
-                        "boolean parameter argument disagrees with value")
-            else:
-                require(text(value) and arg == value, "text parameter argument disagrees with value")
-        if kind == "enum":
-            choices = entry.get("choices")
-            require(isinstance(choices, list) and bool(choices) and all(text(c) for c in choices)
-                    and len(set(choices)) == len(choices) and value in choices, "invalid parameter choices")
-        else:
-            require("choices" not in entry, "non-enum parameter has choices")
+        arg = validate_parameter_entry(name, entry)
 
         bindings = entry["bindings"]
         require(isinstance(bindings, list) and bool(bindings), "unused processing parameter")
@@ -267,6 +303,9 @@ def validate_record(base, path, *, require_snapshots=False):
         require(bool(comparisons) and ("failed" in comparisons) == (status == "failed"),
                 "case verdict disagrees with comparisons")
     validate_parameters(journal)
+    if "application_execution" in journal:
+        require(mode == "observed", "reference must not claim application execution")
+        validate_application_execution(journal["application_execution"])
     records = journal.get("records")
     require(isinstance(records, dict) and set(records) <= {"artifacts", "comparisons"}, "invalid processing record links")
     require(status not in ("passed", "completed") or "artifacts" in records, "missing completed artifact index")
@@ -318,6 +357,10 @@ def validate_report(directory, *, require_snapshots=False):
     with safe_path(directory, "results.jsonl").open(encoding="utf-8") as source:
         for line in source:
             entry = parse(line)
+            if "application_execution" in entry:
+                require(entry.get("kind") == "test" and entry.get("status") in ("passed", "failed", "error"),
+                        "application execution attached to non-runtime event")
+                validate_application_execution(entry["application_execution"])
             if "processing_provenance" not in entry:
                 continue
             relative = entry["processing_provenance"]
@@ -331,6 +374,8 @@ def validate_report(directory, *, require_snapshots=False):
                     and record.get("run_id") == run["run_id"] == entry.get("run_id")
                     and entry.get("kind") == "test" and record.get("assertion_id") == entry.get("id")
                     and record["status"] == entry.get("status"), "native assertion/provenance identity or outcome mismatch")
+            require(record.get("application_execution") == entry.get("application_execution"),
+                    "native assertion/application execution mismatch")
             seen.add(relative)
             summary["cases"] += 1
             for key in ("files", "digest_only_inputs", "steps"):

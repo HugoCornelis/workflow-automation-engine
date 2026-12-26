@@ -180,7 +180,7 @@ options:
     --show-domains               Show the processing domains of selected test specifications.
     --show-images                Show the docker images and containers that are referenced by the test harnesses.
     --show-modules               Show the selected test modules and their descriptions.
-    --show-parameters            Show typed processing parameters of selected test specifications.
+    --show-parameters            Show typed parameters of selected test specifications.
     --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
     --tag-query                  Boolean tag expression: NOT, AND, OR and parentheses (cannot be combined with --tags).
     --timeout-multiplier         Multiply all timeout values with this constant.
@@ -3702,6 +3702,14 @@ sub cd_construct_command_line
 
     my $command_prefix = shift;
 
+    if (Neurospaces::Tester::Processing::has_application_parameters($command_definition))
+    {
+        die "application parameters do not support harness prefixes\n"
+            if ref($command_prefix) eq 'ARRAY' && @$command_prefix;
+        return Neurospaces::Tester::Processing::application_command_line(
+            Neurospaces::Tester::Processing::application_plan($command_definition));
+    }
+
     # if we have a command_prefix
 
     if (defined $command_prefix
@@ -3929,11 +3937,10 @@ sub close_pending
 	#t neurospaces uses readline, not sure needs investigation,
 	#t perhaps.
 
-	$global_exp->hard_close();
-
-	$global_exp = undef;
-
-	$global_running_command_definition = undef;
+	my $pending = $global_exp;
+        $global_exp = undef;
+        $global_running_command_definition = undef;
+        $pending->hard_close();
     }
 }
 
@@ -4107,7 +4114,17 @@ sub spawn_new
 
     # apply the execution prefix from the harnessing clauses
 
-    my $command_line = $execution_context->ec_construct_command_line($command_definition);
+    my $plan = $execution_context->{application_plan};
+    my $command_line;
+    if ($plan)
+    {
+        $command_line = Neurospaces::Tester::Processing::application_command_line($plan);
+        $execution_context->{last_command_line} = $command_line;
+    }
+    else
+    {
+        $command_line = $execution_context->ec_construct_command_line($command_definition);
+    }
 
     if (defined $option_debugging
 	and $option_debugging eq 'spawn_new')
@@ -4131,7 +4148,8 @@ sub spawn_new
 
 	# remember to spawn a new command
 
-	my $spawn_new = !$global_exp || !$command_definition->{recycle};
+	my $spawn_new = !$global_exp || !$command_definition->{recycle}
+            || ($global_running_command_definition && $global_running_command_definition->{typed_application});
 
 	# if the command can be executed
 
@@ -4211,6 +4229,13 @@ sub spawn_new
 		    # set the running_command_definition
 
 		    $global_running_command_definition = $command_line;
+                    if ($plan)
+                    {
+                        $global_running_command_definition->{typed_application} = 1;
+                        $execution_context->{application_execution} = {
+                            %$plan, transport => 'local-expect', status => 'spawned',
+                        };
+                    }
 
 		    $reporter->report_message("message_command", "Executing '$command_line->{original_command}'");
 
@@ -4222,6 +4247,12 @@ sub spawn_new
 
 		    $global_previous_command_side_effects = 0;
 		}
+                elsif ($plan)
+                {
+                    eval { $global_exp->hard_close(); };
+                    $global_exp = undef;
+                    $execution_context->{application_start_error} = "cannot execute $command";
+                }
 		else
 		{
 		    my $module_definition = $execution_context->get_module_definition();
@@ -4744,13 +4775,17 @@ sub ct_run_complete
 
     # run the test executor which will run the command_test
 
-    my $execution_result = $executor->ex_ct_run($command_test);
+    my $application_error = $executor->ex_supports_runtime_assertions()
+        && $execution_context->{application_start_error};
+    my $execution_result = $application_error
+        ? { error => $application_error, application_error => 1 }
+        : $executor->ex_ct_run($command_test);
 
     $execution_result ||= {};
 
     # Runtime assertions apply only to executors that run the command.
 
-    if ($executor->ex_supports_runtime_assertions())
+    if ($executor->ex_supports_runtime_assertions() && !$application_error)
     {
 	$execution_result
 	    = $command_test->check_exit_code($executor, $execution_result);
@@ -4770,7 +4805,7 @@ sub ct_run_complete
     my $error = $execution_result->{error};
     my $status = $error
         ? ((!$executor->ex_supports_runtime_assertions() || $execution_result->{read_error}
-            || $execution_result->{processing_error}) ? 'error' : 'failed')
+            || $execution_result->{processing_error} || $execution_result->{application_error}) ? 'error' : 'failed')
         : 'passed';
 
     if ($error)
@@ -4837,6 +4872,8 @@ sub ct_run_complete
             duration => Time::HiRes::time() - $result_started,
             ($error ? (error => "$error") : ()),
         };
+        $properties->{application_execution} = $execution_context->{application_execution}
+            if $execution_context->{application_execution};
         $properties->{processing_provenance} = $execution_result->{processing_provenance}
             if defined $execution_result->{processing_provenance};
         for my $field (qw(expected_exit_code actual_exit_code exit_signal))
@@ -9351,7 +9388,31 @@ sub ex_cd_start
 
     my $command_definition = $execution_context->get_command_definition();
 
-    $command_definition->cd_start($self);
+    delete @{$execution_context}{qw(application_plan application_execution application_start_error)};
+    if (Neurospaces::Tester::Processing::has_application_parameters($command_definition))
+    {
+        local $SIG{'__DIE__'} = undef;
+        $execution_context->{last_command_line} = {};
+        my $ok = eval {
+            my $plan = Neurospaces::Tester::Processing::application_plan($command_definition);
+            die "application parameters require local execution without an active harness or --trace\n"
+                if $execution_context->harness_current() || $option_trace;
+            $execution_context->{application_plan} = $plan;
+            $command_definition->cd_start($self);
+            1;
+        };
+        unless ($ok && $execution_context->{application_execution})
+        {
+            $execution_context->{application_start_error} ||= $@ || 'application startup did not complete';
+            eval { Heterarch::Test::CommandDefinition::Interactive::close_pending(); };
+            $self->{expect_object} = undef;
+            return;
+        }
+    }
+    else
+    {
+        $command_definition->cd_start($self);
+    }
 
     # process the command_definition specific clauses
 
@@ -11773,7 +11834,9 @@ sub _output_html_command_definition_command_arguments
 
 	my $arguments = $command_line->{arguments} || [];
 
-	$command_string = join ' ', grep { defined $_ and $_ ne '' } ($command, @$arguments);
+	$command_string = Neurospaces::Tester::Processing::has_application_parameters($command_definition)
+            ? $command_line->{original_command}
+            : join(' ', grep { defined $_ and $_ ne '' } ($command, @$arguments));
     };
 
     if (!$command_string)
@@ -13093,7 +13156,8 @@ sub _output_latex_command_definition_command_arguments
 
     my $command = $command_line->{command};
 
-    my $command_string = join ' ', $command, @$arguments;
+    my $command_string = Neurospaces::Tester::Processing::has_application_parameters($command_definition)
+        ? $command_line->{original_command} : join(' ', $command, @$arguments);
 
     if ($cd_1)
     {
@@ -14653,7 +14717,8 @@ sub ex_cd_start
 
 	my $command = $command_line->{command};
 
-	my $command_string = $command . ' ' . join ' ', @ { $arguments || [] };
+	my $command_string = Neurospaces::Tester::Processing::has_application_parameters($command_definition)
+            ? $command_line->{original_command} : $command . ' ' . join(' ', @{$arguments || []});
 
 	my $context_path = $execution_context->get_context_path();
 
@@ -15075,18 +15140,51 @@ package Heterarch::Test::Output::Formatter::Parameters;
 # typed JSON booleans to the native YAML report.
 our @ISA = ("Heterarch::Test::Output::Formatter::Domains");
 
+sub ex_ct_run
+{
+    my ($self, $command_test) = @_;
+    my $context = $self->{execution_context};
+    my $command = $context->get_command_definition();
+    if (Neurospaces::Tester::Processing::has_application_parameters($command))
+    {
+        local $SIG{'__DIE__'} = undef;
+        my $plan = eval { Neurospaces::Tester::Processing::application_plan($command) };
+        unless ($plan)
+        {
+            $self->{processing_selection_error} = 1;
+            return {error => "application parameter inspection: $@"};
+        }
+        my $module = $context->get_module_definition();
+        my $ordinal = 0;
+        for my $candidate (@{$module->{command_definitions} || []})
+        {
+            ++$ordinal;
+            last if $candidate == $command;
+        }
+        my $path = $command->{command_definition_path} // sprintf('command-%04d', $ordinal);
+        $self->{application_commands}->{$module->{name}."\0".$path} = {
+            module => $module->{name}, command_definition_path => $path, %$plan,
+        };
+    }
+    return $self->SUPER::ex_ct_run($command_test);
+}
+
 sub ex_terminate
 {
     my ($self) = @_;
     my @cases = map { +{case => $_, parameters => $self->{parameter_cases}->{$_}} }
         sort keys %{$self->{parameter_cases} || {}};
+    my @commands = map { $self->{application_commands}->{$_} }
+        sort keys %{$self->{application_commands} || {}};
     my $path = "$global_config->{reporting_directory}/processing-parameters.json";
     if (!$self->{processing_selection_error})
     {
-        Neurospaces::Tester::Processing::write_index($path, {schema_version => 1, cases => \@cases});
+        Neurospaces::Tester::Processing::write_index($path, {schema_version => 1, cases => \@cases, commands => \@commands});
         my $json = JSON::PP->new->canonical->ascii->pretty;
         $self->{execution_context}->{reporter}->report_message_info_no_rulers(
             'message_info', "Processing parameters:\n" . (@cases ? $json->encode(\@cases) : '(none)'));
+        $self->{execution_context}->{reporter}->report_message_info_no_rulers(
+            'message_info', "Application parameters:\n" . (@commands ? $json->encode(\@commands) : '(none)'));
     }
     elsif (-e $path || -l $path)
     {
@@ -19124,6 +19222,7 @@ sub _ct_conversion_verify
     Neurospaces::Tester::Processing::provenance_begin(base => $workdir,
         path => 'processing-provenance.json', mode => 'observed', case => $mirror,
         policy => $conversion->{provenance}, parameters => $object->{parameters},
+        application_execution => $execution_context->{application_execution},
         run_id => ($global_result_recorder ? $global_result_recorder->run_id() : undef),
         assertion_id => ($global_result_recorder ? $global_result_recorder->identity_for($command_test)->{id} : undef));
 

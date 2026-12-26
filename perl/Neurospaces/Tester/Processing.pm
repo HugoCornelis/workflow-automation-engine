@@ -48,8 +48,9 @@ sub _parameter_number {
 }
 
 sub _parameter_declaration {
-    my ($name, $spec) = @_;
-    my $where = "parameter processing.$name";
+    my ($name, $spec, $namespace) = @_;
+    $namespace //= "processing";
+    my $where = "parameter $namespace.$name";
     die "$where must be a mapping\n" unless ref($spec) eq 'HASH';
     my %allowed = map { $_ => 1 } qw(type default minimum maximum choices unit description);
     die "$where has an unknown field\n" if grep { !$allowed{$_} } keys %$spec;
@@ -100,6 +101,62 @@ sub _parameter_declaration {
     $entry{value} = $value;
     $entry{argument} = join('', $argument);
     return \%entry;
+}
+
+# Command-definition scope is deliberately independent of conversion scope.
+# Return a fresh plan, never modify the YAML specification.
+sub has_application_parameters {
+    my ($command) = @_;
+    return exists($command->{parameters})
+        || (ref($command->{arguments}) eq 'ARRAY'
+            && grep { ref($_) eq 'HASH' && exists($_->{parameter}) } @{$command->{arguments}});
+}
+
+sub application_plan {
+    my ($command) = @_;
+    return undef unless has_application_parameters($command);
+    my $declared = $command->{parameters};
+    die "command.parameters must contain only a nonempty application namespace\n"
+        unless ref($declared) eq 'HASH' && keys(%$declared) == 1
+            && ref($declared->{application}) eq 'HASH' && keys %{$declared->{application}};
+    die "application parameters require a direct local executable, without class, recycling or command_user\n"
+        if exists($command->{class}) || $command->{recycle} || exists($command->{command_user})
+            || !defined($command->{command}) || ref($command->{command})
+            || $command->{command} !~ /\A[A-Za-z0-9_\/.][A-Za-z0-9_\/.+-]*\z/;
+    die "application parameters require an arguments list\n"
+        unless ref($command->{arguments}) eq 'ARRAY';
+    my %parameters;
+    for my $name (sort keys %{$declared->{application}}) {
+        die "invalid application parameter name '$name'\n" unless $name =~ /\A[A-Za-z][A-Za-z0-9_-]*\z/;
+        $parameters{$name} = _parameter_declaration($name, $declared->{application}{$name}, 'application');
+    }
+    my @argv = (_parameter_text($command->{command}, 'application executable'));
+    for my $arg (@{$command->{arguments}}) {
+        if (ref($arg) eq 'HASH') {
+            die "application binding must contain only parameter: application.NAME\n"
+                unless keys(%$arg) == 1 && defined($arg->{parameter}) && !ref($arg->{parameter})
+                    && $arg->{parameter} =~ /\Aapplication\.([A-Za-z][A-Za-z0-9_-]*)\z/;
+            my $name = $1;
+            my $entry = $parameters{$name} or die "unknown application parameter '$name'\n";
+            push @{$entry->{bindings}}, {argv_index => scalar(@argv)};
+            push @argv, $entry->{argument};
+        } else {
+            push @argv, _parameter_text($arg, 'application argument');
+        }
+    }
+    for my $name (sort keys %parameters) {
+        die "unused application parameter '$name'\n" unless @{$parameters{$name}{bindings}};
+    }
+    return {schema_version => 1, argv => \@argv, parameters => {application => \%parameters}};
+}
+
+# Display only; never execute the formatted line.
+sub application_command_line {
+    my ($plan) = @_;
+    my ($command, @arguments) = @{$plan->{argv}};
+    my @quoted = map { my $s = $_; $s =~ s/'/'"'"'/g; "'$s'" } @{$plan->{argv}};
+    return {command => $command, arguments => \@arguments, command_prefix => [],
+        original_command => join(' ', @quoted)};
 }
 
 sub bind_parameters {
@@ -540,6 +597,8 @@ sub provenance_begin {
             run_id => $args{run_id}, assertion_id => $args{assertion_id},
             ($reference_source ? (source_revision => $reference_source) : ()),
             ($args{parameters} ? (parameters => $args{parameters}) : ()),
+            ($args{application_execution} && $args{mode} eq 'observed'
+                ? (application_execution => $args{application_execution}) : ()),
             external_inputs => $retention, status => 'running',
             started_at_epoch => Time::HiRes::time(), working_directory => Cwd::getcwd(), steps => [], records => {}, declared_inputs => {}, declared_input_paths => $declared },
         declared_paths => $declared };

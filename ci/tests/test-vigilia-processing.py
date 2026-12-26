@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""D0–D9a: exercise production processing, artifact identities and assertion lifecycle."""
+"""D0–D9b: exercise production processing, artifact identities and assertion lifecycle."""
 
 import json
 import os
@@ -52,6 +52,10 @@ my $global_result_recorder;
 my $global_test_report = {global => {test_counters => {current => {command_test => 0}}}};
 my $global_previous_command_side_effects = 0;
 my $option_verbose = 0;
+my $option_trace;
+my $option_debugging;
+my $global_exp;
+my $global_running_command_definition;
 package Utilities;
 sub yaml_dump_file {
     open my $fh, '>', $_[0] or die $!;
@@ -93,16 +97,42 @@ sub ec_end {
 package Executor;
 sub ex_supports_runtime_assertions { $_[0]->{runtime} }
 sub ex_ct_run { $_[0]->{direct} || {} }
+package Context;
+sub harness_current { $_[0]->{harness} }
+package Heterarch::Test::CommandDefinition::Interactive;
+sub data_comparator { 0 }
+sub process_clauses {}
+''' + function('close_pending') + function('spawn_new') + function('cd_start') + r'''
+package Executor;
+''' + function('ex_cd_start') + r'''
+package Expect;
+BEGIN { $INC{'Expect.pm'} = 1 }
+sub new { bless {}, shift }
+sub raw_pty {}
+sub log_stdout {}
+sub hard_close {}
+# Substitute only Expect's transport in the dependency-light driver.
+# Execute real argument vectors, never shell strings.
+sub spawn {
+    my ($self, $command, @args) = @_;
+    return undef if $ENV{WV_TEST_SPAWN_REFUSAL};
+    my $rc = system {$command} $command, @args;
+    return $rc == 0 ? $self : undef;
+}
 package main;
 my $data = JSON::PP::decode_json(do { local $/; <STDIN> });
 $global_config = $data->{config};
 my $test = bless $data->{test}, 'Heterarch::Test::CommandTest';
 my $command = {description => 'produce artifact', command => 'fixture', command_tests => [$test]};
+if ($data->{application}) {
+    $command = bless {%$command, %{$data->{application}}}, 'Heterarch::Test::CommandDefinition::Interactive';
+}
 my $module = bless {name => 'case.module.yml', command_definitions => [$command]}, 'Module';
 my $reporter = bless {errors => [], completed => 0}, 'Reporter';
 my $context = bless {module => $module, command => $command, reporter => $reporter,
     last_command_line => {}, runtime => $data->{runtime}, ended => 0}, 'Context';
-my $executor = bless {runtime => $data->{runtime}, direct => $data->{direct}}, 'Executor';
+my $executor = bless {runtime => $data->{runtime}, direct => $data->{direct}, execution_context => $context}, 'Executor';
+$context->{harness} = $data->{harness};
 if ($data->{derive}) {
     my ($object, $error) = _resolve_conversion_object($test->{conversion});
     die $error if $error;
@@ -114,6 +144,7 @@ if ($data->{derive}) {
 }
 $global_result_recorder = Neurospaces::Tester::ResultRecorder->new(directory => $global_config->{reporting_directory});
 $global_result_recorder->register_definitions([$module]);
+$executor->ex_cd_start() if $data->{application} && $data->{runtime};
 $test->ct_run_complete($context, $executor);
 $global_result_recorder->close();
 my $rc = @{$reporter->{errors}} ? 1 : 0;
@@ -176,10 +207,11 @@ class Fixture:
         (self.specs / 'case.module.yml').write_text('---\n' + json.dumps(spec) + '\n')
         (self.base / 'application-source').write_bytes(self.observed.read_bytes() if self.observed.exists() else b'expected\n')
 
-    def offline(self, derive=False, runtime=True, direct=None):
+    def offline(self, derive=False, runtime=True, direct=None, application=None, harness=False):
         data = {'test': self.test, 'config': {'tests_directory': str(self.specs),
                 'reporting_directory': str(self.report)}, 'base': str(self.base),
-                'derive': derive, 'runtime': runtime, 'direct': direct}
+                'derive': derive, 'runtime': runtime, 'direct': direct,
+                'application': application, 'harness': harness}
         p = run(['perl', '-I' + str(ROOT / 'perl'), '-e', DRIVER], env=self.env, data=json.dumps(data))
         if p.returncode:
             raise AssertionError(p.stderr + p.stdout)
@@ -878,27 +910,35 @@ sub ex_cd_start { die 'unexpected runtime command startup' }
 package ParameterReporter;
 sub report_message_info_no_rulers { print $_[2] }
 package ParameterContext;
-sub get_module_definition { return {name => 'example.module.yml'} }
+sub get_module_definition { return {name => 'example.module.yml', command_definitions => [$_[0]->{command}]} }
+sub get_command_definition { return $_[0]->{command} }
 package main;
 my $obj = bless { execution_context => bless({reporter => bless({}, 'ParameterReporter')}, 'ParameterContext') },
     'Heterarch::Test::Output::Formatter::Parameters';
 $obj->ex_cd_start();
-my $conversion = JSON::PP::decode_json(do { local $/; <STDIN> });
-my $result = $obj->ex_ct_run({name => 'selected', conversion => $conversion});
+my $input = JSON::PP::decode_json(do { local $/; <STDIN> });
+$obj->{execution_context}->{command} = $input->{application};
+my $result = $obj->ex_ct_run({name => 'selected', conversion => $input->{conversion}});
+$obj->ex_ct_run({name => 'second-assertion'}) unless $result->{error};
 $obj->ex_terminate();
 if ($result->{error}) { print STDERR $result->{error}; exit 1 }
 '''
         with tempfile.TemporaryDirectory() as work:
             f = Fixture(Path(work)); c, _ = self.configure(f)
+            command, expected = ApplicationParameterTests.configure(f)
             manifest = f.base / 'processing-parameters.json'
             def invoke():
-                return run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], env=f.env, data=json.dumps(c))
+                return run(['perl', '-I' + str(ROOT / 'perl'), '-e', driver], env=f.env, data=json.dumps({'conversion': c, 'application': command}))
             p = invoke()
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             data = json.loads(manifest.read_text())
             self.assertEqual(data['schema_version'], 1)
             case, = data['cases']
             self.assertEqual(case['case'], 'example.module/selected')
+            application, = data['commands']
+            self.assertEqual(application['command_definition_path'], 'command-0001')
+            self.assertEqual(application['argv'], [command['command'], *expected])
+            self.assertFalse((f.base / 'app-argv').exists())
             self.assertIs(case['parameters']['processing']['enabled']['value'], False)
             self.assertFalse(f.marker.exists())
             self.assertFalse((f.base / 'derived-and-generated').exists())
@@ -907,6 +947,14 @@ if ($result->{error}) { print STDERR $result->{error}; exit 1 }
             self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
             self.assertFalse(manifest.exists())
             self.assertFalse(f.marker.exists())
+
+            c['parameters']['processing']['count']['default'] = 4
+            self.assertEqual(invoke().returncode, 0)
+            command['parameters']['application']['amplitude']['default'] = 999
+            p = invoke()
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertFalse(manifest.exists())
+            self.assertFalse((f.base / 'app-argv').exists())
 
 
 class ProvenanceTests(unittest.TestCase):
@@ -1068,6 +1116,88 @@ class ProvenanceTests(unittest.TestCase):
         self.invoke(self.f.report, succeeds=False)
 
 
+class ApplicationParameterTests(unittest.TestCase):
+    @staticmethod
+    def configure(f):
+        f.executable('application-argv', '#!/usr/bin/env python3\n'
+                     'import json, os, sys\n'
+                     'from pathlib import Path\n'
+                     'Path(os.environ["VIGILIA_PROCESSING_ROOT"], "app-argv").write_text(json.dumps(sys.argv[1:]))\n')
+        literal = "two words ' \" $(touch NEVER-CREATED); * {output}"
+        params = {
+            'amplitude': {'type': 'number', 'default': 1.25, 'minimum': 0, 'maximum': 10},
+            'enabled': {'type': 'boolean', 'default': False},
+            'label': {'type': 'string', 'default': literal},
+            'empty': {'type': 'string', 'default': ''},
+            'mode': {'type': 'enum', 'default': 'fast', 'choices': ['fast', 'slow']},
+        }
+        command = {'command': str(f.base / 'application-argv'),
+                   'arguments': ['--amplitude', {'parameter': 'application.amplitude'},
+                                 *[{'parameter': 'application.' + name} for name in ('enabled', 'label', 'empty', 'mode', 'label')]],
+                   'parameters': {'application': params}}
+        return command, ['--amplitude', '1.25', 'false', literal, '', 'fast', literal]
+
+    def test_application_argv_and_provenance(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); command, expected = self.configure(f)
+            f.offline(derive=True, application=command)
+            self.assertFalse((f.base / 'app-argv').exists())
+            reference, = (f.base / 'derived-and-generated').rglob('processing-provenance.json')
+            self.assertNotIn('application_execution', json.loads(reference.read_text()))
+            f.offline(application=command)
+            record, = f.journal()
+            self.assertEqual(record['status'], 'passed')
+            execution = record['application_execution']
+            self.assertEqual(execution['argv'], [command['command'], *expected])
+            self.assertEqual(json.loads((f.base / 'app-argv').read_text()), expected)
+            self.assertIs(execution['parameters']['application']['enabled']['value'], False)
+            self.assertEqual(execution['parameters']['application']['label']['bindings'],
+                             [{'argv_index': 4}, {'argv_index': 7}])
+            provenance, = f.report.rglob('processing-provenance.json')
+            self.assertEqual(json.loads(provenance.read_text())['application_execution'], execution)
+            for tool, target in [('vigilia-validate-processing', f.report),
+                                 ('vigilia-validate-run-metadata', f.report / 'run.json')]:
+                p = run([ROOT / 'bin' / tool, target])
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            # Even internally self-consistent changes in only one record
+            # must be refused by the native assertion/provenance link.
+            data = json.loads(provenance.read_text())
+            data['application_execution']['argv'][1] = '--other-option'
+            provenance.write_text(json.dumps(data))
+            p = run([ROOT / 'bin/vigilia-validate-processing', f.report])
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            execution['argv'][2] = '999'
+            (f.report / 'results.jsonl').write_text(json.dumps(record) + '\n')
+            p = run([ROOT / 'bin/vigilia-validate-run-metadata', f.report / 'run.json'])
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_invalid_or_failed_start_never_credits_assertion(self):
+        for fault in ('bounds', 'namespace', 'unknown', 'unused', 'recycle', 'shell-string',
+                      'class', 'command_user', 'harness', 'spawn'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                f = Fixture(Path(work)); command, _ = self.configure(f)
+                if fault == 'bounds':
+                    command['parameters']['application']['amplitude']['default'] = 99
+                elif fault == 'namespace':
+                    command['parameters']['processing'] = {}
+                elif fault == 'unknown':
+                    command['arguments'].append({'parameter': 'application.missing'})
+                elif fault == 'unused':
+                    command['parameters']['application']['unused'] = {'type': 'integer', 'default': 1}
+                elif fault == 'shell-string':
+                    command['command'] += ' extra'
+                elif fault in ('recycle', 'class', 'command_user'):
+                    command[fault] = 'yes'
+                elif fault == 'spawn':
+                    f.env['WV_TEST_SPAWN_REFUSAL'] = '1'
+                f.offline(application=command, harness=fault == 'harness')
+                record, = f.journal()
+                self.assertEqual(record['status'], 'error')
+                self.assertNotIn('application_execution', record)
+                self.assertFalse((f.base / 'app-argv').exists())
+                self.assertFalse(f.marker.exists())
+
+
 class PublicationTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix='vigilia-publication-')
@@ -1096,6 +1226,23 @@ class PublicationTests(unittest.TestCase):
             return (output / 'index.html').read_text()
         self.assertFalse(output.exists())
         return p.stderr
+
+    def test_application_parameters_are_read_only_and_observed_only(self):
+        f = self.f
+        command, _ = ApplicationParameterTests.configure(f)
+        command['parameters']['application']['label']['default'] = '<script>alert(1)</script>'
+        f.offline(derive=True, application=command)
+        f.offline(application=command)
+        self.assertEqual(f.journal()[0]['status'], 'passed')
+        before = (f.report / 'results.jsonl').read_bytes()
+        page = self.publish('--reference-base', f.base, '--report', f.report)
+        self.assertEqual(page.count('Recorded typed application parameters'), 1)
+        self.assertIn('application.amplitude', page)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', page)
+        self.assertNotIn('<script>alert(1)</script>', page)
+        self.assertEqual((f.report / 'results.jsonl').read_bytes(), before)
+        reference = self.publish('--reference-base', f.base, name='reference-publication')
+        self.assertNotIn('Recorded typed application parameters', reference)
 
     def test_multiple_figures_exact_benchmark_and_sealed_report_read_only(self):
         self.generate(second_figure=True)
@@ -1682,6 +1829,45 @@ class NativeTests(unittest.TestCase):
             p = f.cli('--config-filename', f.config, '--show-domains', '--output-html')
             self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertFalse(f.observed.exists())
+
+    def test_native_application_parameters(self):
+        with tempfile.TemporaryDirectory() as work:
+            f = Fixture(Path(work)); command, expected = ApplicationParameterTests.configure(f)
+            test = {'description': 'verify application exit', 'exit_code': 0, 'tags': ['runtime']}
+            command['command_tests'] = [test]
+            legacy = {'command': '/bin/true', 'command_tests': [test.copy()]}
+            invalid = json.loads(json.dumps(command))
+            invalid['parameters']['application']['amplitude']['default'] = 999
+            invalid['command_tests'][0]['tags'] = ['invalid']
+            spec = {'name': 'case.module.yml', 'description': 'Application parameters',
+                    'command_definitions': [command, legacy, invalid]}
+            (f.specs / 'case.module.yml').write_text('---\n' + json.dumps(spec) + '\n')
+            inspection = f.base / 'inspect'
+            opts = ('--config-filename', f.config, '--show-parameters', '--reporting-directory', inspection)
+            p = f.cli(*opts, '--tag-query', 'runtime')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            plan, = json.loads((inspection / 'processing-parameters.json').read_text())['commands']
+            self.assertEqual(plan['argv'], [command['command'], *expected])
+            self.assertFalse((f.base / 'app-argv').exists())
+            p = f.cli(*opts)
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse((inspection / 'processing-parameters.json').exists())
+            p = f.cli('--config-filename', f.config, '--tag-query', 'runtime',
+                      '--reporting-directory', f.report, '--console-type', 'linear')
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            first, second = f.journal()
+            self.assertEqual([first['status'], second['status']], ['passed', 'passed'])
+            self.assertEqual(first['application_execution']['argv'], plan['argv'])
+            self.assertNotIn('application_execution', second)
+            self.assertEqual(json.loads((f.base / 'app-argv').read_text()), expected)
+            (f.base / 'app-argv').unlink()
+            p = f.cli('--config-filename', f.config, '--tag-query', 'invalid',
+                      '--reporting-directory', f.base / 'invalid', '--console-type', 'linear')
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse((f.base / 'app-argv').exists())
+            record, = [json.loads(line) for line in (f.base / 'invalid/results.jsonl').read_text().splitlines()]
+            self.assertEqual(record['status'], 'error')
+            self.assertNotIn('application_execution', record)
 
     def test_native_parameter_selection_and_validation(self):
         with tempfile.TemporaryDirectory() as work:

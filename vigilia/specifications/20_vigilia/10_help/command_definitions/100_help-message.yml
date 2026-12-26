@@ -73,7 +73,7 @@ command_tests:
           --show-domains               Show the processing domains of selected test specifications.
           --show-images                Show the docker images and containers that are referenced by the test harnesses.
           --show-modules               Show the selected test modules and their descriptions.
-          --show-parameters            Show typed processing parameters of selected test specifications.
+          --show-parameters            Show typed parameters of selected test specifications.
           --tags                       Repeatable tag filter (OR); untagged children inherit selection (default: all).
           --tag-query                  Boolean tag expression: NOT, AND, OR and parentheses (cannot be combined with --tags).
           --timeout-multiplier         Multiply all timeout values with this constant.

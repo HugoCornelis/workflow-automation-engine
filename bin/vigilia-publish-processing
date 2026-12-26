@@ -529,6 +529,26 @@ def comparison_html(observed, reference, assets=None, interactive=False):
     return ''.join(result)
 
 
+def application_parameters_html(case):
+    execution = case.record.get('application_execution')
+    if not execution:
+        return ''
+    rows = []
+    for name, entry in sorted(execution['parameters']['application'].items()):
+        slots = ', '.join(f"argv[{b['argv_index']}]" for b in entry['bindings'])
+        constraints = {k: entry[k] for k in ('minimum', 'maximum', 'choices') if k in entry}
+        rows.append('<tr>' + ''.join('<td>' + esc(value) + '</td>' for value in (
+            'application.' + name, entry['type'], text_json(entry['value']),
+            entry.get('unit', ''), entry.get('description', ''), text_json(constraints), slots)) + '</tr>')
+    return ('<details open><summary>Recorded typed application parameters</summary>'
+            '<p>Local Expect startup was recorded; this is not proof the application honored these values. '
+            'The reference derivation does not execute the application.</p><pre>'
+            + esc(text_json(execution['argv'])) + '</pre>'
+            '<div class="scroll"><table><tr><th>Parameter</th><th>Type</th><th>Value</th>'
+            '<th>Unit</th><th>Description</th><th>Constraints</th><th>Binding</th></tr>'
+            + ''.join(rows) + '</table></div></details>')
+
+
 def parameters_html(case):
     entries = case.record.get('parameters', {}).get('processing', {})
     if not entries:
@@ -644,7 +664,7 @@ img{max-width:100%;height:auto}.missing{color:#8e391f}.muted,.fingerprint{color:
                        (obs.artifact(identity, assets, interactive) if obs else '<p>No observed record.</p>') + '</div></div></article>')
         for label, item in (('Reference', ref), ('Observed', obs)):
             if item:
-                out.append('<h3>' + label + ' processing details</h3>' + parameters_html(item) + operations_html(item))
+                out.append('<h3>' + label + ' processing details</h3>' + application_parameters_html(item) + parameters_html(item) + operations_html(item))
         out.append('</section>')
     out.append('<footer><p>Publication is not access control. Review content before distribution; the original evidence remains authoritative.</p></footer>')
     if interactive:
