@@ -2681,6 +2681,268 @@ class SweepTests(unittest.TestCase):
             self.assertIn('started', (root / 'timeout.log').read_text())
 
 
+class CollectionTests(unittest.TestCase):
+    def setUp(self):
+        import runpy
+        temp = tempfile.TemporaryDirectory(prefix="vigilia-collection-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.sources = self.root / 'retained sources'
+        self.sources.mkdir()
+        self.collection = runpy.run_path(str(ROOT / 'bin/vigilia-collection'))
+        self.sweep = self.collection['SWEEP']
+        self.execution = self.collection['EXECUTION']
+        self.tool = ROOT / 'bin/vigilia-collection'
+        self.fixture = SweepTests()
+        self.calls = []
+        self.catalog_path = self.root / 'catalog.json'
+        self.output = self.root / 'collection'
+
+    def prepare_sources(self):
+        fixtures = {'case-1': self.fixture.fixture(self.root / 'native-1', '3'),
+                    'case-2': self.fixture.fixture(self.root / 'native-2', '4', mismatch=True)}
+        plan = self.fixture.plan('3', '4', require_snapshots=True)
+        self.assertEqual(self.sweep['execute'](plan, self.root, self.sources / 'sweep-one',
+                         self.fixture.runner(fixtures, self.calls)), 1)
+        # A separate native invocation may use the same effective parameter
+        # set: equality of parameters does not imply equality of runs.
+        request_fixture = {'case-1': self.fixture.fixture(self.root / 'native-request', '3')}
+        project = self.root / 'reviewed project'
+        project.mkdir()
+        approval_plan = project / 'sweep.json'
+        approval_plan.write_text(json.dumps(plan))
+        approval = self.root / 'approval.json'
+        pin = self.execution['approve'](approval_plan, project, approval)
+        self.assertEqual(self.execution['request'](approval, pin, 'case-1', project,
+                         self.sources / 'request one', self.fixture.runner(request_fixture, self.calls)), 0)
+        self.assertEqual(self.sweep['execute'](self.fixture.plan('3'), self.root, self.sources / 'refused',
+                         self.fixture.runner(fixtures, self.calls, {('case-1', True): 'timeout'})), 1)
+        # Original project and unsealed native fixtures are not required.
+        shutil.rmtree(project)
+        approval.unlink()
+        for fixture in self.root.glob('native-*'):
+            shutil.rmtree(fixture)
+        self.catalog = {'schema_version': 1, 'sources': [
+            {'id': 'first', 'kind': 'sweep', 'path': 'sweep-one'},
+            {'id': 'repeat', 'kind': 'request', 'path': 'request one', 'approval_sha256': pin},
+            {'id': 'refused', 'kind': 'sweep', 'path': 'refused'}]}
+        self.catalog_path.write_text(json.dumps(self.catalog))
+
+    def call(self, operation, directory=None, *options, expected=0, root=None):
+        directory = directory if directory is not None else self.output
+        result = run([self.tool, operation, directory, '--source-root', root or self.sources, *options], timeout=60)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result
+
+    def test_collection_reconciliation_query_relocation_and_publication(self):
+        self.prepare_sources()
+        before = self.execution['manifest'](self.sources)
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        index, pin = self.collection['validate'](self.output, self.sources)
+        first, repeat, refused = index['sources']
+        self.assertEqual([p['status'] for p in first['points']], ['passed', 'failed'])
+        self.assertEqual([p['status'] for p in repeat['points']], ['passed'])
+        self.assertEqual(refused['points'][0]['effective'], {})
+        self.assertEqual(refused['points'][0]['status'], 'not-run')
+        self.assertIsNone(refused['points'][0]['run_id'])
+        self.assertEqual(first['points'][0]['parameter_set_id'], repeat['points'][0]['parameter_set_id'])
+        self.assertNotEqual(first['points'][0]['run_id'], repeat['points'][0]['run_id'])
+        self.assertEqual(repeat['request']['approval_sha256'], self.catalog['sources'][1]['approval_sha256'])
+        self.assertEqual(first['counts']['failed'], 1)
+        rows = json.loads(self.call('query', None, '--parameter', 'processing.count', 'integer', '3', '',
+                                    '--outcome', 'passed', '--limit', '1', '--offset', '1').stdout)
+        self.assertEqual(rows['matched_points'], 2)
+        self.assertEqual(rows['points'][0]['source'], 'repeat')
+        self.assertEqual(rows['points'][0]['request_id'], repeat['request']['request_id'])
+        self.assertEqual(rows['index_sha256'], pin)
+        self.assertEqual(json.loads(self.call('query', None, '--parameter', 'processing.count', 'number',
+                                             '3', '').stdout)['matched_points'], 0)
+        self.assertEqual(json.loads(self.call('query', None, '--source', 'refused').stdout)['matched_points'], 1)
+        self.assertEqual(json.loads(self.call('query', None, '--search', first['points'][0]['run_id']).stdout)
+                         ['matched_points'], 1)
+        self.call('query', None, '--limit', '257', expected=1)
+        self.call('query', None, '--source', 'unknown', expected=1)
+        self.assertEqual(self.execution['manifest'](self.sources), before)
+        # Relocate the sources and the index independently. Neither the old
+        # catalog pathname nor the approved project may be consulted.
+        self.catalog_path.unlink()
+        moved = self.root / 'relocated sources'
+        shutil.move(self.sources, moved)
+        relocated_index = self.root / 'relocated collection'
+        shutil.move(self.output, relocated_index)
+        self.call('validate', relocated_index, root=moved)
+        self.assertEqual(self.collection['validate'](relocated_index, moved), (index, pin))
+        static, publication = self.root / 'static', self.root / 'publication'
+        self.call('publish', relocated_index, '--output-directory', static, root=moved)
+        self.assertFalse((static / 'sources').exists())
+        self.assertNotIn('<script>', (static / 'index.html').read_text())
+        self.call('publish', relocated_index, '--output-directory', publication, '--include-source', 'repeat',
+                  '--interactive', root=moved)
+        self.assertEqual({p.name for p in (publication / 'sources').iterdir()}, {'repeat'})
+        html = (publication / 'index.html').read_text()
+        self.assertIn('sources/repeat/points/case-1/index.html', html)
+        self.assertNotIn('sources/first/points/', html)
+        self.assertIn('No verified processing result', html)
+        self.assertIn('Not included in this package', html)
+        self.assertIn(pin, html)
+        self.assertNotIn(str(moved), html)
+        packaged = self.root / 'publication.zip'
+        result = run([ROOT / 'bin/vigilia-validate-publication', publication, '--package', packaged])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        import zipfile
+        unpacked = self.root / 'unpacked'
+        with zipfile.ZipFile(packaged) as archive:
+            archive.extractall(unpacked)
+        self.assertEqual(run([ROOT / 'bin/vigilia-validate-publication', unpacked]).returncode, 0)
+        self.assertEqual(self.execution['manifest'](moved), before)
+        self.assertEqual(self.collection['validate'](relocated_index, moved), (index, pin))
+
+        def exercise(page):
+            visible = page.locator('#collection-points tr:visible')
+            self.assertEqual(visible.count(), 4)
+            page.get_by_label('Collection source', exact=True).select_option('repeat')
+            self.assertEqual(visible.count(), 1)
+            page.get_by_label('Verification outcome', exact=True).select_option('failed')
+            self.assertEqual(visible.count(), 0)
+            self.assertIn('No retained point matches', page.get_by_role('status').inner_text())
+            page.get_by_role('button', name='Reset filters').click()
+            page.get_by_label('Search points and evidence identities', exact=True).fill(repeat['points'][0]['run_id'])
+            self.assertEqual(visible.count(), 1)
+            visible.get_by_role('link', name='Processing evidence').click()
+            self.assertIn('Native assertion outcome: passed', page.locator('body').inner_text())
+        PublicationTests.interactive_browser(self, publication, exercise, local=True)
+
+    def test_collection_refuses_aliases_pins_tampering_and_protected_destinations(self):
+        self.prepare_sources()
+        self.call('build', self.catalog_path, '--output-directory', self.output)
+        before = self.execution['manifest'](self.sources)
+        index_path = self.output / self.collection['INDEX']
+        original = index_path.read_bytes()
+        index = json.loads(original)
+        index['sources'][0]['points'][1]['status'] = 'passed'
+        index_path.write_bytes(self.collection['canonical'](index))
+        self.call('validate', expected=1)
+        self.call('publish', None, '--output-directory', self.root / 'invalid', expected=1)
+        self.assertFalse((self.root / 'invalid').exists())
+        index_path.write_bytes(original)
+        for directory in (self.output, self.output / 'nested', self.sources / 'sweep-one' / 'nested',
+                          self.sources / 'request one' / 'sweep' / 'nested'):
+            self.call('build', self.catalog_path, '--output-directory', directory, expected=1)
+            self.call('publish', None, '--output-directory', directory, expected=1)
+            if directory != self.output:
+                self.assertFalse(directory.exists())
+        self.call('publish', None, '--output-directory', self.root / 'invalid', '--include-source', 'missing', expected=1)
+        self.assertFalse((self.root / 'invalid').exists())
+        path = self.sources / 'sweep-one' / 'logs/case-1.run.log'
+        saved = path.read_bytes()
+        path.write_text('tampered')
+        self.call('validate', expected=1)
+        path.write_bytes(saved)
+        self.assertEqual(self.execution['manifest'](self.sources), before)
+        # Source paths cannot be symlinks, escape the declared root, overlap
+        # another entry, or select the nested sweep of an approved request.
+        copied = self.sources / 'copy'
+        shutil.copytree(self.sources / 'sweep-one', copied)
+        (self.sources / 'symlink').symlink_to(self.sources / 'sweep-one', target_is_directory=True)
+        (self.sources / 'incomplete').mkdir()
+        first, request, _ = self.catalog['sources']
+        bad = [
+            [first, dict(first, id='FIRST', path='copy')],
+            [first, dict(first, id='duplicate')],
+            [first, dict(first, id='copied', path='copy')],
+            [dict(first, path='symlink')],
+            [dict(first, path='../retained sources/sweep-one')],
+            [dict(first, path='incomplete')],
+            [dict(first, path='request one/sweep')],
+            [request, dict(first, path='request one/sweep')],
+            [dict(request, approval_sha256='0' * 64)],
+            [{k: v for k, v in request.items() if k != 'approval_sha256'}],
+            [dict(first, extra='unknown')],
+        ]
+        for entries in bad:
+            with self.subTest(entries=entries):
+                self.catalog_path.write_text(json.dumps({'schema_version': 1, 'sources': entries}))
+                self.call('build', self.catalog_path, '--output-directory', self.root / 'invalid', expected=1)
+                self.assertFalse((self.root / 'invalid').exists())
+        self.assertEqual(self.collection['validate'](self.output, self.sources)[1],
+                         self.collection['digest'](original))
+        # Generic publication packaging also refuses to write into the
+        # immutable collection index directory.
+        pub = self.root / 'publication'
+        self.call('publish', None, '--output-directory', pub)
+        result = run([ROOT / 'bin/vigilia-validate-publication', pub, '--package', self.output / 'zip'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.output / 'zip').exists())
+        result = run([ROOT / 'bin/vigilia-sweep', 'publish', self.sources / 'sweep-one',
+                      '--output-directory', self.output / 'nested'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.output / 'nested').exists())
+
+    def test_collection_rejects_repeated_native_run_across_distinct_sweeps(self):
+        fixture = {'case-1': self.fixture.fixture(self.root / 'fixture', '3')}
+        plan = self.fixture.plan('3')
+        for name, timeout in [('one', 120), ('two', 121)]:
+            self.assertEqual(self.sweep['execute'](dict(plan, timeout_seconds=timeout), self.root,
+                             self.sources / name, self.fixture.runner(fixture, self.calls)), 0)
+        self.assertNotEqual((self.sources / 'one/sweep-manifest.json').read_bytes(),
+                            (self.sources / 'two/sweep-manifest.json').read_bytes())
+        catalog = {'schema_version': 1, 'sources': [{'id': name, 'kind': 'sweep', 'path': name}
+                                                    for name in ('one', 'two')]}
+        self.catalog_path.write_text(json.dumps(catalog))
+        result = self.call('build', self.catalog_path, '--output-directory', self.output, expected=1)
+        self.assertIn('duplicate native run identity', result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_collection_browser_pagination_and_static_fallback(self):
+        # Presentation-only synthetic records, not admitted as evidence.
+        points = [{'id': f'point-{i:02d}', 'status': 'failed' if i == 31 else 'passed',
+                   'effective': {'processing.label': {'type': 'string', 'argument': '<script>alert(1)</script>', 'unit': ''}},
+                   'inspection_status': 'accepted', 'case': 'case', 'parameter_set_id': 'a' * 64,
+                   'run_id': str(i), 'native_manifest_sha256': 'b' * 64} for i in range(32)]
+        index = {'sources': [{'id': 'source', 'kind': 'sweep', 'points': points, 'module': 'case.module.yml',
+                              'request': None, 'inspection_gate': 'ready', 'exit_code': 1,
+                              'counts': {'passed': 31, 'failed': 1}, 'inspection_counts': {'accepted': 32},
+                              'manifest_sha256': 'c' * 64, 'sweep_manifest_sha256': 'c' * 64}]}
+        html = self.collection['collection_page'](index, 'd' * 64, [], True)
+        self.assertEqual(html.count('<tr data-source='), 32)
+        self.assertNotIn('<script>alert(1)</script>', html)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', html)
+        import base64
+        import hashlib
+        import re
+        script, = re.findall(r'<script>(.*?)</script>', html, re.S)
+        sha = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+        self.assertIn(f"script-src 'sha256-{sha}'", html)
+        self.assertIn("default-src 'none'", html)
+        self.output.mkdir()
+        (self.output / 'index.html').write_text(html)
+
+        def exercise(page):
+            visible = page.locator('#collection-points tr:visible')
+            self.assertEqual(visible.count(), 25)
+            page.get_by_role('button', name='Next page').click()
+            self.assertEqual(visible.count(), 7)
+            self.assertIn('point-25', visible.first.inner_text())
+            page.get_by_label('Verification outcome', exact=True).select_option('failed')
+            self.assertEqual(visible.count(), 1)
+            self.assertIn('point-31', visible.inner_text())
+            page.get_by_role('button', name='Reset filters').click()
+            page.get_by_label('Points per page', exact=True).select_option('all')
+            self.assertEqual(visible.count(), 32)
+            page.get_by_label('Search points and evidence identities', exact=True).fill('nonexistent')
+            self.assertEqual(visible.count(), 0)
+            context = page.context.browser.new_context(java_script_enabled=False)
+            try:
+                static = context.new_page()
+                static.goto((self.output / 'index.html').resolve().as_uri())
+                self.assertEqual(static.locator('#collection-points tr:visible').count(), 32)
+                self.assertFalse(static.locator('#collection-controls').is_visible())
+            finally:
+                context.close()
+        PublicationTests.interactive_browser(self, self.output, exercise, local=True)
+
+
+
 class ExecutionTests(unittest.TestCase):
     def setUp(self):
         import runpy
