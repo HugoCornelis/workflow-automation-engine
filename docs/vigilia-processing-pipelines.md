@@ -1160,8 +1160,13 @@ vigilia-sweep validate sweep-results --require-pass
 code. `run` requires explicit `--trusted` because loading Vigilia configuration
 can execute trusted engineering code, even when inspecting parameters. The
 output directory must be new, have an existing parent and be outside previous
-native/sweep evidence. Relative output paths are relative to the invocation
-working directory, not `--workspace`. The ordinary native execution and
+native/sweep evidence. A valid declarative input plan named `sweep.json`
+does not by itself mark its source directory as evidence. Aggregate result
+records, native and sweep manifests, and incomplete sweep directories with
+the retained plan and runner-created layout remain protected. An unsafe or
+unrecognized `sweep.json` in an ancestor directory is conservatively refused.
+Relative output paths are relative to the invocation working directory,
+not `--workspace`. The ordinary native execution and
 configuration boundaries still apply even though the runner itself uses
 literal argument vectors and no shell.
 

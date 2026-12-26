@@ -297,6 +297,30 @@ def fresh_rows(points):
                  execution_exit=None, status='not-run', run_id=None) for point in points]
 
 
+def protected_evidence_directory(directory):
+    def present(path):
+        return path.exists() or path.is_symlink()
+
+    # Unambiguous native and aggregate evidence markers take precedence.
+    if any(present(directory / marker) for marker in ('run.json', MANIFEST, EVIDENCE['MANIFEST'])):
+        return True
+    # The runner creates this layout before invoking any native commands;
+    # protect interrupted/unfinalized sweeps as well as finalized ones.
+    if present(directory / 'plan.json') and all(present(directory / folder)
+                                               for folder in ('inspection', 'runs', 'logs')):
+        return True
+    candidate = directory / 'sweep.json'
+    if present(candidate):
+        # A checked-in plan may legitimately be named sweep.json. Only
+        # recognize a bounded, valid declarative plan, not an aggregate
+        # result, unreadable file, symlink or malformed/ambiguous record.
+        try:
+            expand(read_json(candidate, MAX_PLAN_BYTES))
+        except INVALID + (RecursionError,):
+            return True
+    return False
+
+
 def execute(plan, workspace, root, runner=invoke):
     points = expand(plan)
     require(workspace.is_dir(), 'workspace must be an existing trusted directory')
@@ -304,8 +328,7 @@ def execute(plan, workspace, root, runner=invoke):
     # via an alternative spelling or a symlink to its parent directory.
     root = root.parent.resolve(strict=True) / root.name
     for parent in root.parents:
-        require(not any((parent / marker).exists() or (parent / marker).is_symlink()
-                        for marker in ('run.json', 'sweep.json', MANIFEST, EVIDENCE['MANIFEST'])),
+        require(not protected_evidence_directory(parent),
                 f'output would modify existing evidence: {parent}')
     root.mkdir(mode=0o700)  # exclusive; never reuse an existing sweep/report
     for folder in ('inspection', 'runs', 'logs'):

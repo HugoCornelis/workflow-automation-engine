@@ -2266,8 +2266,14 @@ class SweepTests(unittest.TestCase):
             root = Path(work)
             fixture = self.fixture(root / 'fixture', '4')
             calls = []; output = root / 'sweep'
-            self.assertEqual(self.sweep['execute'](self.plan('4'), root, output,
+            # The checked-in signal example uses this same input filename.
+            plan = self.plan('4')
+            source = root / 'sweep.json'
+            source.write_text(json.dumps(plan))
+            original_plan = source.read_bytes()
+            self.assertEqual(self.sweep['execute'](plan, root, output,
                              self.runner({'case-1': fixture}, calls)), 0)
+            self.assertEqual(source.read_bytes(), original_plan)
             self.assertEqual(self.sweep['validate'](output)['counts']['passed'], 1)
             valid = run([ROOT / 'bin/vigilia-sweep', 'validate', output, '--require-pass'])
             self.assertEqual(valid.returncode, 0, valid.stderr)
@@ -2294,6 +2300,53 @@ class SweepTests(unittest.TestCase):
             self.sweep['write_json'](output / 'sweep-manifest.json', self.sweep['manifest'](output))
             with self.assertRaisesRegex(ValueError, 'disagrees'):
                 self.sweep['validate'](output)
+
+    def test_output_guard_protects_native_partial_and_aggregate_evidence(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            plan = self.plan('4')
+            # No native invocation may occur for a refused destination.
+            def unexpected(*args):
+                self.fail('native invocation inside protected evidence')
+            for label, marker, contents in [
+                ('native-run', 'run.json', '{}'),
+                ('native-seal', 'evidence-manifest.json', '{}'),
+                ('sweep-seal', 'sweep-manifest.json', '{}'),
+                ('aggregate', 'sweep.json', json.dumps(
+                    {'schema_version': 1, 'points': [], 'exit_code': 1})),
+                ('malformed', 'sweep.json', '{'),
+                ('oversized', 'sweep.json', ' ' * (1024 * 1024 + 1)),
+            ]:
+                parent = root / label
+                parent.mkdir()
+                (parent / marker).write_text(contents)
+                with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'existing evidence'):
+                    self.sweep['execute'](plan, root, parent / 'nested', unexpected)
+                self.assertFalse((parent / 'nested').exists())
+                self.assertEqual((parent / marker).read_text(), contents)
+            partial = root / 'partial'
+            partial.mkdir()
+            for folder in ('inspection', 'runs', 'logs'):
+                (partial / folder).mkdir()
+            (partial / 'plan.json').write_text(json.dumps(plan))
+            # Even a valid-looking sweep.json must not override this protection.
+            for with_source in (False, True):
+                if with_source:
+                    (partial / 'sweep.json').write_text(json.dumps(plan))
+                with self.subTest(with_source=with_source), self.assertRaisesRegex(ValueError, 'existing evidence'):
+                    self.sweep['execute'](plan, root, partial / 'runs' / 'nested', unexpected)
+                self.assertFalse((partial / 'runs' / 'nested').exists())
+            alias = root / 'alias'
+            alias.symlink_to(partial, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'existing evidence'):
+                self.sweep['execute'](plan, root, alias / 'nested', unexpected)
+            self.assertFalse((partial / 'nested').exists())
+            unsafe = root / 'unsafe'
+            unsafe.mkdir()
+            (unsafe / 'sweep.json').symlink_to(root / 'missing')
+            with self.assertRaisesRegex(ValueError, 'existing evidence'):
+                self.sweep['execute'](plan, root, unsafe / 'nested', unexpected)
+            self.assertFalse((unsafe / 'nested').exists())
 
     def test_real_child_timeout_and_literal_arguments(self):
         with tempfile.TemporaryDirectory() as work:
