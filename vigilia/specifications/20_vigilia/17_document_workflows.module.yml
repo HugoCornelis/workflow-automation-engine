@@ -22,6 +22,8 @@ documentation:
     Verify native parameter-sweep operation discovery, planning, help and literal dry-run.
     Verify retained sweep publication discovery, help, literal dry-run, delegation
     and output protection without loading project configuration.
+    Verify approved local execution operation discovery, literal dry-run,
+    exact catalog listing, help and rejected approval pins.
 command_definitions:
   - description: Exercise the tagged document workflow processor
     command: env WV_DOCUMENT_REAL_ENGINE=1 python3 ci/tests/test-document-workflows.py

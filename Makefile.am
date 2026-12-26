@@ -125,6 +125,7 @@ EXTRA_DIST = \
 	configured-workflows/publication-workflows.py \
 	configured-workflows/automation-commands-tutorials.py \
 	configured-workflows/automation-commands-sweeps.py \
+	configured-workflows/automation-commands-execution.py \
 	configured-workflows/tutorial-workflows.py \
 	configured-workflows/automation-commands-documentation \
 	configured-workflows/automation-commands-git-rewrite.py \

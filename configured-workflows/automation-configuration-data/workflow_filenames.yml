@@ -8,3 +8,4 @@ workflow_filenames:
   - automation-commands-publication.py
   - automation-commands-tutorials.py
   - automation-commands-sweeps.py
+  - automation-commands-execution.py

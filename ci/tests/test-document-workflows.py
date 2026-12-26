@@ -752,6 +752,29 @@ class SweepWorkflowTests(unittest.TestCase):
                 self.assertIn(option, completion['option_descriptions'])
 
 
+class ExecutionWorkflowTests(unittest.TestCase):
+    def test_adapter_scheduling_help_completion_and_literal_dry_run(self):
+        scheduled = []
+        adapter = ROOT / 'configured-workflows/automation-commands-execution.py'
+        ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),
+              '_completor_generic_expander': lambda data: data}
+        exec(compile(adapter.read_text(), str(adapter), 'exec'), ns)
+        for mode, option in [('approve', '--trusted'), ('list', '--approval-sha256'),
+                             ('request', '--point'), ('validate', '--require-pass')]:
+            prefix = 'test_execution_' + mode
+            args = ["path with spaces; $(touch NEVER-CREATED).json", option]
+            ns[prefix](args)
+            commands, options = scheduled.pop()
+            self.assertEqual(commands, ['python3 "$(git rev-parse --show-toplevel)/bin/vigilia-execute" '
+                                        + mode + ' ' + shlex.join(args)])
+            self.assertEqual(options, {'propagate_exit_code': 1, 'quiet': 1, 'literal_dry_run': 1})
+            help_text = ns[prefix + '_help'](prefix, [])
+            completion = ns[prefix + '_completor'](prefix, [], {})
+            self.assertEqual(completion['operation_path'], ['test', 'execution_' + mode])
+            self.assertIn(option, help_text)
+            self.assertIn(option, completion['option_descriptions'])
+
+
 @unittest.skipUnless(os.environ.get('WV_DOCUMENT_REAL_ENGINE') == '1',
                      'set WV_DOCUMENT_REAL_ENGINE=1 to exercise installed workflow')
 class InstalledAdapterTests(unittest.TestCase):
@@ -789,6 +812,24 @@ class InstalledAdapterTests(unittest.TestCase):
             points = json.loads(run(sweep_command))['points']
             self.assertEqual([point['id'] for point in points], ['unit', 'half'])
             self.assertIn('--trusted', run([launcher, 'test', 'parameter_sweep_run', '--help']))
+            for mode in ('approve', 'list', 'request', 'validate'):
+                self.assertIn('test execution_' + mode, workflows)
+            reviewed_project = root / 'reviewed project'
+            reviewed_project.mkdir()
+            (reviewed_project / 'sweep.json').write_bytes(sweep_plan.read_bytes())
+            approval = root / 'approval.json'
+            approve_command = [launcher, 'test', 'execution_approve', str(reviewed_project / 'sweep.json'),
+                               '--', '--workspace', str(reviewed_project), '--output', str(approval), '--trusted']
+            preview = run(approve_command[:3] + ['--dry-run'] + approve_command[3:])
+            self.assertIn('bin/vigilia-execute" approve', preview)
+            self.assertNotIn('Running in dry_run', preview)
+            self.assertFalse(approval.exists())
+            pin = run(approve_command).strip()
+            self.assertRegex(pin, r'^[0-9a-f]{64}$')
+            listing = [launcher, 'test', 'execution_list', str(approval), '--', '--approval-sha256']
+            self.assertEqual([p['id'] for p in json.loads(run([*listing, pin]))['points']], ['unit', 'half'])
+            run([*listing, '0' * 64], expected=1)
+            self.assertIn('--point', run([launcher, 'test', 'execution_request', '--help']))
             plan = run([launcher, 'ci', 'plan', '--', '--test-only', '--focused'])
             self.assertIn('"kind": "ci-stage-plan"', plan)
             self.assertIn('"stage": "make-check"', plan)
