@@ -2499,6 +2499,212 @@ class SweepTests(unittest.TestCase):
             self.assertIn('started', (root / 'timeout.log').read_text())
 
 
+class ExecutionTests(unittest.TestCase):
+    def setUp(self):
+        import runpy
+        temp = tempfile.TemporaryDirectory(prefix='vigilia-execution-test-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.project = self.root / 'reviewed project'
+        self.project.mkdir()
+        (self.project / 'empty').mkdir()
+        (self.project / 'producer').write_text('#!/bin/sh\nexit 0\n')
+        (self.project / 'producer').chmod(0o755)
+        (self.project / 'reference').write_text('independent reference\n')
+        self.execution = runpy.run_path(str(ROOT / 'bin/vigilia-execute'))
+        self.fixture = SweepTests()
+        self.plan = self.fixture.plan('3', '4', require_snapshots=True, timeout_seconds=17)
+        self.plan_path = self.project / 'sweep.json'
+        self.plan_path.write_text(json.dumps(self.plan))
+        self.approval = self.root / 'approval.json'
+        self.tool = ROOT / 'bin/vigilia-execute'
+
+    def approve(self):
+        result = run([self.tool, 'approve', self.plan_path, '--workspace', self.project,
+                      '--output', self.approval, '--trusted'])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        pin = result.stdout.strip()
+        self.assertRegex(pin, r'^[0-9a-f]{64}$')
+        return pin
+
+    def request_cli(self, pin, point, output, *extra):
+        return run([self.tool, 'request', self.approval, '--approval-sha256', pin, '--point', point,
+                    '--workspace', self.project, '--output-directory', output, *extra])
+
+    def test_approval_catalog_is_explicit_pinned_and_nonexecuting(self):
+        denied = run([self.tool, 'approve', self.plan_path, '--workspace', self.project, '--output', self.approval])
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertFalse(self.approval.exists())
+        pin = self.approve()
+        saved = self.approval.read_bytes()
+        listing = run([self.tool, 'list', self.approval, '--approval-sha256', pin])
+        self.assertEqual(listing.returncode, 0, listing.stderr)
+        catalog = json.loads(listing.stdout)
+        self.assertEqual([p['id'] for p in catalog['points']], ['case-1', 'case-2'])
+        self.assertEqual(catalog['approval_sha256'], pin)
+        for point, digest, opts in (
+                ('case-1', pin, []), ('unknown', pin, ['--trusted']),
+                ('../case-1', pin, ['--trusted']), ('case-1', '0' * 64, ['--trusted']),
+                ('case-1', pin, ['--trusted', '--parameter', 'processing.count=9']),
+                ('case-1', pin, ['--trusted', '--module', 'other.yml'])):
+            with self.subTest(point=point, digest=digest, opts=opts):
+                out = self.root / 'refused'
+                result = self.request_cli(digest, point, out, *opts)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(out.exists())
+        # A newly re-serialized approval, even with a valid catalog and
+        # inventory, cannot substitute for the independently pinned bytes.
+        data = json.loads(saved)
+        data['plan']['sets'][0]['parameters']['processing.count'] = '8'
+        self.approval.write_bytes(self.execution['canonical'](data))
+        self.assertNotEqual(run([self.tool, 'list', self.approval, '--approval-sha256', pin]).returncode, 0)
+        self.approval.write_bytes(saved)
+        self.assertEqual(self.approval.read_bytes(), saved)
+        self.assertFalse(any(self.root.glob('.vigilia-execution-*')))
+
+    def test_source_inventory_and_destinations_are_checked_before_execution(self):
+        pin = self.approve()
+        before = self.execution['inventory'](self.project)
+        out = self.root / 'refused'
+        for mutate, restore in [
+                (lambda: (self.project / 'reference').write_text('mutated'),
+                 lambda: (self.project / 'reference').write_text('independent reference\n')),
+                (lambda: (self.project / 'producer').chmod(0o644),
+                 lambda: (self.project / 'producer').chmod(0o755)),
+                (lambda: (self.project / 'extra').mkdir(), lambda: (self.project / 'extra').rmdir()),
+                (lambda: (self.project / 'link').symlink_to(self.project / 'reference'),
+                 lambda: (self.project / 'link').unlink()),
+                (lambda: os.mkfifo(self.project / 'pipe'), lambda: (self.project / 'pipe').unlink()),
+                (lambda: (self.project / '.git').mkdir(), lambda: (self.project / '.git').rmdir())]:
+            mutate()
+            try:
+                refused = self.request_cli(pin, 'case-1', out, '--trusted')
+                self.assertNotEqual(refused.returncode, 0, refused.stdout)
+                self.assertFalse(out.exists())
+            finally:
+                restore()
+        self.assertEqual(self.execution['inventory'](self.project), before)
+        for destination in (self.project / 'nested', self.project / 'empty', self.approval):
+            refused = self.request_cli(pin, 'case-1', destination, '--trusted')
+            self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.project / 'nested').exists())
+        too_large = self.project / 'oversized'
+        with too_large.open('wb') as stream:
+            stream.truncate(self.execution['MAX_WORKSPACE_BYTES'] + 1)
+        refused = self.request_cli(pin, 'case-1', out, '--trusted')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('byte limit exceeded', refused.stderr)
+        self.assertFalse(out.exists())
+        too_large.unlink()
+        self.assertFalse(any(self.root.glob('.vigilia-execution-*')))
+        # This destination would also cause approval to change its own source.
+        result = run([self.tool, 'approve', self.plan_path, '--workspace', self.project,
+                      '--output', self.project / 'approval.json', '--trusted'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.project / 'approval.json').exists())
+        # The local request requires snapshots because its private copy disappears.
+        self.plan_path.write_text(json.dumps(dict(self.plan, require_snapshots=False)))
+        result = run([self.tool, 'approve', self.plan_path, '--workspace', self.project,
+                      '--output', self.root / 'unsafe-approval.json', '--trusted'])
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_one_point_uses_private_copy_and_retains_independent_evidence(self):
+        pin = self.approve()
+        before = self.execution['inventory'](self.project)
+        fixture = self.fixture.fixture(self.root / 'native-fixture', '4')
+        calls, staged = [], []
+        delegate = self.fixture.runner({'case-2': fixture}, calls)
+
+        def runner(argv, workspace, log, timeout):
+            self.assertNotEqual(workspace, self.project)
+            self.assertEqual(timeout, 17)
+            self.assertTrue((workspace / 'empty').is_dir())
+            self.assertTrue(os.access(workspace / 'producer', os.X_OK))
+            self.assertIn('processing.count=4', argv)
+            self.assertNotIn('processing.count=3', argv)
+            staged.append(workspace)
+            (workspace / 'private-output').write_text('only in execution copy')
+            return delegate(argv, workspace, log, timeout)
+
+        output = self.root / 'request'
+        self.assertEqual(self.execution['request'](self.approval, pin, 'case-2', self.project, output, runner), 0)
+        self.assertEqual([call[:2] for call in calls], [('case-2', True), ('case-2', False)])
+        self.assertEqual(staged[0], staged[1])
+        self.assertFalse(staged[0].exists())
+        self.assertEqual(self.execution['inventory'](self.project), before)
+        self.assertFalse((self.project / 'private-output').exists())
+        record, result = self.execution['validate'](output, pin)
+        self.assertEqual(record['point'], 'case-2')
+        self.assertEqual(result['counts']['passed'], 1)
+        verified = run([self.tool, 'validate', output, '--approval-sha256', pin, '--require-pass'])
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        refused = run([self.tool, 'validate', output, '--approval-sha256', '0' * 64])
+        self.assertNotEqual(refused.returncode, 0)
+        # A retained request can be relocated and verified without its
+        # original project, approval file or native source fixture.
+        relocated = self.root / 'relocated'
+        shutil.move(output, relocated)
+        shutil.rmtree(self.project)
+        self.approval.unlink()
+        shutil.rmtree(self.root / 'native-fixture')
+        self.assertEqual(self.execution['validate'](relocated, pin), (record, result))
+        published = self.root / 'publication'
+        result = run([ROOT / 'bin/vigilia-sweep', 'publish', relocated / 'sweep',
+                      '--output-directory', published, '--interactive'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        refused = run([ROOT / 'bin/vigilia-validate-publication', published, '--package', relocated / 'archive.zip'])
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((relocated / 'archive.zip').exists())
+        # Changing the recorded requested point remains invalid even if
+        # someone recomputes the outer inventory.
+        path = relocated / 'request.json'
+        saved = path.read_bytes()
+        path.write_bytes(self.execution['canonical'](dict(record, point='case-1')))
+        (relocated / 'execution-manifest.json').write_bytes(
+            self.execution['canonical'](self.execution['manifest'](relocated)))
+        with self.assertRaisesRegex(ValueError, 'does not match the approved point'):
+            self.execution['validate'](relocated, pin)
+        path.write_bytes(saved)
+        (relocated / 'execution-manifest.json').write_bytes(
+            self.execution['canonical'](self.execution['manifest'](relocated)))
+        (relocated / 'sweep/logs/case-2.run.log').write_text('tampered')
+        (relocated / 'execution-manifest.json').write_bytes(
+            self.execution['canonical'](self.execution['manifest'](relocated)))
+        with self.assertRaises(ValueError):
+            self.execution['validate'](relocated, pin)
+
+    def test_mismatch_and_timeout_are_not_successful_quality_gates(self):
+        pin = self.approve()
+        fixture = self.fixture.fixture(self.root / 'native-fixture', '4', mismatch=True)
+        for name, exceptions, status in (
+                ('mismatch', {}, 'failed'),
+                ('timeout', {('case-2', False): 'timeout'}, 'timeout')):
+            with self.subTest(name=name):
+                output = self.root / name
+                runner = self.fixture.runner({'case-2': fixture}, [], exceptions)
+                self.assertEqual(self.execution['request'](self.approval, pin, 'case-2', self.project, output, runner), 1)
+                record, result = self.execution['validate'](output, pin)
+                self.assertEqual(record['sweep_exit_code'], 1)
+                self.assertEqual(result['points'][0]['status'], status)
+                self.assertEqual(run([self.tool, 'validate', output, '--approval-sha256', pin]).returncode, 0)
+                self.assertNotEqual(run([self.tool, 'validate', output, '--require-pass']).returncode, 0)
+
+    def test_unexpected_partial_request_never_validates(self):
+        pin = self.approve()
+        def fail(*args):
+            raise OSError('fixture execution interrupted before finalization')
+        output = self.root / 'partial'
+        with self.assertRaises(OSError):
+            self.execution['request'](self.approval, pin, 'case-1', self.project, output, fail)
+        self.assertTrue((output / 'execution-incomplete.json').is_file())
+        self.assertFalse((output / 'execution-manifest.json').exists())
+        self.assertNotEqual(run([self.tool, 'validate', output]).returncode, 0)
+        refused = self.request_cli(pin, 'case-1', output / 'nested', '--trusted')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((output / 'nested').exists())
+        self.assertFalse(any(self.root.glob('.vigilia-execution-*')))
+
+
 @unittest.skipUnless(NATIVE, 'use --native with the full Vigilia dependencies')
 class NativeTests(unittest.TestCase):
     def test_real_chain_reference_runtime_and_publication(self):
@@ -2737,6 +2943,61 @@ class NativeTests(unittest.TestCase):
             self.assertEqual((xml.get('tests'), xml.get('failures'), xml.get('errors')), ('1', '0', '0'))
             self.assertEqual(next((example / 'report').rglob('total/reference.txt')).read_text(), '20\n')
             self.assertEqual(next((example / 'report').rglob('residual-total/reference.txt')).read_text(), '0\n')
+
+    def test_native_approved_execution(self):
+        import runpy
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            example = root / 'example'
+            shutil.copytree(ROOT / 'examples/signal-processing', example)
+            env = dict(os.environ, NEUROSPACES_HARNESS_OPTION_EMAIL='0',
+                       PATH=str(ROOT / 'bin') + os.pathsep + os.environ['PATH'])
+            env.pop('WV_SIGNAL_FAULT', None)
+
+            def invoke(tool, *args, expected=0, extra_env=None):
+                result = run([ROOT / 'bin' / tool, *args], cwd=example,
+                             env=dict(env, **(extra_env or {})), timeout=120)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                return result
+
+            spec = example / 'vigilia/specifications/signal.module.yml'
+            spec.write_text(spec.read_text().replace('id: signal-characterization',
+                'id: signal-characterization\n          reference_identity: parameter-set', 1))
+            (example / 'reference.csv').write_text('build,sample\n' + ''.join(
+                f'reference,{x}\n' for x in (0, 1, 0, -1, 0, 1, 0, -1)))
+            invoke('vigilia', '--module', 'signal.module.yml', '--parameter', 'application.amplitude=1',
+                   '--parameter', 'processing.histogram-bins=4', '--reporting-directory', root / 'derive',
+                   'derive', '--output-directory', 'vigilia')
+            inventory = runpy.run_path(str(ROOT / 'bin/vigilia-execute'))['inventory']
+            before = inventory(example)
+            approval = root / 'approval.json'
+            pin = invoke('vigilia-execute', 'approve', 'sweep.json', '--workspace', example,
+                         '--output', approval, '--trusted').stdout.strip()
+            self.assertRegex(pin, r'^[0-9a-f]{64}$')
+            ids, native_ids = [], []
+            for name in ('request-1', 'request-2'):
+                output = root / name
+                invoke('vigilia-execute', 'request', approval, '--approval-sha256', pin, '--point', 'unit',
+                       '--workspace', example, '--output-directory', output, '--trusted')
+                invoke('vigilia-execute', 'validate', output, '--approval-sha256', pin, '--require-pass')
+                request = json.loads((output / 'request.json').read_text())
+                result = json.loads((output / 'sweep/sweep.json').read_text())
+                self.assertEqual([p['status'] for p in result['points']], ['passed'])
+                ids.append(request['request_id'])
+                native_ids.append(result['points'][0]['run_id'])
+                self.assertEqual(inventory(example), before)
+                self.assertFalse((example / 'observed.csv').exists())
+            self.assertNotEqual(*ids)
+            self.assertNotEqual(*native_ids)
+            # The other approved point has no applicable independent reference.
+            # Approval is policy, not verification or a promise of availability.
+            output = root / 'missing-reference'
+            invoke('vigilia-execute', 'request', approval, '--approval-sha256', pin, '--point', 'half',
+                   '--workspace', example, '--output-directory', output, '--trusted', expected=1)
+            invoke('vigilia-execute', 'validate', output, '--approval-sha256', pin)
+            invoke('vigilia-execute', 'validate', output, '--require-pass', expected=1)
+            self.assertEqual(inventory(example), before)
+            self.assertFalse((example / 'observed.csv').exists())
 
     def test_native_parameter_sweep(self):
         with tempfile.TemporaryDirectory() as work:

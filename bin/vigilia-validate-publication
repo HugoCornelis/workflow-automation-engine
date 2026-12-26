@@ -73,6 +73,9 @@ def outside_evidence(path):
         require(not ((parent / 'evidence-manifest.json').is_file() or
                      ((parent / 'run.json').is_file() and (parent / 'results.jsonl').is_file())),
                 f'publication output must be outside native evidence: {parent}')
+        require(not any((parent / marker).exists() or (parent / marker).is_symlink()
+                        for marker in ('execution-manifest.json', 'execution-incomplete.json')),
+                f'publication output must be outside execution evidence: {parent}')
         # A sweep is also immutable evidence. Load the shared distinction
         # between input plans and aggregate evidence only if relevant.
         if any((parent / marker).exists() or (parent / marker).is_symlink()

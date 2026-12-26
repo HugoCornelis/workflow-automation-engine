@@ -33,6 +33,8 @@ documentation:
     Publish independently validated retained sweeps: exact typed parameter navigation,
     verified point details, separate inspection and verification outcomes,
     portable packages and refusal to modify source evidence.
+    Exercise explicitly approved local requests, pinned workspace staging,
+    independent native run identities, and retained request validation.
 command_definitions:
   - description: Verify reusable processing utilities and legacy comparison boundaries
     command: python3 ci/tests/test-vigilia-process-utilities.py

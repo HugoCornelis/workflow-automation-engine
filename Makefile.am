@@ -30,6 +30,7 @@ dist_bin_SCRIPTS = \
 	bin/vigilia-evidence \
 	bin/vigilia-process \
 	bin/vigilia-sweep \
+	bin/vigilia-execute \
 	bin/workflow \
 	bin/cpu_trace_2_timeline \
 	bin/cpu_timeline_compare \
