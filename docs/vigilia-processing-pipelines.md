@@ -1601,9 +1601,11 @@ acceptance. D12b.1 passed local acceptance at `6051639`: 45 processing tests,
 collection demo, installation, manual generation and smoke. D12b.2 passed
 local acceptance at `a1524d8`: focused processing and workflow tests, real
 Chromium, native demo and installed configuration tests, installation, manual
-generation and smoke. D12b.3 delivers explicit new collection epochs for
-acceptance, concluding the planned D0–D12 development cycle once the
-focused tests, native demo, browser integration and smoke are accepted.
+generation and smoke. D12b.3 passed local acceptance at `341aa29`: 49 focused processing tests,
+21 configured workflow tests, real Chromium, installed configuration and
+native collection demo tests, demo manual generation and smoke (exit 0).
+Merged master `6474dc1` has the identical source tree, completing the planned
+D0–D12 development cycle. See the [merged-source documentation audit](design/documentation-audit-6474dc1.md).
 Further scalability, usability, hard isolation and release qualification are
 separate follow-up work; the current local trusted execution boundary is
 unchanged.
