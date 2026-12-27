@@ -53,6 +53,29 @@ A shared Git checkout of a project configuration can be installed in the same
 way after review; keep machine-specific settings and credentials separate from
 the shared source.
 
+## Install the repository automation configuration
+
+Installing the engines does not install every project-specific launcher. To
+use the tutorials, demos, CI operations and documentation operations under
+`automation-workflow`, run from the source checkout as your normal user:
+
+```bash
+(
+    cd configured-workflows
+    workflow builtin configuration_install -- --commands --no-bash-completion
+)
+export PATH="$HOME/.local/bin:$HOME/bin:$PATH"
+automation-workflow --help-targets
+automation-workflow --help-workflows
+```
+
+This installs the launcher and source configuration locator, not a copy of the
+checkout. Keep the checkout available. If using a non-default engine path,
+append `--engine-path "$(command -v workflow)"` to the installation command.
+Perform this step after upgrades when the installed engine or source location
+changes. See [the demo guide](demos/README.md) and [documentation index](README.md).
+The basic Workflow and Vigilia examples do not require `automation-workflow`.
+
 ## Optional implementation links
 
 The installed project launcher and configuration locator identify the source
@@ -135,7 +158,10 @@ The launcher and configuration locator remain required for project discovery.
 - **PDF manuals and AI queries of generated manuals:** Install `pandoc` and
   a LaTeX distribution, for example `texlive-latex-extra`. Existing PDF queries
   do not need to regenerate a manual. AI requests additionally need an API
-  credential and access to the configured endpoint.
+  credential and access to the configured endpoint. The default Workflow viewer
+  is Okular; install it if desired or generate without viewing using `--no-view`.
+- **Optional browser integration regressions:** Follow the [Playwright and Chromium setup](vigilia-processing-publication.md#acceptance-checks).
+  Basic HTML viewing needs only a browser, not Playwright.
 - **Remote and container workflows:** Install the relevant SSH client,
   `sshpass`, `tmux` or Docker tooling only as required by your configurations.
   Docker access is privileged; provision it according to your organization's
