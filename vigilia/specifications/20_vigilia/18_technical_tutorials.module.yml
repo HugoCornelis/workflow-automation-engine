@@ -75,3 +75,9 @@ command_definitions:
       - description: Are links, distributed files, marked Bash and the builtin RST up to date?
         exit_code: 0
         timeout: 60
+  - description: Basic integrated user guide
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial basic-integrated
+    command_tests:
+      - description: Can the user separate the process from the requirement and retain recovery results?
+        exit_code: 0
+        timeout: 200

@@ -13,6 +13,7 @@ DOCS = ROOT / 'docs/tutorials'
 GUIDES = {
     'basic-workflow': ('workflow.md', ['project', 'artifact', 'manual']),
     'basic-vigilia': ('vigilia.md', ['specification', 'pass', 'regression', 'manual-recover']),
+    'basic-integrated': ('using-workflow-and-vigilia.md', ['process', 'product', 'recovery']),
 }
 TUTORIALS = {
     'workflow-extension-programming': ['project', 'python-plugin', 'completion', 'perl-and-shell'],

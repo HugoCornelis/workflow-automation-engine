@@ -130,6 +130,12 @@ EXTRA_DIST = \
 	run_harness.sh \
 	workflow-engine-manual-builtin.pdf \
 	workflow-engine-manual-builtin.rst \
+	docs/design/README.md \
+	docs/engineering/README.md \
+	docs/reference/README.md \
+	docs/reference/vigilia-processing.md \
+	docs/reference/vigilia-publication.md \
+	docs/user-guide/using-workflow-and-vigilia.md \
 	README.md \
 	docs/document-workflows.md \
 	docs/demos/README.md \
