@@ -156,6 +156,23 @@ class AdapterTests(unittest.TestCase):
         self.assertIn(ADAPTER.name, (ADAPTER.parent / 'automation-configuration-data/workflow_filenames.yml').read_text())
 
 
+    def test_documentation_maintenance_adapters(self):
+        scheduled = []
+        ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),
+              '_completor_generic_expander': lambda data: data}
+        exec(compile(ADAPTER.read_text(), str(ADAPTER), 'exec'), ns)
+        for op, native in [('validate', 'validate'), ('check_links', 'links'), ('check_manuals', 'manuals')]:
+            prefix = 'documentation_' + op
+            ns[prefix](['--root', 'directory; $(touch bad)'])
+            commands, options = scheduled.pop()
+            self.assertIn(native + " --root 'directory; $(touch bad)'", commands[0])
+            self.assertTrue(options['literal_dry_run'])
+            self.assertTrue(options['propagate_exit_code'])
+            self.assertIn('--root', ns[prefix + '_help'](op, []))
+            self.assertEqual(ns[prefix + '_completor'](op, [], {})['operation_path'],
+                             ['documentation', op])
+
+
 PUBLICATION_ADAPTER = ROOT / 'configured-workflows/automation-commands-publication.py'
 PUBLICATION_PROCESSOR = ROOT / 'configured-workflows/publication-workflows.py'
 PUBLICATION_MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'dossier', 'sweep', 'validate', 'package', 'show')

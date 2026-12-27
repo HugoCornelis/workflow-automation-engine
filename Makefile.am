@@ -82,6 +82,54 @@ EXTRA_DIST = \
 	docs/vigilia-docker-preparation.md \
 	docs/workflow-native-colour.md \
 	ci/tests/test-workflow-native-colour.py \
+	.github/workflows/regression-tests.yml \
+	.gitlab-ci.yml \
+	CONTRIBUTING.md \
+	INSTALL \
+	SECURITY.md \
+	ci/ARTIFACTS.md \
+	ci/CI-EVIDENCE.md \
+	ci/EXECUTION.md \
+	ci/README.md \
+	ci/check-documentation.py \
+	ci/documentation-manual.py \
+	ci/download-artifacts.py \
+	ci/execution_metadata.py \
+	ci/install-dependencies.sh \
+	ci/test.sh \
+	ci/tests/test-documentation.py \
+	ci/validate-report.pl \
+	configure.ac \
+	docs/README.md \
+	docs/applications.md \
+	docs/ci-cd-architecture.md \
+	docs/ci-docker-pilot.md \
+	docs/ci-engine-integration-audit.md \
+	docs/ci-test-profile-inventory.md \
+	docs/design/documentation-audit-6474dc1.md \
+	docs/installation.md \
+	docs/reference/vigilia-configuration.md \
+	docs/reference/vigilia-specifications.md \
+	docs/reference/workflow-configuration.md \
+	docs/reference/workflow-programming.md \
+	docs/tag-query.md \
+	docs/test-specification-prerequisites.md \
+	docs/user-guide/vigilia.md \
+	docs/user-guide/workflow.md \
+	docs/vigilia-assurance-policy.md \
+	docs/vigilia-exit-code-exact-output-design.md \
+	docs/vigilia-report-counters.md \
+	docs/vigilia-requirements-trace.md \
+	docs/vigilia-test-module-file-formats.md \
+	docs/workflow-ai-queries-and-builtins.md \
+	docs/workflow-python-inline-cache.md \
+	docs/workflow-vigilia-ci-implementation-plan.docx \
+	docs/workflow-vigilia-ci-implementation-plan.md \
+	license-exceptions.txt \
+	perl/Neurospaces/Tester.pm \
+	run_harness.sh \
+	workflow-engine-manual-builtin.pdf \
+	workflow-engine-manual-builtin.rst \
 	README.md \
 	docs/document-workflows.md \
 	docs/demos/README.md \
