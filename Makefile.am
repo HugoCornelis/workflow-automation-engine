@@ -60,6 +60,7 @@ endif
 # Project-local colour files are distributed as templates, not installed into
 # system colour directories. The native workflow engine reads project copies.
 EXTRA_DIST = \
+	.gitattributes \
 	vigilia.config \
 	bin/workflow-files/conf.neurospaces-configuration \
 	bin/workflow-files/conf.neurospaces-workflow \
@@ -132,6 +133,7 @@ EXTRA_DIST = \
 	workflow-engine-manual-builtin.rst \
 	docs/design/README.md \
 	docs/design/documentation-roadmap.md \
+	docs/design/documentation-release-checklist.md \
 	docs/engineering/README.md \
 	docs/reference/README.md \
 	docs/reference/vigilia-processing.md \

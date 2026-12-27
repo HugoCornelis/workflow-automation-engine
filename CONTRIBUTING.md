@@ -16,3 +16,11 @@ Follow the [installation guide](docs/installation.md) and the
 suite needs a disposable environment. Include the relevant test results with
 the proposed change, and do not include credentials or sensitive execution
 artifacts. Report security issues privately as described in [SECURITY.md](SECURITY.md).
+
+
+## Documentation maintenance
+
+Keep user guides, examples, help strings and reference material synchronized
+with the implementation. For the offline validation commands, builtin manual
+regeneration, native exercises and actual source archive checks, follow the
+[documentation release checklist](docs/design/documentation-release-checklist.md).

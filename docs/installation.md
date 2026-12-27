@@ -160,6 +160,10 @@ The launcher and configuration locator remain required for project discovery.
   do not need to regenerate a manual. AI requests additionally need an API
   credential and access to the configured endpoint. The default Workflow viewer
   is Okular; install it if desired or generate without viewing using `--no-view`.
+- **Documentation maintenance:** The checked-in portable builtin help reference
+  uses Python ReportLab for regeneration and Poppler for PDF checks. Install
+  `python3-reportlab poppler-utils` if maintaining that reference. See the
+  [documentation release checklist](design/documentation-release-checklist.md).
 - **Optional browser integration regressions:** Follow the [Playwright and Chromium setup](vigilia-processing-publication.md#acceptance-checks).
   Basic HTML viewing needs only a browser, not Playwright.
 - **Remote and container workflows:** Install the relevant SSH client,

@@ -1212,6 +1212,14 @@ class InstalledAdapterTests(unittest.TestCase):
             workflows = run([launcher, '--help-workflows'])
             for op in OPERATIONS:
                 self.assertIn('documentation workflow_' + op, workflows)
+            for mode, native in [('validate', 'validate'), ('check_links', 'links'), ('check_manuals', 'manuals')]:
+                self.assertIn('documentation ' + mode, workflows)
+                operation = [launcher, 'documentation', mode]
+                self.assertIn('--root', run([*operation, '--help']))
+                preview = run([*operation, '--dry-run', '--', '--root', str(ROOT)])
+                self.assertIn('ci/check-documentation.py" ' + native, preview)
+                self.assertNotIn('Running in dry_run', preview)
+            run([launcher, 'documentation', 'validate', '--', '--source-only'])
             # The native CI entry points schedule the same configured process.
             # Inspect and preview only: recursively running CI here would run this test again.
             self.assertIn('ci plan', workflows)

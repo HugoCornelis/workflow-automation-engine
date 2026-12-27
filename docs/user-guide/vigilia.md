@@ -70,7 +70,8 @@ An expected string must express the requirement, not just the current behavior.
 ```bash
 vigilia-modules --module greeting.module.yml
 vigilia --show-command-tests --reporting-directory inspection
-vigilia --module greeting.module.yml --console-type linear     --output-xml-junit --reporting-directory report-pass
+vigilia --module greeting.module.yml --console-type linear \
+    --output-xml-junit --reporting-directory report-pass
 vigilia-validate-junit report-pass/junit.xml
 vigilia-validate-run-metadata report-pass/run.json
 ```
@@ -106,7 +107,8 @@ For interactive prompt/response, regex and file examples, see the
 <!-- workflow: id=regression tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
 printf '%s' 'unexpected greeting' > greeting.txt
-if vigilia --module greeting.module.yml --console-type linear     --output-xml-junit --reporting-directory report-fail; then
+if vigilia --module greeting.module.yml --console-type linear \
+    --output-xml-junit --reporting-directory report-fail; then
     echo 'Unexpected success' >&2
     false
 else
@@ -154,10 +156,12 @@ a test pass. Restore the product when the requirement has not changed.
 
 <!-- workflow: id=manual-recover tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
-vigilia --tag-query 'tutorial AND audience:user' --output-html     --output-concise manual --reporting-directory manual-inspection
+vigilia --tag-query 'tutorial AND audience:user' --output-html \
+    --output-concise manual --reporting-directory manual-inspection
 test -f manual-html/index.html
 printf '%s' 'hello from workflow' > greeting.txt
-vigilia --module greeting.module.yml --console-type linear     --output-xml-junit --reporting-directory report-recovered
+vigilia --module greeting.module.yml --console-type linear \
+    --output-xml-junit --reporting-directory report-recovered
 ```
 <!-- workflow: end -->
 

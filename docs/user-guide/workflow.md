@@ -45,7 +45,8 @@ with its disposable HOME and working directory).
 <!-- workflow: id=project tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
 workflow builtin project_start wv-basic-shell
-workflow builtin configuration_install -- --commands --no-bash-completion     --engine-path "$(command -v workflow)"
+workflow builtin configuration_install -- --commands --no-bash-completion \
+    --engine-path "$(command -v workflow)"
 export PATH="$HOME/.local/bin:$HOME/bin:$PATH"
 wv-basic-shell-workflow --help-targets
 wv-basic-shell-workflow --help-workflows
@@ -126,7 +127,8 @@ as in section 1. Source-based loading is the default.
 
 <!-- workflow: id=manual tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
-wv-basic-shell-workflow builtin manual examples_sh --     --no-output-pdf --no-view --no-include-interactions
+wv-basic-shell-workflow builtin manual examples_sh -- \
+    --no-output-pdf --no-view --no-include-interactions
 ```
 <!-- workflow: end -->
 
