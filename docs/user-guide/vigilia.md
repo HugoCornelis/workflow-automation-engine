@@ -1,0 +1,172 @@
+# Vigilia user guide
+
+[Documentation](../README.md) · [Installation](../installation.md) · [Workflow user guide](workflow.md)
+
+Vigilia describes what an application is supposed to do and checks that
+independently when you run it. This guide uses a local command, plain text
+and YAML, with no numerical processing, Docker or AI dependency.
+
+## 1. Create a test project
+
+Use a fresh directory, not an existing project. To scaffold a library with a
+commented configuration and initial module, review and use:
+
+```bash
+vigilia configuration-create --help
+vigilia configuration-create greeting demo greeting-template
+```
+
+The generated template is a starting point, not a fully specified passing
+test. Inspect and replace its example assertions before running it. The
+following independent exercise instead creates a minimal complete project
+directly, so the expected behavior is explicit.
+
+## 2. Write the first specification
+
+Run the marked blocks together in a fresh directory, or use the
+[document runner](../document-workflows.md#operations) with its disposable
+HOME and workspace.
+
+<!-- workflow: id=specification tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+mkdir -p vigilia/specifications
+cat > vigilia.config <<'PERL'
+return {
+    core_directory => './',
+    description => 'Basic greeting verification',
+    html_output_directory => './manual-html',
+    package => {name => 'greeting', version => 'demo'},
+};
+PERL
+cat > vigilia/specifications/greeting.module.yml <<'YAML'
+---
+name: greeting.module.yml
+description: Greeting product specification
+documentation:
+  purpose: The greeting command produces the required greeting.
+tags: [tutorial, audience:user]
+command_definitions:
+  - description: Read the greeting
+    command: /bin/cat
+    arguments: [greeting.txt]
+    command_tests:
+      - description: Required greeting and successful termination
+        read: {exact: hello from workflow}
+        exit_code: 0
+        timeout: 5
+YAML
+printf '%s' 'hello from workflow' > greeting.txt
+```
+<!-- workflow: end -->
+
+The configuration identifies the project and its specification root. The
+module contains command definitions, each containing one or more assertions.
+The command describes the product operation on which the tests operate.
+An expected string must express the requirement, not just the current behavior.
+
+## 3. Inspect and verify
+
+<!-- workflow: id=pass tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+vigilia-modules --module greeting.module.yml
+vigilia --show-command-tests --reporting-directory inspection
+vigilia --module greeting.module.yml --console-type linear     --output-xml-junit --reporting-directory report-pass
+vigilia-validate-junit report-pass/junit.xml
+vigilia-validate-run-metadata report-pass/run.json
+```
+<!-- workflow: end -->
+
+Inspection does not run the tested command. A standalone module can be selected
+by its exact path relative to the specification library. Use `--show-modules`,
+`--tags tutorial`, or a Boolean `--tag-query 'tutorial AND audience:user'`
+for more selection options; see the [tag guide](../tag-query.md).
+Keep separate report directories for distinct invocations; do not use an old
+report directory to retain evidence from a new invocation.
+
+## 4. Understand the basic assertion types
+
+| Declaration | Meaning |
+| --- | --- |
+| `read: ready` | Read until literal text occurs in PTY output |
+| `read: ['-re', 'error [0-9]+']` | Match a regular expression |
+| `read: {exact: ready}` | Compare complete remaining stream at process exit |
+| `exit_code: 0` | Check termination status (can expect nonzero) |
+| `write: Ada` | Send input and a newline to the application |
+| `timeout: 5` | Bound waiting for the assertion |
+| `read: {application_output_file: result.txt, expected_output: ready}` | Compare an artifact |
+
+The PTY combines stdout and stderr. Exact output waits for termination, is
+not a substring comparison and should be the first and final output assertion.
+Do not place a subsequent interactive input step after it.
+For interactive prompt/response, regex and file examples, see the
+[specification tutorial](../tutorials/vigilia-specification-development.md).
+
+## 5. Detect and diagnose a regression
+
+<!-- workflow: id=regression tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+printf '%s' 'unexpected greeting' > greeting.txt
+if vigilia --module greeting.module.yml --console-type linear     --output-xml-junit --reporting-directory report-fail; then
+    echo 'Unexpected success' >&2
+    false
+else
+    test "$?" -eq 1
+fi
+test -f report-fail/report.yml
+```
+<!-- workflow: end -->
+
+A failure is a recorded mismatch. An error is an inability to perform a
+valid assertion (for example failed acquisition or malformed specification).
+The tested application's nonzero exit is not necessarily a failure if that
+exit was expected. A valid JUnit XML file can still record failures.
+Inspect report.yml, results.jsonl, junit.xml and per-test expected, seen and
+diff artifacts in the report directory. See
+[report tools](../vigilia-report-tools.md) and
+[run metadata](../vigilia-run-metadata.md).
+
+## 6. Maintain a specification, not just a snapshot of behavior
+
+These native operations are useful when maintaining a file-structured
+library. Consult the current help before using them on reviewed files.
+
+| Command | Purpose and cautions |
+| --- | --- |
+| `vigilia configuration-create --help` | Create the initial configuration and module template |
+| `vigilia module-create --help` | Add a named module, description and documentation |
+| `vigilia command-add --help` | Add a command and expected output; may run that command |
+| `vigilia command-update --help` | Replace expected command output; may run that command |
+| `vigilia command-correct --help` | Correct expected output using a specific existing error report |
+| `vigilia module-update --help` | Reproduce an existing module in file-structured YAML (or requested format) |
+| `vigilia module-renumber --help` | Renumber module definitions; review paths and links first |
+| `vigilia report-summaries --help` | Locate earlier report summary files |
+
+For example, in a different reviewed scaffolded library:
+`vigilia module-create basics 'Basic expected behavior'`. To inspect output
+for a proposed new command, see the `command-add --output-stdout` option.
+Even previewing a captured output may execute the external command; prefer
+an explicitly supplied `--command-output` when appropriate. Keep a clean Git
+working tree, review diffs, independently establish the requirement and
+re-run verification. Never correct a failed specification solely to make
+a test pass. Restore the product when the requirement has not changed.
+
+## 7. Generate a simple product user manual
+
+<!-- workflow: id=manual-recover tags=tutorial,local,ci:smoke,ci:regression -->
+```bash
+vigilia --tag-query 'tutorial AND audience:user' --output-html     --output-concise manual --reporting-directory manual-inspection
+test -f manual-html/index.html
+printf '%s' 'hello from workflow' > greeting.txt
+vigilia --module greeting.module.yml --console-type linear     --output-xml-junit --reporting-directory report-recovered
+```
+<!-- workflow: end -->
+
+Open the generated manual in a browser. It contains selected expected behavior,
+not proof that the product passed. The manual was generated even while the
+product had the defect. To publish LaTeX or PDF, use the optional dependencies
+documented in the [specification manual guide](../vigilia-specification-manuals.md).
+Review the configuration and select only suitable audience tags.
+
+Continue with [using the two engines together](using-workflow-and-vigilia.md),
+the [technical tutorials](../tutorials/README.md) or the
+[specification reference](../reference/vigilia-specifications.md).
