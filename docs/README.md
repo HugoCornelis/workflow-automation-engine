@@ -30,3 +30,9 @@ A tutorial teaches a skill; a demonstration shows a capability. A reference
 describes supported interfaces; an architecture record explains intent and
 limitations. Native help is the immediate reference for the installed version.
 Use source files from the same revision, not a manual from another release.
+
+The checked-in builtin reference is a source-derived snapshot of the core and
+package help handlers (not a project-specific native manual). Maintain it with
+`python3 ci/documentation-manual.py --write` (Python ReportLab, Perl and
+Poppler); check with `python3 ci/documentation-manual.py`. For live configured
+help use `workflow builtin manual builtin` or the project launcher.
