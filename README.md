@@ -73,7 +73,7 @@ wv-greeting-demo-workflow examples_sh sh_single_command
 
 The last command prints `an example of the invocation of a single command`. Dry-run mode previews the operation instead of executing it. Use `--interactions` to inspect the scheduled commands and execution roles; the generated `wv-greeting-demo-configuration-data/roles.yml` contains examples of local, SSH, Docker and `tmux` roles. The remote examples are not needed here.
 
-Now replace the generated shell operation with your own procedure. It produces a small artifact, `greeting.txt`, in the current directory and describes its purpose in a help annotation:
+Now replace the generated shell operation with your own procedure. It produces a small artifact, `greeting.txt`, in the current directory and describes its purpose in a source comment:
 
 <!-- workflow: id=workflow-artifact tags=tutorial,workflow,local,ci:smoke,ci:regression -->
 ```bash
@@ -89,7 +89,7 @@ cat greeting.txt
 ```
 <!-- workflow: end -->
 
-The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Share the source configuration as a Git repository, either alongside the product or independently; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
+The artifact contains `hello from workflow`. The procedure and its description now live in the project configuration rather than in a developer's shell history. File-based shell operations are discoverable by filename; a `# help:` comment alone does not provide native `--help` or a generated operation manual entry. Share the source configuration as a Git repository, either alongside the product or independently; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
 
 ## Getting started with `vigilia`
 

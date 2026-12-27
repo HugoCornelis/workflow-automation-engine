@@ -37,9 +37,13 @@ For Perl, registered functions are in package Command; use
 an array reference of commands. See the executable tutorial for an exact
 Perl example and [the tested Perl extension source](../../vigilia/specifications/workflow-configurations/feature-testing/feature-testing-commands-perl_examples).
 
-Shell files use engine annotations such as `# help:`, `# role:` and
-`# allow_fail:`; see generated examples and inspect interactions rather than
-assuming that the whole file is executed by a single shell interpreter.
+A shell-file operation is scheduled as one script invocation. Its filename
+and target directory make it discoverable. Comments such as `# help:`,
+`# role:` and `# allow_fail:` occur in generated examples, but the
+shell-file dispatcher passes the script to the shell rather than interpreting
+these comments as help, role or failure-policy declarations. Use an explicit
+registered operation/plugin when you need Workflow scheduling options.
+Inspect the source script and its scheduled invocation before execution.
 
 ## Scheduling and options
 
@@ -80,7 +84,11 @@ with `analysis`, `complete_arguments_array`, `operation_path`,
 `option_descriptions` and `positional_arguments`, following the
 [document adapter](../../configured-workflows/automation-commands-document-workflows.py).
 The completion implementation should never run the product. Native help
-and completion are distinct from the operation implementation.
+and completion are distinct from the operation implementation. Shell files
+without registered help handlers do not support individual `--help` and
+are not included as operation entries in the native generated manual. A
+separate target-matched Perl or Python help handler can document a shell
+operation.
 Inspect `--help-workflows`, `--interactions` and `--dry-run` before execution.
 
 ## Packages and AI

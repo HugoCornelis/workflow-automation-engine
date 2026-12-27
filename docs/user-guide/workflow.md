@@ -24,12 +24,14 @@ installation use the project's name, not the literal example `PROJECT`.
 ```bash
 PROJECT-workflow --help-targets
 PROJECT-workflow --help-workflows
-PROJECT-workflow TARGET OPERATION --help
+PROJECT-workflow TARGET OPERATION --help   # when the operation has a help handler
 PROJECT-workflow TARGET OPERATION --interactions
 PROJECT-workflow TARGET OPERATION --dry-run
 ```
 
-Substitute actual names. `--interactions` shows scheduled commands and roles;
+Substitute actual names. Individual `--help` requires a help handler; a
+shell-file operation can be discovered without one. `--interactions` shows
+scheduled commands and roles;
 `--dry-run` previews instead of executing. Not every legacy operation prints
 a copyable shell command; use interactions for additional detail. A plugin
 must respect the execution mode; review unfamiliar project code first.
@@ -59,10 +61,11 @@ The last command prints the generated example. Nothing remote is required.
 
 ## 3. Replace an example with useful process knowledge
 
-A shell-operation file is a sequence of scheduled commands with supported
-annotations; it is not an arbitrary shell script with guaranteed persistent
-shell state across commands or roles. Keep a multi-step shell program in a
-separate reviewed script and schedule its invocation if you need that behavior.
+A shell-operation file is invoked as a single scheduled shell command. Its
+shebang and contents determine the script's interpreter and behavior; the
+interaction diagram shows the script invocation, not each internal statement.
+The `# help:` comment documents its purpose for readers of the source file.
+It does not register a Workflow help handler.
 
 <!-- workflow: id=artifact tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
@@ -71,7 +74,9 @@ cat > wv-basic-shell-commands-data/examples_sh/sh_single_command.sh <<'SH'
 printf '%s' 'hello from workflow' > greeting.txt
 # help: Generate the greeting artifact in the current directory.
 SH
-wv-basic-shell-workflow examples_sh sh_single_command --help
+wv-basic-shell-workflow --help-workflows | grep -F "examples_sh sh_single_command"
+grep -Fx "# help: Generate the greeting artifact in the current directory." \
+    wv-basic-shell-commands-data/examples_sh/sh_single_command.sh
 wv-basic-shell-workflow examples_sh sh_single_command --interactions
 wv-basic-shell-workflow examples_sh sh_single_command --dry-run
 test ! -e greeting.txt
@@ -80,9 +85,12 @@ test "$(cat greeting.txt)" = 'hello from workflow'
 ```
 <!-- workflow: end -->
 
-The generated help annotation makes the operation discoverable. Editing the
-source changes what gets loaded next time; do not reinstall a separate
-implementation symlink on each edit.
+The operation is discoverable because of its filename and target directory.
+Read the comment and script to learn its purpose; use interactions and dry run
+to inspect its invocation without executing it. Individual `--help` is not
+available for this shell operation alone. Editing the source changes what
+gets loaded next time; do not reinstall a separate implementation symlink
+on each edit.
 
 ## 4. Organize targets and operations
 
@@ -97,7 +105,7 @@ This creates target metadata and example shell files under
 `wv-basic-shell-commands-data/maintenance/`. Inspect the example files;
 do not execute the generated remote examples without configuring their roles.
 For a new local operation, add a file `status.sh` in that directory, for example
-with `printf '%s\n' ready` and a `# help: Show local status.` annotation.
+with `printf '%s\n' ready` and a `# help: Show local status.` comment.
 Discover it with `--help-workflows`, inspect and execute
 `wv-basic-shell-workflow maintenance status`. The `workflow_add` builtin
 creates Perl/Python operations; use its help for that more advanced path.
@@ -125,19 +133,34 @@ registry and command files) in Git. Ignore volatile data, caches, personal paths
 and secrets. A colleague clones the repository and installs its configuration
 as in section 1. Source-based loading is the default.
 
+The native manual generator collects registered operation help handlers.
+A shell-only target without such handlers does not supply operation entries
+to that manual. Use the already generated `perl_examples` target to try the
+manual generator without writing any Perl code. Its help handlers describe
+the example operations; this command neither executes those examples nor
+starts a viewer.
+
 <!-- workflow: id=manual tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
-wv-basic-shell-workflow builtin manual examples_sh -- \
+wv-basic-shell-workflow builtin manual perl_examples -- \
     --no-output-pdf --no-view --no-include-interactions
+manual=wv-basic-shell-volatile-data/dynamically-generated-manuals/wv-basic-shell-manual-perl_examples.rst
+test -s "$manual"
+grep -F "Operation: perl_examples single_command" "$manual"
+test "$(cat greeting.txt)" = 'hello from workflow'
 ```
 <!-- workflow: end -->
 
 The manual command writes RST in the project's volatile manual directory.
 With optional PDF tooling installed, run
-`wv-basic-shell-workflow builtin manual examples_sh -- --no-view`
+`wv-basic-shell-workflow builtin manual perl_examples -- --no-view --no-include-interactions`
 to generate a PDF without starting the default viewer. Review help first.
 The [builtin command reference](../../workflow-engine-manual-builtin.rst)
-documents the engine's own operations.
+documents the engine's own operations. For the shell-only procedures in
+your project, keep the purpose, arguments and usage in the script comments
+or a project README. To include them in native help and manuals, implement
+a registered help handler as described in the
+[programming reference](../reference/workflow-programming.md#help-and-completion).
 
 ## 7. Diagnose problems
 

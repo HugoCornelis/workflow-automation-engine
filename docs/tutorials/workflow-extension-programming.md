@@ -80,7 +80,7 @@ grep -F 'release' completions.txt
 
 ## 3. Implement a Perl operation and a shell operation
 
-A Perl plugin defines functions in package `Command`; the operation receives an array reference. Shell operations live in the target directory under `-commands-data` and may provide a `# help:` annotation. These are three ways to expose operations, not three separate user interfaces.
+A Perl plugin defines functions in package `Command`; the operation receives an array reference. Shell operations live in the target directory under `-commands-data` and may contain a `# help:` source comment. Unlike a registered help function, that comment is not selected by native `--help` or the manual generator. All three forms expose operations through the same command-line interface.
 
 <!-- workflow: id=perl-and-shell tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
