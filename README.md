@@ -13,7 +13,8 @@ Together, they provide executable engineering knowledge bases that can be shared
 - **Engineering process automation:** Standardize and reuse build, deployment, debugging and maintenance procedures across projects.
 - **Executable documentation:** Generate project manuals from workflow help and audience-specific product manuals from tagged test specifications, keeping a single source of truth for expected behavior.
 - **Software and hardware verification:** Describe expected behavior and perform functional, integration and regression tests, including interactive command-line tests.
-- **Derived and graphical verification:** Transform expected and observed artifacts, compare derived representations numerically or textually, and generate graphical views (for example, CPU timelines). [Declarative processing pipelines](docs/vigilia-processing-pipelines.md) are an evolving capability.
+- **Derived and graphical verification:** Transform expected and observed artifacts, compare derived representations numerically or textually, and generate graphical views (for example, CPU timelines). [Declarative processing pipelines](docs/reference/vigilia-processing.md) support sequential and branching derivations, typed parameters and indexed references.
+- **Interactive engineering documentation:** Publish validated, portable evidence with figures, tables, multimedia and browser-local views. Explore independent parameter sweeps and retained collections, compare recorded numerical results and explicitly request reviewed local experiments. [Publication and experimentation reference](docs/reference/vigilia-publication.md).
 - **Continuous integration and delivery:** Orchestrate engineering operations and integrate verification, structured reporting and failure analysis into CI/CD pipelines.
 - **Embedded systems engineering:** Integrate kernel, firmware, Yocto and Buildroot tooling, emulators and target systems.
 - **Infrastructure and device fleets:** Coordinate operations and system integration across hosts, containers, services and devices.
@@ -44,6 +45,8 @@ sudo make install
 workflow --help
 vigilia --help
 ```
+
+To run the repository-specific tutorial, demonstration and CI workflows, also [install the automation configuration](docs/installation.md#install-the-repository-automation-configuration).
 
 No Docker daemon, remote host or AI account is needed for the following local tutorials. For optional dependencies, other distributions and safe regression testing, see the [installation guide](docs/installation.md).
 
@@ -190,7 +193,7 @@ automation-workflow builtin manual demo
 
 Review the corresponding procedure first. The sweep demonstration prepares
 its own indexed references, executes passing and intentionally failing sweeps
-and retains both validated interactive publications in a fresh workspace.
+and retains both validated interactive publications in a fresh workspace. The retained-collection demonstration connects independent runs, pinned query snapshots, numerical comparisons and optional local exploration. Portable HTML never starts an application; an explicitly provisioned, trusted loopback service can prepare and authorize reviewed local requests and retain new evidence in separate collection epochs. See the [demonstration catalog](docs/demos/README.md) for the trust boundaries.
 
 
 Each tutorial links to reference material and existing implementations for deeper exploration. The marked local examples are continuously verified in the smoke and regression profiles; optional remote, container and live AI examples are not executed by those tutorials.

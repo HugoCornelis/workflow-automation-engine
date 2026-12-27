@@ -1,9 +1,11 @@
 # Vigilia declarative derivation, comparison and rendering pipelines
 
 Status: architectural design and implementation audit; development roadmap D0–D12 (including D7a–D7c).
-The current implementation is described separately from proposed behavior. This
-is not a new specification schema or a claim that the proposed capabilities are
-already implemented. The audit is based on the source tree corresponding to
+The D0–D12 development cycle has been accepted and merged (master
+`6474dc1`). The implementation contracts added during that cycle below and the
+[processing reference](reference/vigilia-processing.md) describe available
+capabilities. Earlier design proposals are retained for historical context, not
+as independently supported schema. The original audit is based on the source tree corresponding to
 `132f7b1` (branch `vigilia-semantic-rendering`), after semantic manual rendering
 and console improvements. See [the existing conversion reference](../CONVERSIONS.md)
 for currently available interfaces.

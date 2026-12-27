@@ -90,5 +90,10 @@ or validation fails, the demo stops and retains the workspace for diagnosis.
 An interactive filter is a read-only query over observed configurations.
 It does not express exhaustive coverage or permit a new application execution.
 For large sweeps, see the [scaling roadmap](../vigilia-processing-publication.md#scaling-parameter-space-exploration).
-Approved execution is a separately authorized local operation. A browser
-execution service is a future increment, not a feature of these HTML files.
+Portable publications remain read-only; they cannot execute an application.
+The optional local collection explorer can browse retained evidence, prepare reviewed
+proposals and, only when the operator explicitly enables trusted execution, admit
+an exact approved point after separate confirmation. Validated new request evidence
+can be incorporated into a new collection epoch; the earlier epoch remains unchanged.
+This loopback service is not a hosted service, authentication system or sandbox.
+See [the collection demo](retained-collection.md) for the complete sequence.
