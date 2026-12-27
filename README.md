@@ -6,6 +6,8 @@
 `vigilia` captures **product knowledge** in executable test specifications that document and verify the expected behavior of software and hardware systems.
 Together, they provide executable engineering knowledge bases that can be shared as Git repositories, reviewed and evolved collaboratively, and developed, queried and extended with AI assistance without requiring AI for execution or verification.
 
+**New to the tools?** Start with the [documentation index](docs/README.md), the [Workflow user guide](docs/user-guide/workflow.md) or the [Vigilia user guide](docs/user-guide/vigilia.md).
+
 ## Applications
 
 - **Engineering process automation:** Standardize and reuse build, deployment, debugging and maintenance procedures across projects.
@@ -217,11 +219,13 @@ See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.m
 | Topic | Resources |
 | --- | --- |
 | Executable documents | [Tagged document workflows](docs/document-workflows.md) |
+| Technical reference | [Reference index](docs/reference/README.md), [workflow programming](docs/reference/workflow-programming.md), [Vigilia specification language](docs/reference/vigilia-specifications.md) |
 | Workflow configuration | [Builtin manual](workflow-engine-manual-builtin.pdf), [example configuration](vigilia/specifications/workflow-configurations/feature-testing/README.md), [native colour coding](docs/workflow-native-colour.md) |
 | Vigilia specifications | [Module formats](docs/vigilia-test-module-file-formats.md), [tag queries](docs/tag-query.md), [specification manuals](docs/vigilia-specification-manuals.md), [test library](vigilia/specifications/) |
 | Derivation and comparison | [Current conversion interface](CONVERSIONS.md), [processing architecture and roadmap](docs/vigilia-processing-pipelines.md), [processing provenance](CONVERSIONS.md#processing-provenance-and-retention-d6), [reusable processing utilities](docs/vigilia-processing-utilities.md), [retained artifact publication, multimedia and interactive views](docs/vigilia-processing-publication.md), [CPU timeline example](docs/cpu_trace_2_timeline.md) |
 | Reports and evidence | [Independent report tools](docs/vigilia-report-tools.md), [JUnit and native results](docs/vigilia-junit.md), [run metadata](docs/vigilia-run-metadata.md), [requirements traceability](docs/vigilia-requirements-trace.md), [evidence integrity](docs/vigilia-evidence-integrity.md), [assurance policy](docs/vigilia-assurance-policy.md) |
 | CI/CD | [CI profiles and local validation](ci/README.md), [architecture](docs/ci-cd-architecture.md), [artifact retrieval and report analysis](ci/ARTIFACTS.md), [execution metadata](ci/EXECUTION.md) |
+| Engineering and design | [Engineering documentation](docs/engineering/README.md), [design records](docs/design/README.md) |
 | Containers | [Vigilia Docker preparation](docs/vigilia-docker-preparation.md) |
 
 ## Project status and contributing

@@ -131,3 +131,5 @@ Use [specification manuals](../vigilia-specification-manuals.md) for
 inspection and selected HTML/LaTeX/PDF output. [Requirements traceability](../vigilia-requirements-trace.md)
 covers the exact requirements field, and evidence integrity and approval
 are separate from specification semantics.
+
+For the historical rationale behind combining output and exit-code checks, see [exit-code and exact-output design](../vigilia-exit-code-exact-output-design.md).

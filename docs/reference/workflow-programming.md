@@ -95,3 +95,5 @@ operations without a reviewed independent copy.
 [AI query and extension design](../workflow-ai-queries-and-builtins.md)
 separates implemented PDF query commands from proposals. Keep AI credentials
 private; generated source requires review and independent verification.
+
+For Python plugin loading, caching and invalidation details, see [Python Inline cache](../workflow-python-inline-cache.md).
