@@ -58,3 +58,20 @@ requirements traceability, provenance and evidence integrity; these mechanisms
 support engineering review but do not by themselves establish qualification,
 certification or product compliance. See the [CI architecture](ci-cd-architecture.md)
 and [assurance policy](vigilia-assurance-policy.md) for details.
+
+
+## Numerical verification and interactive engineering documentation
+
+Use [processing pipelines](reference/vigilia-processing.md) for normalized
+signals, CPU timelines, statistical distributions and other derived domains.
+Expected artifacts and observed artifacts are compared by declared contracts;
+figures and residuals make the original outcomes understandable but do not
+replace the verification verdict.
+
+[Publications and experiments](reference/vigilia-publication.md) combine
+portable specifications, retained evidence, parameter sweeps, exact typed
+queries and independently recorded experiments. A browser may filter, compare
+and display retained values without rerunning the application. An optional
+trusted local explorer supports explicit review and execution of approved
+points, retaining new evidence instead of editing existing results. The
+[demonstrations](demos/README.md) teach the distinction.

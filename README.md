@@ -6,12 +6,15 @@
 `vigilia` captures **product knowledge** in executable test specifications that document and verify the expected behavior of software and hardware systems.
 Together, they provide executable engineering knowledge bases that can be shared as Git repositories, reviewed and evolved collaboratively, and developed, queried and extended with AI assistance without requiring AI for execution or verification.
 
+**New to the tools?** Start with the [documentation index](docs/README.md), the [Workflow user guide](docs/user-guide/workflow.md) or the [Vigilia user guide](docs/user-guide/vigilia.md).
+
 ## Applications
 
 - **Engineering process automation:** Standardize and reuse build, deployment, debugging and maintenance procedures across projects.
 - **Executable documentation:** Generate project manuals from workflow help and audience-specific product manuals from tagged test specifications, keeping a single source of truth for expected behavior.
 - **Software and hardware verification:** Describe expected behavior and perform functional, integration and regression tests, including interactive command-line tests.
-- **Derived and graphical verification:** Transform expected and observed artifacts, compare derived representations numerically or textually, and generate graphical views (for example, CPU timelines). [Declarative processing pipelines](docs/vigilia-processing-pipelines.md) are an evolving capability.
+- **Derived and graphical verification:** Transform expected and observed artifacts, compare derived representations numerically or textually, and generate graphical views (for example, CPU timelines). [Declarative processing pipelines](docs/reference/vigilia-processing.md) support sequential and branching derivations, typed parameters and indexed references.
+- **Interactive engineering documentation:** Publish validated, portable evidence with figures, tables, multimedia and browser-local views. Explore independent parameter sweeps and retained collections, compare recorded numerical results and explicitly request reviewed local experiments. [Publication and experimentation reference](docs/reference/vigilia-publication.md).
 - **Continuous integration and delivery:** Orchestrate engineering operations and integrate verification, structured reporting and failure analysis into CI/CD pipelines.
 - **Embedded systems engineering:** Integrate kernel, firmware, Yocto and Buildroot tooling, emulators and target systems.
 - **Infrastructure and device fleets:** Coordinate operations and system integration across hosts, containers, services and devices.
@@ -43,6 +46,8 @@ workflow --help
 vigilia --help
 ```
 
+To run the repository-specific tutorial, demonstration and CI workflows, also [install the automation configuration](docs/installation.md#install-the-repository-automation-configuration).
+
 No Docker daemon, remote host or AI account is needed for the following local tutorials. For optional dependencies, other distributions and safe regression testing, see the [installation guide](docs/installation.md).
 
 ## Getting started with `workflow`
@@ -68,7 +73,7 @@ wv-greeting-demo-workflow examples_sh sh_single_command
 
 The last command prints `an example of the invocation of a single command`. Dry-run mode previews the operation instead of executing it. Use `--interactions` to inspect the scheduled commands and execution roles; the generated `wv-greeting-demo-configuration-data/roles.yml` contains examples of local, SSH, Docker and `tmux` roles. The remote examples are not needed here.
 
-Now replace the generated shell operation with your own procedure. It produces a small artifact, `greeting.txt`, in the current directory and describes its purpose in a help annotation:
+Now replace the generated shell operation with your own procedure. It produces a small artifact, `greeting.txt`, in the current directory and describes its purpose in a source comment:
 
 <!-- workflow: id=workflow-artifact tags=tutorial,workflow,local,ci:smoke,ci:regression -->
 ```bash
@@ -84,7 +89,7 @@ cat greeting.txt
 ```
 <!-- workflow: end -->
 
-The artifact contains `hello from workflow`. The procedure and its help now live in the project configuration rather than in a developer's shell history. Share the source configuration as a Git repository, either alongside the product or independently; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
+The artifact contains `hello from workflow`. The procedure and its description now live in the project configuration rather than in a developer's shell history. File-based shell operations are discoverable by filename; a `# help:` comment alone does not provide native `--help` or a generated operation manual entry. Share the source configuration as a Git repository, either alongside the product or independently; add other targets, operations and roles as needed. For further exploration, use `wv-greeting-demo-workflow --help-workflows`, the generated project README and the [builtin command manual](workflow-engine-manual-builtin.pdf).
 
 ## Getting started with `vigilia`
 
@@ -188,7 +193,7 @@ automation-workflow builtin manual demo
 
 Review the corresponding procedure first. The sweep demonstration prepares
 its own indexed references, executes passing and intentionally failing sweeps
-and retains both validated interactive publications in a fresh workspace.
+and retains both validated interactive publications in a fresh workspace. The retained-collection demonstration connects independent runs, pinned query snapshots, numerical comparisons and optional local exploration. Portable HTML never starts an application; an explicitly provisioned, trusted loopback service can prepare and authorize reviewed local requests and retain new evidence in separate collection epochs. See the [demonstration catalog](docs/demos/README.md) for the trust boundaries.
 
 
 Each tutorial links to reference material and existing implementations for deeper exploration. The marked local examples are continuously verified in the smoke and regression profiles; optional remote, container and live AI examples are not executed by those tutorials.
@@ -217,11 +222,13 @@ See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.m
 | Topic | Resources |
 | --- | --- |
 | Executable documents | [Tagged document workflows](docs/document-workflows.md) |
+| Technical reference | [Reference index](docs/reference/README.md), [workflow programming](docs/reference/workflow-programming.md), [Vigilia specification language](docs/reference/vigilia-specifications.md) |
 | Workflow configuration | [Builtin manual](workflow-engine-manual-builtin.pdf), [example configuration](vigilia/specifications/workflow-configurations/feature-testing/README.md), [native colour coding](docs/workflow-native-colour.md) |
 | Vigilia specifications | [Module formats](docs/vigilia-test-module-file-formats.md), [tag queries](docs/tag-query.md), [specification manuals](docs/vigilia-specification-manuals.md), [test library](vigilia/specifications/) |
 | Derivation and comparison | [Current conversion interface](CONVERSIONS.md), [processing architecture and roadmap](docs/vigilia-processing-pipelines.md), [processing provenance](CONVERSIONS.md#processing-provenance-and-retention-d6), [reusable processing utilities](docs/vigilia-processing-utilities.md), [retained artifact publication, multimedia and interactive views](docs/vigilia-processing-publication.md), [CPU timeline example](docs/cpu_trace_2_timeline.md) |
 | Reports and evidence | [Independent report tools](docs/vigilia-report-tools.md), [JUnit and native results](docs/vigilia-junit.md), [run metadata](docs/vigilia-run-metadata.md), [requirements traceability](docs/vigilia-requirements-trace.md), [evidence integrity](docs/vigilia-evidence-integrity.md), [assurance policy](docs/vigilia-assurance-policy.md) |
 | CI/CD | [CI profiles and local validation](ci/README.md), [architecture](docs/ci-cd-architecture.md), [artifact retrieval and report analysis](ci/ARTIFACTS.md), [execution metadata](ci/EXECUTION.md) |
+| Engineering and design | [Engineering documentation](docs/engineering/README.md), [design records](docs/design/README.md) |
 | Containers | [Vigilia Docker preparation](docs/vigilia-docker-preparation.md) |
 
 ## Project status and contributing

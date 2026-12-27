@@ -1,0 +1,2 @@
+# Generated PDF references are binary, including ASCII-armored PDF streams.
+*.pdf binary

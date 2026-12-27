@@ -156,6 +156,23 @@ class AdapterTests(unittest.TestCase):
         self.assertIn(ADAPTER.name, (ADAPTER.parent / 'automation-configuration-data/workflow_filenames.yml').read_text())
 
 
+    def test_documentation_maintenance_adapters(self):
+        scheduled = []
+        ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),
+              '_completor_generic_expander': lambda data: data}
+        exec(compile(ADAPTER.read_text(), str(ADAPTER), 'exec'), ns)
+        for op, native in [('validate', 'validate'), ('check_links', 'links'), ('check_manuals', 'manuals')]:
+            prefix = 'documentation_' + op
+            ns[prefix](['--root', 'directory; $(touch bad)'])
+            commands, options = scheduled.pop()
+            self.assertIn(native + " --root 'directory; $(touch bad)'", commands[0])
+            self.assertTrue(options['literal_dry_run'])
+            self.assertTrue(options['propagate_exit_code'])
+            self.assertIn('--root', ns[prefix + '_help'](op, []))
+            self.assertEqual(ns[prefix + '_completor'](op, [], {})['operation_path'],
+                             ['documentation', op])
+
+
 PUBLICATION_ADAPTER = ROOT / 'configured-workflows/automation-commands-publication.py'
 PUBLICATION_PROCESSOR = ROOT / 'configured-workflows/publication-workflows.py'
 PUBLICATION_MODES = ('selection', 'specifications', 'reference', 'verification', 'combined', 'dossier', 'sweep', 'validate', 'package', 'show')
@@ -1195,6 +1212,14 @@ class InstalledAdapterTests(unittest.TestCase):
             workflows = run([launcher, '--help-workflows'])
             for op in OPERATIONS:
                 self.assertIn('documentation workflow_' + op, workflows)
+            for mode, native in [('validate', 'validate'), ('check_links', 'links'), ('check_manuals', 'manuals')]:
+                self.assertIn('documentation ' + mode, workflows)
+                operation = [launcher, 'documentation', mode]
+                self.assertIn('--root', run([*operation, '--help']))
+                preview = run([*operation, '--dry-run', '--', '--root', str(ROOT)])
+                self.assertIn('ci/check-documentation.py" ' + native, preview)
+                self.assertNotIn('Running in dry_run', preview)
+            run([launcher, 'documentation', 'validate', '--', '--source-only'])
             # The native CI entry points schedule the same configured process.
             # Inspect and preview only: recursively running CI here would run this test again.
             self.assertIn('ci plan', workflows)

@@ -57,3 +57,27 @@ command_definitions:
       - description: Can a reader filter, bin, compare and publish statistical measurements?
         exit_code: 0
         timeout: 200
+  - description: Basic Workflow user guide
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial basic-workflow
+    command_tests:
+      - description: Can a new user create a shell project, execute it and generate a manual?
+        exit_code: 0
+        timeout: 200
+  - description: Basic Vigilia user guide
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial basic-vigilia
+    command_tests:
+      - description: Can a new user specify behavior, detect a regression and recover?
+        exit_code: 0
+        timeout: 200
+  - description: Documentation consistency
+    command: python3 ci/check-documentation.py validate --source-only
+    command_tests:
+      - description: Are links, distributed files, marked Bash and the builtin RST up to date?
+        exit_code: 0
+        timeout: 60
+  - description: Basic integrated user guide
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial basic-integrated
+    command_tests:
+      - description: Can the user separate the process from the requirement and retain recovery results?
+        exit_code: 0
+        timeout: 200

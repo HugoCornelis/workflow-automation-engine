@@ -10,6 +10,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 PROCESSOR = ROOT / 'configured-workflows/document-workflows.py'
 DOCS = ROOT / 'docs/tutorials'
+GUIDES = {
+    'basic-workflow': ('workflow.md', ['project', 'artifact', 'manual']),
+    'basic-vigilia': ('vigilia.md', ['specification', 'pass', 'regression', 'manual-recover']),
+    'basic-integrated': ('using-workflow-and-vigilia.md', ['process', 'product', 'recovery']),
+}
 TUTORIALS = {
     'workflow-extension-programming': ['project', 'python-plugin', 'completion', 'perl-and-shell'],
     'workflow-execution-and-composition': ['setup', 'inspection', 'packages'],
@@ -20,6 +25,7 @@ TUTORIALS = {
     'signal-processing-verification': ['inspect', 'reference', 'verification', 'publication'],
     'statistical-verification': ['inspect', 'reference', 'verification', 'publication'],
 }
+TUTORIALS.update({name: ids for name, (_, ids) in GUIDES.items()})
 
 
 def run(operation, path, *args, **kwargs):
@@ -28,7 +34,8 @@ def run(operation, path, *args, **kwargs):
 
 
 def check(name, execute):
-    path = DOCS / (name + '.md')
+    path = (ROOT / 'docs/user-guide' / GUIDES[name][0] if name in GUIDES
+            else DOCS / (name + '.md'))
     result = run('list', path, '--format', 'json', capture_output=True, text=True)
     blocks = json.loads(result.stdout)
     if [block['id'] for block in blocks] != TUTORIALS[name]:
