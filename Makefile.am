@@ -131,6 +131,7 @@ EXTRA_DIST = \
 	workflow-engine-manual-builtin.pdf \
 	workflow-engine-manual-builtin.rst \
 	docs/design/README.md \
+	docs/design/documentation-roadmap.md \
 	docs/engineering/README.md \
 	docs/reference/README.md \
 	docs/reference/vigilia-processing.md \
