@@ -26,6 +26,16 @@ interactive HTML publication never authorizes or starts an application.
 | Explicitly authorize trusted local execution | [Execution contract](../vigilia-processing-publication.md#trusted-local-execution-of-reviewed-proposals-d12b2) |
 | Preserve existing evidence and extend a collection | [New epochs](../vigilia-processing-publication.md#explicit-new-collection-epochs-d12b3) |
 
+## Reporting directory ownership in retained sweeps
+
+A native point report has an advisory lock in a persistent sibling file.
+Within a sweep, `inspection/POINT.vigilia.lock` and `runs/POINT.vigilia.lock`
+may accompany attempted point reports. The independent validator checks their
+identity and empty regular-file shape, and the aggregate inventory retains
+and hashes them. Do not remove them from sealed evidence or treat them as point
+reports. The native report seal excludes its sibling by scope, not by an
+exception to the file-inventory rule. See [evidence integrity](../vigilia-evidence-integrity.md).
+
 ## Start with a retained example
 
 Run from the checkout after installing the [automation configuration](../installation.md#install-the-repository-automation-configuration):
