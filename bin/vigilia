@@ -1765,6 +1765,12 @@ sub harness_command_run_tests
 
     my $reporter = shift;
 
+    if ($reporter->{transcript_path})
+    {
+        $reporter->report_terminal_output(
+            "*** Info: Live execution log: $reporter->{transcript_path}\n");
+    }
+
     # Recording is part of execution, not of specification-only converters.
     # Initialize before loading modules to retain loader infrastructure errors.
     if ($global_test_report->{output_format} eq 'executor')
@@ -2738,6 +2744,8 @@ sub report_exit
 
     my $image_reporter = $global_test_report->{output_format} eq 'images_build'
         ? $reporter : undef;
+    my $completion_reporter = $reporter && $reporter->{transcript_path}
+        ? $reporter : undef;
     $image_reporter->end() if $image_reporter;
     Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 
@@ -2754,6 +2762,9 @@ sub report_exit
 	print STDERR "*** die: $description\n";
     }
 
+    my @artifacts;
+    push @artifacts, ['Linear execution log', $completion_reporter->{transcript_path}]
+        if $completion_reporter;
     my $recorder = $global_result_recorder;
     $global_result_recorder = undef;
     if ($recorder)
@@ -2770,11 +2781,16 @@ sub report_exit
             eval
             {
                 $recorder->close();
-                Neurospaces::Tester::JUnit->generate(
-                    journal => $journal,
-                    output => $junit_filename,
-                    run_status => $global_test_report->{global}->{status},
-                ) if $option_output_xml_junit;
+                push @artifacts, ['Assertion results', $journal];
+                if ($option_output_xml_junit)
+                {
+                    Neurospaces::Tester::JUnit->generate(
+                        journal => $journal,
+                        output => $junit_filename,
+                        run_status => $global_test_report->{global}->{status},
+                    );
+                    push @artifacts, ['JUnit results', $junit_filename];
+                }
                 1;
             } or $report_error = $@ || 'unknown JUnit reporting error';
         }
@@ -2789,7 +2805,7 @@ sub report_exit
 
     # Report writing is part of the evidence transaction. A successful test
     # run must not exit successfully if its native report could not be saved.
-    my $dump_error = report_file_dump($image_reporter);
+    my $dump_error = report_file_dump($completion_reporter);
     if ($dump_error)
     {
         $global_test_report->{global}->{status} = 'ReportingError'
@@ -2809,6 +2825,7 @@ sub report_exit
                     status => $global_test_report->{global}->{status},
                     exit_code => $exit_code,
                 );
+                push @artifacts, ['Run metadata', "$global_config->{reporting_directory}/run.json"];
                 1;
             } or $metadata_error = $@ || 'unknown run metadata error';
         }
@@ -2819,9 +2836,17 @@ sub report_exit
         }
     }
 
+    # Advertise only artifacts created/finalized by this invocation, not
+    # arbitrary files that happen to exist in a reused reporting directory.
+    for my $artifact (@artifacts)
+    {
+        my ($label, $path) = @$artifact;
+        report_completion_output($completion_reporter, "*** Info: $label: $path\n") if -f $path;
+    }
+
     # if email enabled by the options
 
-    report_send_by_email($image_reporter);
+    report_send_by_email($completion_reporter);
 
     # The legacy error count remains the non-success aggregate used for gating.
     my $outcomes = Heterarch::Test::Reporting::format_outcome_counts(
@@ -2836,7 +2861,7 @@ sub report_exit
         my $summary = $image_reporter
             ? "$0: $global_error_count error(s)\n"
             : "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $outcomes\n";
-        report_completion_output($image_reporter, $summary . "$0: exit_code $exit_code\n\n");
+        report_completion_output($completion_reporter, $summary . "$0: exit_code $exit_code\n\n");
 
 	exit $exit_code;
     }
@@ -2848,7 +2873,7 @@ sub report_exit
 	# exit, possibly success
 
 	my $summary = $image_reporter ? "$global_error_count error(s)" : $outcomes;
-        report_completion_output($image_reporter, "$0: $summary\n\n");
+        report_completion_output($completion_reporter, "$0: $summary\n\n");
 
 	exit $exit_code;
     }
@@ -14919,7 +14944,8 @@ sub _open_transcript
     my ($directory) = @_;
     my $path = "$directory/linear_log.txt";
     require Fcntl;
-    sysopen(my $fd, $path, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0666)
+    my $fd = IO::File->new();
+    sysopen($fd, $path, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0666)
         or die "$0: cannot create new transcript $path: $!";
     $fd->autoflush(1);
     return $fd;

@@ -122,8 +122,24 @@ A failure is a recorded mismatch. An error is an inability to perform a
 valid assertion (for example failed acquisition or malformed specification).
 The tested application's nonzero exit is not necessarily a failure if that
 exit was expected. A valid JUnit XML file can still record failures.
-Inspect report.yml, results.jsonl, junit.xml and per-test expected, seen and
-diff artifacts in the report directory. See
+Inspect `report.yml`, `results.jsonl`, `run.json`, optional `junit.xml` and
+per-test expected, seen and diff artifacts in the report directory. The default
+multiplexer console also writes `linear_log.txt`, a chronological transcript
+whose path is announced at startup and completion. Follow it from another
+terminal with `tail -f report_workflow-automation-engine/linear_log.txt` (use
+your project's actual report directory). Linear and status console test runs
+without a transcript do not advertise one. Image preparation retains its own
+transcript in every console mode.
+
+Each execution owns its report directory until completion. Use a distinct
+`--reporting-directory` for nested or concurrent executions and for specification
+inspection (`--show-*`), which also generates a report. Vigilia refuses a
+conflicting active directory rather than deleting its contents. An empty sibling
+`*.vigilia.lock` file may remain after the run; it is a coordination file, not a
+report artifact, and must not be deleted while processes may be using it. A new
+ordinary run may still replace an inactive report, so retain previous evidence
+in a separate directory. `report-summaries` and `template-selftest` do not
+initialize execution reports or truncate their transcripts. See
 [report tools](../vigilia-report-tools.md) and
 [run metadata](../vigilia-run-metadata.md).
 
