@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import errno
+import fcntl
 import pty
 import select
 from pathlib import Path
@@ -1142,9 +1143,14 @@ class VigiliaCliIntegrationTest(unittest.TestCase):
                 self.assertTrue(list(base.glob("images-build.*/docker-builds/*.partial")))
                 gate.touch()
                 self.assertEqual(process.wait(timeout=15), 0, file_bytes(errors))
-                runs = list(base.glob("images-build.*"))
+                runs = [path for path in base.glob("images-build.*") if path.is_dir()]
                 self.assertEqual(len(runs), 1)
                 run = runs[0]
+                lock = run.with_name(run.name + ".vigilia.lock")
+                self.assertTrue(lock.is_file())
+                with lock.open("rb") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(handle, fcntl.LOCK_UN)
                 self.assertIn(b"1/1 image preparation requests completed",
                               (run / "linear_log.txt").read_bytes())
                 self.assertIn(b"console_type: " + console.encode(),
