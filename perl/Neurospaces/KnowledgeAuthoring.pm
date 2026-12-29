@@ -19,6 +19,12 @@ sub read_text {
     return $text;
 }
 
+sub shell_quote {
+    my ($text) = @_;
+    $text =~ s/'/'"'"'/g;
+    return "'$text'";
+}
+
 sub relative_name {
     my ($name) = @_;
     die "Unsafe relative source name\n" unless defined $name &&

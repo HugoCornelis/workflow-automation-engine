@@ -169,7 +169,7 @@ class ExecutionTests(unittest.TestCase):
                         self.assertIn({'stage': name, 'condition': 'passed'}, by_name['make-check'][3])
                     else:
                         self.assertEqual(native[3], [])
-                self.assertEqual(len(definitions), 36)
+                self.assertEqual(len(definitions), 37)
 
     def test_native_preliminary_failure_policy(self):
         for continuation in (False, True):

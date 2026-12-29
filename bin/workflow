@@ -4758,6 +4758,8 @@ sub _workflow_commands_2_implementation
 
     my $operation = shift;
 
+    my $description = shift;
+    my $role = shift;
     my $implementation = '';
 
     my $command_count = scalar @$shell_commands;
@@ -5071,9 +5073,28 @@ sub ${target}_${operation}_help
 	$error = "_workflow_commands_2_implementation: unknown file_type";
     }
 
+    if (defined $description) {
+        if ($file_type eq 'python') {
+            my $literal = JSON::PP->new->allow_nonref->encode(": $description");
+            $implementation =~ s/return f"\{command\}: <synopsis> and an rst or md formatted help page"/return command + $literal/;
+        } else {
+            my $literal = ": $description";
+            $literal =~ s/([\\'])/\\$1/g;
+            $implementation =~ s/return "\$command: <synopsis> and an rst or md formatted help page"/return \$command . '$literal'/;
+        }
+    }
+    if (defined $role) {
+        my $literal = JSON::PP->new->allow_nonref->encode($role);
+        if ($file_type eq 'python') {
+            $implementation =~ s/^(    execute_command(?:_array)?\(\w+)\)$/$1, {'role': global_roles[$literal]})/mg;
+        } else {
+            my $escaped = $role; $escaped =~ s/([\\'])/\\$1/g;
+            $implementation =~ s/^(    execute_shell_command(?:_array)?\(\$\w+)\);$/$1, {role => \$::global_technical_project_configuration->{roles}->{'$escaped'}});/mg;
+        }
+    }
     if ($error)
     {
-	return \ $error;
+        return \ $error;
     }
     else
     {
@@ -10045,6 +10066,8 @@ sub builtin_workflow_add
     my $option_filename;
     my $option_pl;
     my $option_py;
+    my @option_commands;
+    my ($option_from_file, $option_from_stdin, $option_sh, $option_description, $option_role);
     my $option_preview;
     my $option_output_json;
 
@@ -10056,6 +10079,12 @@ sub builtin_workflow_add
 	   "filename=s" => \$option_filename,
 	   "pl!" => \$option_pl,
 	   "py!" => \$option_py,
+           "command=s@" => \@option_commands,
+           "from-file=s" => \$option_from_file,
+           "from-stdin!" => \$option_from_stdin,
+           "sh!" => \$option_sh,
+           "description=s" => \$option_description,
+           "role=s" => \$option_role,
            "preview!" => \$option_preview,
            "output-json!" => \$option_output_json,
 	  };
@@ -10093,7 +10122,25 @@ sub builtin_workflow_add
 
     # construct the list of shell commands in the new workflow
 
-    my $shell_commands = [];
+    require Neurospaces::KnowledgeAuthoring;
+    die "Choose just one command input source\n" if
+        (@option_commands ? 1 : 0) + (defined $option_from_file ? 1 : 0) +
+        ($option_from_stdin || 0) + (defined $option_bash_history ? 1 : 0) > 1;
+    my $shell_commands = [@option_commands];
+    my $script;
+    if (defined $option_from_file) {
+        $script = Neurospaces::KnowledgeAuthoring::read_text($option_from_file);
+    } elsif ($option_from_stdin) {
+        local $/;
+        $script = <STDIN> // '';
+    }
+    if (defined $script && !$option_sh) {
+        # One invocation preserves shell variables, pipelines and control flow.
+        my $quoted = Neurospaces::KnowledgeAuthoring::shell_quote($script);
+        $shell_commands = ["bash -c $quoted"];
+    }
+    die "--role and --sh cannot be combined; use a native Python/Perl operation\n"
+        if defined $option_role && $option_sh;
 
     if ($option_bash_history)
     {
@@ -10105,8 +10152,15 @@ sub builtin_workflow_add
 
 	close $bash_history;
 
-	foreach my $line_number (@$line_numbers)
-	{
+	my @selected;
+        for my $item (@$line_numbers) {
+            if ($item =~ /\A([1-9][0-9]*)-([1-9][0-9]*)\z/) {
+                die "Invalid history range: $item\n" if $1 > $2 || $2 > @$history;
+                push @selected, $1 .. $2;
+            } else { push @selected, $item; }
+        }
+        foreach my $line_number (@selected)
+        {
 	    die "$global_program_name: invalid Bash history line '$line_number'\n"
                 unless $line_number =~ /\A[1-9][0-9]*\z/ && $line_number <= @$history;
             my $line = $history->[$line_number - 1];
@@ -10128,9 +10182,9 @@ sub builtin_workflow_add
 
 	# python is the default, and perl is allowed if it is explicitly enabled
 
-	die "$global_program_name: choose only one of --py, --pl and --filename\n"
-            if ($option_py || 0) + ($option_pl || 0) + (defined $option_filename ? 1 : 0) > 1;
-        $option_py ||= not ($option_py || $option_pl || defined $option_filename);
+	die "$global_program_name: choose only one of --py, --pl, --sh and --filename\n"
+            if ($option_py || 0) + ($option_pl || 0) + ($option_sh || 0) + (defined $option_filename ? 1 : 0) > 1;
+        $option_py ||= not ($option_py || $option_pl || $option_sh || defined $option_filename);
 
 	if ($option_py)
 	{
@@ -10148,8 +10202,13 @@ sub builtin_workflow_add
 
 	    $create_file_type = 'perl';
 	}
-	elsif ($option_filename)
-	{
+	elsif ($option_sh) {
+            my $project = $global_field_project_configuration->{field_project_name};
+            $filename = "$project-commands-data/$target/$operation.sh";
+            $create_file_type = 'shell';
+        }
+        elsif ($option_filename)
+        {
 	    $filename = $option_filename;
 	}
 	else
@@ -10173,6 +10232,20 @@ sub builtin_workflow_add
     die "$global_program_name: workflow already exists\n"
         if exists $operations->{"$target_sub $operation_sub"} || exists $operations->{"$target $operation"};
     my $pathname = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, $filename);
+    if ($option_sh) {
+        die "Shell source already exists: $pathname\n" if -e $pathname;
+        die "Use an existing target shell directory: $pathname\n" unless -d File::Basename::dirname($pathname);
+        my $body = defined $script ? $script : join("\n", @$shell_commands) . "\n";
+        $body = "#!/bin/bash\n" . $body unless $body =~ /\A#!/;
+        my $plan = [{path => $pathname, after => $body, mode => 0755}];
+        if (!$option_preview) { Neurospaces::KnowledgeAuthoring::apply_plan($plan); }
+        print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
+    if (defined $option_role) {
+        my $roles = $global_technical_project_configuration->{roles} || $global_technical_project_configuration->{target_servers} || {};
+        die "Unknown role: $option_role\n" unless exists $roles->{$option_role};
+    }
     my $registry_path = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, "$project-configuration-data/workflow_filenames.yml");
     my $legacy_path = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, "$project-configuration-data/command_filenames.yml");
     my $registry_before = -e $registry_path ? Neurospaces::KnowledgeAuthoring::read_text($registry_path) : undef;
@@ -10190,7 +10263,7 @@ sub builtin_workflow_add
     } else {
         die "File already exists: $pathname\n" if -e $pathname;
     }
-    $implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target_sub, $operation_sub);
+    $implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target_sub, $operation_sub, $option_description, $option_role);
     die $$implementation if ref $implementation;
     my $plan = [{path => $pathname, before => $before, after => (defined $before ? "$before\n" : '') . $implementation}];
     if ($create_file_type) {
@@ -10219,7 +10292,9 @@ sub builtin_workflow_add
 	{
 	    my $editor = $ENV{WORKFLOW_EDITOR} || 'vi';
 
-	    system "$editor '$pathname'";
+	    require Text::ParseWords;
+            my @editor = Text::ParseWords::shellwords($editor);
+            system(@editor, $pathname) == 0 or die "Editor failed for $pathname\n";
 	}
 
 	my $shell_commands_count = scalar @$shell_commands;
@@ -10279,6 +10354,12 @@ sub builtin_workflow_add_completor
 				 '--filename' => 'use an existing workflow file',
 				 '--pl' => 'create the workflow in a Perl workflow file',
 				 '--py' => 'create the workflow in a Python workflow file',
+                                 '--command' => 'append a literal command (repeatable)',
+                                 '--from-file' => 'read a complete Bash procedure',
+                                 '--from-stdin' => 'read a complete Bash procedure from STDIN',
+                                 '--sh' => 'create a native shell file',
+                                 '--description' => 'describe the operation in its help',
+                                 '--role' => 'schedule on a configured role',
                                  '--preview' => 'show a source change plan without writing',
                                  '--output-json' => 'report applied source changes in JSON',
 				},
@@ -10325,7 +10406,7 @@ options:
 
     ``--add-templates``: Add templates and explanatory comments to the created implementation ('all', or 'options', 'completions', 'help', or a combination of those).
 
-    ``--bash-history``: A list of comma seperated items in the bash history that are added to the workflow.
+    ``--bash-history``: A list of comma-separated physical lines or ranges in the Bash history that are added to the workflow.
 
     ``--editor``: Invoke the editor in \$WORKFLOW_EDITOR to inspect and edit the workflow after it has been created.
 
@@ -10334,6 +10415,16 @@ options:
     ``--pl``: Create the workflow in a Perl workflow file, the filename is derived from the target and operation names.
 
     ``--py``: Create the workflow in a Python workflow file, the filename is derived from the target and operation names, this is the default.
+
+    ``--command``: Append a shell command; repeat to preserve order.
+
+    ``--from-file`` / ``--from-stdin``: Import one complete Bash procedure.
+
+    ``--sh``: Preserve the procedure as a native shell file in an existing target shell directory.
+
+    ``--description``: Set generated operation help.
+
+    ``--role``: Schedule native Python/Perl commands on a configured role.
 
     ``--preview``: Print a JSON source-change plan without writing files or opening the editor.
 
