@@ -1,4 +1,4 @@
-# Workflow configuration reference
+# `workflow` configuration reference
 
 [Reference index](README.md) · [Basic guide](../user-guide/workflow.md)
 

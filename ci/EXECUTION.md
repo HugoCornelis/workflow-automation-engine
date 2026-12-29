@@ -55,7 +55,7 @@ The flags explicitly describe a prospective plan (not the caller's current
 selection environment). `--continue-independent` and `--require-satisfied`
 inspect the corresponding continuation policy and strict assurance command;
 `--report-directory PATH` substitutes a path for the report placeholder.
-The plan does not assert which Vigilia modules will be selected or which stages
+The plan does not assert which `vigilia` modules will be selected or which stages
 will succeed. To start the actual lifecycle from a working engine:
 
 ```sh
@@ -127,7 +127,7 @@ sidecars and does not silently fall back when a present record is invalid.
 `ci/test.sh --continue-independent` (or `VIGILIA_CONTINUE_INDEPENDENT=1`)
 continues the independent preliminary regression group serially. The default
 remains fail-fast. A failure prevents crossing the quality gate into build or
-main Vigilia execution; the first nonzero exit code remains the overall result.
+main `vigilia` execution; the first nonzero exit code remains the overall result.
 An execution-recording failure stops the group immediately. Post-test evidence
 collection and the existing make-check/report-validation exit priorities remain
 unchanged. This option does not run blocked stages or relax assurance policy.

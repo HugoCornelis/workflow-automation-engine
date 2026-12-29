@@ -1,6 +1,6 @@
 # Executable knowledge authoring
 
-Workflow encodes process knowledge; Vigilia encodes product knowledge. Authoring
+`workflow` encodes process knowledge; `vigilia` encodes product knowledge. Authoring
 produces native source, not a second runtime representation. Generate a proposal,
 inspect it, validate, review the Git diff, accept the source and only then execute
 or verify it. Use a disposable trusted project for experimentation.
@@ -11,7 +11,7 @@ For a complete exercise starting from an empty directory, follow the
 For a compact matrix of write, execution and API boundaries, see the
 [authoring reference](../reference/knowledge-authoring.md).
 
-## Workflow
+## `workflow`
 
 Start with an existing installed project launcher (called `demo-workflow` here)
 and an existing target `build`. Discover templates and create a proposal:
@@ -63,12 +63,12 @@ default; `--apply` writes). `workflow_edit SOURCE.py` opens and validates a sour
 file. `workflow_validate` checks registered sources, or accepts explicit source
 relative filenames; `--trusted-perl` permits compile-time Perl code to run.
 
-## Vigilia
+## `vigilia`
 
 From a configured library, create a module and add an independently established
 requirement. New modules are file-structured YAML by default: a `summary.yml`
 with one file per command under `command_definitions/`. For a minimal local
-configuration, see the [Vigilia getting-started example](../../README.md#getting-started-with-vigilia).
+configuration, see the [`vigilia` getting-started example](../../README.md#getting-started-with-vigilia).
 Run these commands from the configured project directory, with its specification
 library already present, and choose a new module name.
 
@@ -111,7 +111,7 @@ and `--expect-from-file` reads an independent exact reference. Exact assertions
 compare the entire remaining combined pseudo-terminal stream, not just stdout.
 `--expect-file` and `--reference-file` compare artifacts; use `--expect-prompt` to establish that the producer has finished
 writing. For an interactive dialogue, use `--template interactive`,
-`--expect-prompt`, `--send` (Vigilia appends a newline), and
+`--expect-prompt`, `--send` (`vigilia` appends a newline), and
 an independent final read or exit expectation. Numerical, statistical and sweep
 patterns verify the exit status of an independently reviewed comparator or driver;
 they do not generate its scientific method. The Docker template assumes an existing
@@ -157,7 +157,7 @@ failures. Serialize writers; multi-file plans are not crash-atomic or locked.
 YAML rewrites can change presentation, ordering and comments: review the complete
 Git diff. Editors use `WORKFLOW_EDITOR`, `VISUAL`, `EDITOR`, or `vi`; validation
 reports issues after editing but does not revert the file. The source configuration
-itself is trusted: loading a configured Workflow project may execute plugin
+itself is trusted: loading a configured `workflow` project may execute plugin
 initialization even when a proposed procedure is not executed.
 
 A YAML-aware editor can associate the versioned [authoring schema](../reference/vigilia-authoring.schema.json)
@@ -177,14 +177,14 @@ another source format. No browser frontend is implemented here.
 
 ## Optional AI authoring
 
-Use `OPENAI_API_KEY` (Workflow also supports its existing volatile token store,
+Use `OPENAI_API_KEY` (`workflow` also supports its existing volatile token store,
 which takes precedence when present). Run the commands in the configured project
 and library used above, choose an unused operation name and supply an existing
 reviewed requirements file.
 The shared OpenAI client proposes structured data, and the same offline generators
 produce the preview. Neither AI command executes generated knowledge or writes it.
 Only explicitly selected files and task metadata are sent to the service; inspect
-files and prompts for secrets. Workflow includes target and role names, not their
+files and prompts for secrets. `workflow` includes target and role names, not their
 configuration values. The client asks the service not to store the response.
 
 ```bash

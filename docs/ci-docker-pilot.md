@@ -101,7 +101,7 @@ or invoking Docker, it delegates validation of the whole request to
 `bin/vigilia-modules`, using the same exact-path inventory as `bin/vigilia`.
 The companion uses core Perl only, so it works before `make install` installs
 the bundled Perl dependencies. It does not evaluate configuration or test
-bodies, or apply tags; native Vigilia still performs those checks when a
+bodies, or apply tags; native `vigilia` still performs those checks when a
 module runs. Do not run these tests on a shared Docker daemon: they reuse names
 such as `vigilia_test_container`.
 
@@ -279,11 +279,11 @@ References:
 - GitLab Docker-in-Docker: https://docs.gitlab.com/ci/docker/docker_in_docker/
 - GitLab hosted runner capabilities: https://docs.gitlab.com/ci/runners/hosted_runners/linux/
 
-## Retrieve pilot diagnostics through workflow
+## Retrieve pilot diagnostics through `workflow`
 
 With the flexible REST artifact downloader installed, query the latest
 completed runs **including failures** and inspect the Docker jobs. Pass
-`--` after the workflow operation (and any positional selector) to forward
+`--` after the `workflow` operation (and any positional selector) to forward
 options to the downloader; without the separator, `workflow` tries to parse
 `--provider`, `--mode`, and similar options itself:
 
@@ -371,7 +371,7 @@ CI quality gate never uses `--focused`.
 
 Use `bin/vigilia --module 20_vigilia/30_docker.t` for ordinary focused
 execution; repeat `--module` to execute several modules together in the same
-Vigilia invocation and preserve specification ordering. Exact paths are
+`vigilia` invocation and preserve specification ordering. Exact paths are
 relative to `vigilia/specifications/`, validated against discovered modules,
 and cannot be combined with a nondefault `--regex-selector`.
 
@@ -381,7 +381,7 @@ contains the exact selected path (the same value as `module.txt`); older runs
 may contain the historical regex. The runner explicitly removes an inherited
 `VIGILIA_REGEX_SELECTOR` and clears the profile for each exact invocation.
 
-The outer suite delegates serial execution to the workflow local stage
+The outer suite delegates serial execution to the `workflow` local stage
 runtime. Its `module-N.log` is also retained at the established per-module
 `console.log` path as a regular hard link while running. The runtime records
 `module-N.exit-code.txt` only after observing completion; the outer suite

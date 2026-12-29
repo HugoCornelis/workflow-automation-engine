@@ -52,12 +52,13 @@ def help_records(root):
 def render(root):
     records = help_records(root)
     digest = hashlib.sha256(json.dumps(records, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
-    lines = ['Workflow builtin command reference', '==================================',
+    title = '``workflow`` builtin command reference'
+    lines = [title, '=' * len(title),
              '', 'Source-derived portable help snapshot', '-------------------------------------', '',
              'This reference includes all explicitly named builtin help handlers from',
              'the trusted source tree. It is not a generated project manual: no',
              'project configuration was loaded and no operation was executed.',
-             'The installed engine and its live --help output are authoritative.',
+             'The installed engine and its live ``--help`` output are authoritative.',
              'Configured tmux session names are placeholders. Package help is listed',
              'separately; imported operation names depend on project configuration.',
              'The Buildroot package-list/dependency implementations are incomplete.',
@@ -68,8 +69,8 @@ def render(root):
              '    workflow builtin configuration_install -- --commands --no-bash-completion',
              '    export PATH="$HOME/.local/bin:$HOME/bin:$PATH"',
              '    my-project-workflow --help-workflows', '',
-             'For the native live manual, use workflow builtin manual builtin;',
-             'for project documentation, use my-project-workflow builtin manual.',
+             'For the native live manual, use ``workflow builtin manual builtin``;',
+             'for project documentation, use ``my-project-workflow builtin manual``.',
              'Inspect the current command help before running a destructive operation.',
              'AI queries may upload documents; review sensitive content first.', '']
     current = None
@@ -113,6 +114,16 @@ def write_pdf(rst, path):
         'literal': ParagraphStyle('literal', fontName='Courier', fontSize=8.5, leading=11,
                                   leftIndent=6, spaceAfter=3),
     }
+    def inline_literals(text):
+        # Only the authored RST prose uses inline literals. Native help blocks
+        # remain verbatim and are rendered by Preformatted below.
+        parts = re.split(r'(``[^`]+``)', text)
+        return ''.join(
+            '<font name="Courier">' + escape(part[2:-2]) + '</font>'
+            if part.startswith('``') and part.endswith('``') else escape(part)
+            for part in parts
+        )
+
     story = []
     lines = rst.splitlines()
     i = 0
@@ -120,7 +131,7 @@ def write_pdf(rst, path):
         line = lines[i]
         if i + 1 < len(lines) and re.fullmatch(r'([=~-])\1+', lines[i+1]):
             kind = lines[i+1][0]
-            story.append(Paragraph(escape(line), styles[kind]))
+            story.append(Paragraph(inline_literals(line), styles[kind]))
             i += 2
         elif line.startswith('    '):
             story.append(Preformatted(line[4:], styles['literal']))
@@ -136,15 +147,19 @@ def write_pdf(rst, path):
                 body.append(lines[i].removesuffix('::'))
                 i += 1
             if body:
-                story.append(Paragraph(escape(' '.join(body)), styles['text']))
+                story.append(Paragraph(inline_literals(' '.join(body)), styles['text']))
     def footer(canvas, doc):
         canvas.setFont('Helvetica', 8)
         canvas.setFillColor(colors.HexColor('#526476'))
-        canvas.drawString(40, 25, 'Workflow | Builtin help reference')
+        canvas.setFont('Courier', 8)
+        canvas.drawString(40, 25, 'workflow')
+        label_end = 40 + canvas.stringWidth('workflow', 'Courier', 8)
+        canvas.setFont('Helvetica', 8)
+        canvas.drawString(label_end, 25, ' | Builtin help reference')
         canvas.drawRightString(A4[0] - 40, 25, str(doc.page))
     document = SimpleDocTemplate(str(path), pagesize=A4, leftMargin=40, rightMargin=40,
                                  topMargin=36, bottomMargin=40,
-                                 title='Workflow builtin command reference')
+                                 title='workflow builtin command reference')
     document.build(story, onFirstPage=footer, onLaterPages=footer)
 
 

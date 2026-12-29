@@ -24,7 +24,7 @@ counts below do not describe the new revision. Hosted validation is pending.
 The README test uses the shared [document workflow processor](document-workflows.md).
 The local `20_vigilia/17_document_workflows.module.yml` regression verifies the
 processor and installed automation configuration using Bash, Python 3 and the
-matching workflow engine. It also belongs to `ci:smoke`, `ci:regression` and
+matching `workflow` engine. It also belongs to `ci:smoke`, `ci:regression` and
 the unfiltered full suite.
 
 The authoritative test material is the specification itself. A module used
@@ -254,7 +254,7 @@ automation-workflow ci artifacts_report
 ```
 
 The `--` is required by the `automation-workflow` command-line parser; it
-separates workflow options from operation-specific arguments.
+separates `workflow` options from operation-specific arguments.
 
 ### Installation timing variability (November 2026)
 

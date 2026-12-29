@@ -1,4 +1,4 @@
-# Python workflow plugins and Inline::Python cache invalidation
+# Python `workflow` plugins and Inline::Python cache invalidation
 
 `workflow` generates a Perl wrapper for each configured Python command file and
 uses `Inline::Python` to bind Python functions as `Command::` operations. The
@@ -43,12 +43,12 @@ python3 ci/tests/test-workflow-python-cache.py
 
 The offline cases validate the *production* Perl fingerprint helper and the
 Python loader's verification. Where application Perl dependencies are
-installed, an integration case constructs a disposable workflow project, first
+installed, an integration case constructs a disposable `workflow` project, first
 loads one operation, then replaces it with another, and verifies the new binding
 and dispatch **without deleting the existing `_Inline` cache**. The fixture
-uses `print_to_stdout()` for its observable output: this is the workflow
+uses `print_to_stdout()` for its observable output: this is the `workflow`
 engine's Python-to-Perl stdout API, whereas Python's built-in `print()` in an
-embedded Inline interpreter need not appear on the workflow process's stdout.
+embedded Inline interpreter need not appear on the `workflow` process's stdout.
 
 The shared CI runner includes this as `workflow-python-cache-regression`.
 
@@ -57,6 +57,6 @@ The shared CI runner includes this as `workflow-python-cache-regression`.
 The digest covers each configured Python command file. It does not recursively
 fingerprint Python packages imported by that plugin, dynamic external files,
 or arbitrary dependencies; those follow their own import/cache semantics.
-When an environment reuses an obsolete **installed workflow executable or
+When an environment reuses an obsolete **installed `workflow` executable or
 configuration**, updating that installation is still necessary. In particular,
 a correct plugin fingerprint cannot repair an outdated installed engine.

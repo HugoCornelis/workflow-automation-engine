@@ -13,7 +13,7 @@ execution time, although AI can help draft, query and explain the knowledge.
 For the responsibilities of the engines, configurations, specifications and
 CI infrastructure, see [component responsibilities](ci-cd-architecture.md#component-responsibilities).
 
-## Workflow configurations
+## `workflow` configurations
 
 - **Project wrappers:** Centralize project-specific command lines for building,
   debugging, testing and operating a system. Discover targets, operations and
@@ -39,7 +39,7 @@ conditions under which plugins can be distributed under other licenses.
 Project-local [colour rules](workflow-native-colour.md) can highlight domain
 specific information without requiring `grc`.
 
-## Vigilia specification libraries
+## `vigilia` specification libraries
 
 `vigilia` was originally used for documentation and testing of the GENESIS
 neural simulation system. Its test specifications can model real use cases

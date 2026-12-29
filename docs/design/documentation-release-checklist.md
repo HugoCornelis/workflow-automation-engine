@@ -127,7 +127,7 @@ From the configured checkout, build the release archive:
 make dist
 ```
 
-The existing dist hook uses Vigilia to generate HTML; it needs the build
+The existing dist hook uses `vigilia` to generate HTML; it needs the build
 environment. The static distribution inventory check is not proof that the
 archive was produced successfully. Extract the generated tarball in a fresh
 temporary directory, and substitute the actual archive filename and extracted

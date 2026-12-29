@@ -87,12 +87,12 @@ checkout. Keep the checkout available. If using a non-default engine path,
 append `--engine-path "$(command -v workflow)"` to the installation command.
 Perform this step after upgrades when the installed engine or source location
 changes. See [the demo guide](demos/README.md) and [documentation index](README.md).
-The basic Workflow and Vigilia examples do not require `automation-workflow`.
+The basic `workflow` and `vigilia` examples do not require `automation-workflow`.
 
 ## Optional implementation links
 
 The installed project launcher and configuration locator identify the source
-configuration. Native workflow loading resolves the registered Perl and Python
+configuration. Native `workflow` loading resolves the registered Perl and Python
 implementation files there; shell workflows use the source `-commands-data`
 directory. By default, configuration installation does not create individual
 `-commands*` links in the user bin directory:
@@ -171,7 +171,7 @@ The launcher and configuration locator remain required for project discovery.
 - **PDF manuals and AI queries of generated manuals:** Install `pandoc` and
   a LaTeX distribution, for example `texlive-latex-extra`. Existing PDF queries
   do not need to regenerate a manual. AI requests additionally need an API
-  credential and access to the configured endpoint. The default Workflow viewer
+  credential and access to the configured endpoint. The default `workflow` viewer
   is Okular; install it if desired or generate without viewing using `--no-view`.
 - **Documentation maintenance:** The checked-in portable builtin help reference
   uses Python ReportLab for regeneration and Poppler for PDF checks. Install

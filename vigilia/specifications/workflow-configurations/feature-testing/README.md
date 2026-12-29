@@ -1,7 +1,7 @@
 
-# The Workflow Automation Configuration for feature-testing
+# The `workflow` configuration for feature-testing
 
-The workflow automation engine helps automating complicated system
+The `workflow` automation engine helps automating complicated system
 shell tasks during the development of a software project.
 
 The scripts in this directory provide the workflow automation
@@ -10,7 +10,7 @@ configuration for the feature-testing project.
 
 ## Overview
 
-The workflow automation engine offers the following functions:
+The `workflow` automation engine offers the following functions:
 
 - Easy to start a new _project_, and add new _targets_ and new
   _commands_ to a project.
@@ -21,11 +21,11 @@ The workflow automation engine offers the following functions:
 - The use of different _roles_ allows remote execution of commands
   over an ssh session, in a Docker container or a `tmux` session.
 - Modular construction of complex worfklow that combine several
-  features of the workflow engine.
+  features of the `workflow` engine.
 
 ## Installation
 
-To use this configuration, install the workflow automation engine
+To use this configuration, install the `workflow` automation engine
 and its prerequisites by following the instructions available at:
 
 [the repository installation guide](../../../../docs/installation.md)
@@ -33,9 +33,9 @@ and its prerequisites by following the instructions available at:
 Typical prerequisites are `yaml` related libraries and
 developer tools such as `automake`.
 
-After installation of the workflow engine, use the following command
+After installation of the `workflow` engine, use the following command
 from this directory to make this project configuration available to
-the workflow engine:
+the `workflow` engine:
 
 `$ workflow builtin configuration_install -- --commands --bash-completion`
 

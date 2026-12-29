@@ -12,10 +12,10 @@ that the engines already implement every mechanism needed by the CI harness.
 | --- | --- | --- |
 | `vigilia/specifications/20_vigilia/60_evidence_workflows.bash`, `61_assurance_orchestration.bash`, `ci/tests/install-automation-configuration.sh`, `ci/tests/test-document-workflows.py` | Previous manual installation inventories duplicated `workflow` configuration installation. The shared fixture now copies disposable sources and delegates installation, including engine selection, to the native builtin. | **Resolved in phases 1–2.** Fixtures own isolation; `workflow builtin configuration_install` owns installed links and the configured command inventory. |
 | `ci/test.sh`, `ci/execution_metadata.py` | Previously, Bash enumerated stages, conditionals and command arguments, while the metadata module independently described the ordered stage/dependency graph. Drift could make a run impossible to record or incorrectly characterize its omissions. | **Phase 4:** one live stage definition supplies commands, selection, dependencies and failure-policy groups. The evidence schema and independent validation of historical records remain unchanged. |
-| `ci/test.sh`, `bin/workflow-files/local-stage-execution.bash` | Generic scheduling, sequential command execution, exit propagation and logging overlap with the engine's command scheduling and `execute_command_array` API. CI also requires serial stage IDs, sidecars, monotonic timing, failure continuation and finalization even on interruption. The generic command scheduler can schedule commands and propagate a child exit code, but does not establish the CI stage lifecycle contract. | **Phase 5 (first increment):** stage definitions and continuation policy are now in `configured-workflows/ci_stage_plan.py`, and `automation-workflow ci plan` / `ci run` expose the shared process. **Phase 5b:** extract the generic local serial execution lifecycle into the workflow distribution. The CI shell retains only its bootstrap, dispatch/recording callbacks and finalization; the existing native scheduler can schedule the shared entry point. |
+| `ci/test.sh`, `bin/workflow-files/local-stage-execution.bash` | Generic scheduling, sequential command execution, exit propagation and logging overlap with the engine's command scheduling and `execute_command_array` API. CI also requires serial stage IDs, sidecars, monotonic timing, failure continuation and finalization even on interruption. The generic command scheduler can schedule commands and propagate a child exit code, but does not establish the CI stage lifecycle contract. | **Phase 5 (first increment):** stage definitions and continuation policy are now in `configured-workflows/ci_stage_plan.py`, and `automation-workflow ci plan` / `ci run` expose the shared process. **Phase 5b:** extract the generic local serial execution lifecycle into the `workflow` distribution. The CI shell retains only its bootstrap, dispatch/recording callbacks and finalization; the existing native scheduler can schedule the shared entry point. |
 | `ci/test.sh` preliminary stages; `ci/tests/test-*.py`, `test-cpan-install-strict.sh`, `test-exact-module-selection.sh`, `test-report-counters.sh` | The scripts are assertions about product behavior. The stage inventory previously duplicated which checks to execute. The Python unit tests, shell fixtures and external expectations themselves are not duplicate implementations of product behavior. | **Phase 6:** three suites now use a separate native preliminary library after bootstrap; classification and the remaining direct checks are described below. Keep assertions independent and do not require a functioning tested engine for checks of its prerequisites or recursively invoke the CI harness. |
 | `run_harness.sh` | Already delegates actual selection and execution to `bin/vigilia` using `--tags`, `--module` or `--regex-selector`. The CI profile mapping and Automake integration are project-specific policy, not a replacement selector. | Retain this thin bridge until its orchestration can be expressed without changing `make check`, the full profile, or native report semantics. |
-| `ci/docker-suite.sh`, `bin/vigilia`, `bin/vigilia-modules` | The wrapper previously duplicated exact-path discovery and its serial command loop. It still owns mutually exclusive selection inputs, per-module isolated runs, one build/install, Docker cleanup, evidence retention and aggregate status. | **Phase 7:** share native module inventory and exact-path validation through a core-Perl companion, and reuse the workflow local stage lifecycle. Preserve validation before side effects, separate invocation records, and daemon resource isolation. Do not replace the suite with a single invocation merely to remove code. |
+| `ci/docker-suite.sh`, `bin/vigilia`, `bin/vigilia-modules` | The wrapper previously duplicated exact-path discovery and its serial command loop. It still owns mutually exclusive selection inputs, per-module isolated runs, one build/install, Docker cleanup, evidence retention and aggregate status. | **Phase 7:** share native module inventory and exact-path validation through a core-Perl companion, and reuse the `workflow` local stage lifecycle. Preserve validation before side effects, separate invocation records, and daemon resource isolation. Do not replace the suite with a single invocation merely to remove code. |
 | `ci/install-dependencies.sh`, `.github/workflows/regression-tests.yml`, `.gitlab-ci.yml`, `Makefile.am` | Runner provisioning, system dependency installation and building the tested engine must work when the engine is absent or not functional. Provider scheduling and upload are provider-specific. | Retain bootstrap in the existing build/provisioning interfaces. Later workflows may orchestrate these from a working engine, but must not become the only bootstrap route. |
 | `ci/validate-report.pl`, `ci/validate-junit.py`, `ci/validate-run-metadata.py`, `ci/execution_metadata.py` | These consume artifacts and independently reject malformed, inconsistent or unsuccessful results. For instance, JUnit validation recomputes element counts rather than trusting the generator's counters; execution metadata cross-checks separately retained sidecars. | **Retain independent verification.** In phase 8 consider making validators reusable through a generic report interface; do not make generation and acceptance depend on a single unchecked result. |
 | `ci/requirements-trace.py`, `ci/assurance-policy.py`, `ci/evidence.py`, `ci/assurance-workflow.py`, `ci/assurance-approval.py`, `ci/ci-artifact-evidence.py` | CI and the explicit assurance preparation/signing/approval workflows invoke the same standalone algorithms. Some ordering overlaps, but CI preserves failed/incomplete reports and seals available evidence, while explicit assurance preparation refuses existing outputs and stops on failed steps. Signing and independent approval have separate trust boundaries. | Reuse the standalone algorithms. In phases 5 and 8 consolidate orchestration only where the contracts agree. Never equate sealing, passing tests or policy satisfaction with independent approval. |
@@ -49,7 +49,7 @@ workflow entry point and the direct bootstrap `ci/test.sh` consume the same
 configuration module. CI providers still use the direct entry point so they
 can build and test an absent or broken engine. No second CI pipeline or
 installed-engine dependency has been introduced. The plan is prospective, not
-an execution record; the native Vigilia selector still owns the selected
+an execution record; the native `vigilia` selector still owns the selected
 specifications within `make check`.
 
 The current native `execute_command_array` scheduling API in `bin/workflow`
@@ -63,10 +63,10 @@ runner with an ordinary command array would not establish these properties.
 
 ### Phase 5b: reusable local execution lifecycle
 
-The missing mechanism is now a workflow runtime component,
+The missing mechanism is now a `workflow` runtime component,
 [`local-stage-execution.bash`](../bin/workflow-files/local-stage-execution.bash),
 with the documented [`workflow_run_local_stages`](workflow-local-stage-execution.md)
-API. It is installed as part of the workflow distribution and usable from a
+API. It is installed as part of the `workflow` distribution and usable from a
 checkout without the Perl engine. The dispatcher supplies literal argv, the
 start callback prepares and records the stage, and the finish callback records
 the observed outcome. The runtime owns the serial execution loop, log and
@@ -108,7 +108,7 @@ full profiles remain the integration gates for the real commands.
 ## Phase 6: post-bootstrap product knowledge
 
 The new [`ci/preliminary-specifications`](../ci/preliminary-specifications)
-Vigilia library describes three existing suites as executable product knowledge:
+`vigilia` library describes three existing suites as executable product knowledge:
 
 | Stage | Independent assertions | Reason for native execution |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ Vigilia library describes three existing suites as executable product knowledge:
 
 The Python assertions remain intact and independently executable. The native
 specification verifies the exit status of the entire suite, not a separate
-Vigilia assertion for each Python unittest. The process plan dispatches each
+`vigilia` assertion for each Python unittest. The process plan dispatches each
 stage by its existing ID; the specification owns the tested command and its
 expected behavior. There is no second direct invocation in the live plan.
 
@@ -145,7 +145,7 @@ pre-build position in this increment:
 The two direct post-install gates (`module-selection-regression`,
 `report-counters`) remain outside the native preliminary library: they verify
 selection and report behavior before relying on them for native preliminary
-execution. They already use native Vigilia for their controlled fixtures.
+execution. They already use native `vigilia` for their controlled fixtures.
 
 In ordinary runs the three migrated stages execute after build/install (if
 requested) and both post-install gates. All must pass before `make-check`.
@@ -167,13 +167,13 @@ all their files. See [CI usage](../ci/README.md#native-preliminary-regression-li
 
 The regular native selector used a shell `find` inventory and its own exact
 path checks, while the Docker wrapper independently checked suffixes, paths,
-existence and duplicates. Workflow completion independently scanned the tree.
+existence and duplicates. `workflow` completion independently scanned the tree.
 The new core-only `Neurospaces::Tester::ModuleSelection` module owns filesystem
 inventory, relative names, path syntax and exact membership. `bin/vigilia`
 uses this module both when validating its exact options and when discovering
 its configured specification directory. `bin/vigilia-modules` exposes that
 same inventory without loading the engine or evaluating configuration or test
-code; the workflow completion adapter also consumes it. Core Perl is already
+code; the `workflow` completion adapter also consumes it. Core Perl is already
 available when the Docker pilot starts, but `Data::Transformator` and other
 bundled dependencies of `bin/vigilia` may not be installed until the first
 CI build/install stage. Invoking full native inspection at that point would
@@ -214,7 +214,7 @@ is claimed in this phase.
 ## Phase 8: independently reusable native report tools
 
 The JUnit validator, run metadata/journal validator and report-level evidence
-sealer/signer/verifier are independent consumers of native Vigilia artifacts.
+sealer/signer/verifier are independent consumers of native `vigilia` artifacts.
 They now reside in three installed `vigilia-*` companions under `bin/`, with
 thin compatibility entry points at the previous `ci/*.py` paths. The same
 implementation serves CI, other projects and offline reviewers, without a
@@ -237,7 +237,7 @@ consumers without a second implementation. See [independent report tools](vigili
 The installed project launcher (`<project>-workflow`) and configuration
 locator (`<project>-configuration`) still form the normal installed project
 interface. The latter resolves to the source directory in
-`FieldProject::_init_get_field_project_configuration()`. Normal workflow
+`FieldProject::_init_get_field_project_configuration()`. Normal `workflow`
 loading in `_workflow_operations_initialize()` uses
 `_init_workflow_filenames_configured('true-paths')`, resolving the registered
 filenames against that **source directory**, not the user bin directory.

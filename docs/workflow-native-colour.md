@@ -1,4 +1,4 @@
-# Native workflow colour coding: design and requirements
+# Native `workflow` colour coding: design and requirements
 
 The engine shall retain project-local `conf.<project>-workflow` and
 `conf.<project>-configuration` files, without installing them in system grc
@@ -15,7 +15,7 @@ regex constructs forbidden. Compile once per invocation.
 `--color=auto|always|never` and `--no-color` select the policy. Explicit
 always/never override nonempty `WORKFLOW_NO_COLOR` and `NO_COLOR`; auto checks
 those variables, `TERM=dumb`, and each output descriptor's terminal status.
-Regression tests set WORKFLOW_NO_COLOR without changing Vigilia's generic
+Regression tests set WORKFLOW_NO_COLOR without changing `vigilia`'s generic
 behaviour. Bash completion, exports, structured dumps and internal data are
 not presentation surfaces, even when colour is forced.
 
@@ -55,7 +55,7 @@ terminal stderr may still be coloured. Explicit always/never and `--no-color`
 use the last supplied policy; `--color=auto` re-enables automatic selection.
 The two environment variables are treated as disabling automatic colouring
 when defined and nonempty. `--no-color` cannot strip colours emitted by another
-application independently of workflow.
+application independently of `workflow`.
 
 Engine-generated human-readable help, interaction diagrams, dry-run output,
 command annotations and selected diagnostics are presentation boundaries.
@@ -84,7 +84,7 @@ compatibility target.
 ## Project-local rules
 
 The existing configuration files are read using the project selected by the
-engine: `conf.<project>-workflow` for the workflow engine and
+engine: `conf.<project>-workflow` for the `workflow` engine and
 `conf.<project>-configuration` for the configuration browser. Do not copy or
 symlink them into `/usr/share/grc` or register them in `/etc/grc.conf`.
 Project creation continues generating both files; they are optional. Missing
@@ -128,7 +128,7 @@ invalid rules even if colour is disabled.
 ## Configuration browser
 
 New projects and the shipped example browsers delegate their presentation to
-the workflow engine, retaining the existing browser traversal and YAML output.
+the `workflow` engine, retaining the existing browser traversal and YAML output.
 The browser output is plain when redirected under auto mode. Explicit colour
 forcing is intended only for human consumption, not YAML parsing.
 
@@ -140,7 +140,7 @@ myproject-workflow --color=always builtin configuration_browse -- --
 
 Bash completion for `builtin configuration_browse` uses the already loaded
 configuration for literal hash paths and offers the standard browser depth
-options after the workflow argument separator. `builtin colour_configuration_validate`
+options after the `workflow` argument separator. `builtin colour_configuration_validate`
 completes its two valid arguments, `workflow` and `configuration`.
 
 An existing third-party configuration script need not be modified to keep
@@ -199,6 +199,6 @@ not Perl references or executable option callbacks.
 
 The first command exercises the actual internal colour package using core Perl,
 and exercises the full CLI if its normal dependencies are available. The
-second command and the Vigilia module require the full CLI integration tests.
+second command and the `vigilia` module require the full CLI integration tests.
 The ordinary regression harness sets `WORKFLOW_NO_COLOR=1`, including in test
 container images; colour-specific tests explicitly override the setting.

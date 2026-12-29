@@ -1,6 +1,6 @@
 # `cpu_trace_2_timeline` — canonical CPU timeline format
 
-`bin/cpu_trace_2_timeline` is a derivation stage in Vigilia's CPU scheduling
+`bin/cpu_trace_2_timeline` is a derivation stage in `vigilia`'s CPU scheduling
 conversion chain, one domain-specific application of the
 [generic processing infrastructure](vigilia-processing-pipelines.md). It folds
 a scheduler test run's recorded result into a

@@ -1,6 +1,6 @@
 # Requirements-to-test traceability (evidence schema v1)
 
-Vigilia requirements are **explicit claims attached to individual executable
+`vigilia` requirements are **explicit claims attached to individual executable
 `command_tests`**. They are not inherited from the module or command: a setup
 step must not accidentally count as a verification assertion. For example:
 

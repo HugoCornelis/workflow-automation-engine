@@ -5,9 +5,9 @@ These pages are for engineers who have completed the [first examples](../../READ
 | Tutorial | Technical surface | Local exercise |
 | --- | --- | --- |
 | [Native knowledge authoring](knowledge-authoring.md) | Templates, previews, validation, independent requirements, review and evidence | Generate a procedure and specification from an empty directory |
-| [Workflow extension programming](workflow-extension-programming.md) | Python, Perl, shell, arguments, help, completion | Implement a parameterized operation |
-| [Workflow execution and composition](workflow-execution-and-composition.md) | Roles, scheduling, exports, reusable packages, outcome-dependent execution | Inspect and execute a role-based procedure |
-| [Vigilia specification development](vigilia-specification-development.md) | Exact, regex, interactive and artifact checks, tags, reports, manual generation | Define, publish and verify product behavior |
+| [`workflow` extension programming](workflow-extension-programming.md) | Python, Perl, shell, arguments, help, completion | Implement a parameterized operation |
+| [`workflow` execution and composition](workflow-execution-and-composition.md) | Roles, scheduling, exports, reusable packages, outcome-dependent execution | Inspect and execute a role-based procedure |
+| [`vigilia` specification development](vigilia-specification-development.md) | Exact, regex, interactive and artifact checks, tags, reports, manual generation | Define, publish and verify product behavior |
 | [Executable technical documentation](../document-workflows.md) | Named and tagged procedures in Markdown | Select, extract and execute documentation |
 | [AI-assisted engineering](ai-assisted-engineering.md) | Drafting, knowledge queries and review | Verify a proposed change without an AI account |
 | [Integrated engineering example](integrated-engineering-example.md) | Build, verify, diagnose and seal | Exercise a complete C project lifecycle |
@@ -56,7 +56,7 @@ automation-workflow documentation tutorial_signal_processing -- --trusted --show
 The named workflows execute the **same marked documentation** as the CI
 regressions. They do not duplicate the derivation or verification commands.
 The verification stage intentionally introduces a product defect and expects
-Vigilia to report a failed assertion, with no execution errors. The tutorial
+`vigilia` to report a failed assertion, with no execution errors. The tutorial
 fails if this expectation, recovery, or evidence validation is not satisfied.
 
 | Option | Effect |
@@ -85,7 +85,7 @@ For a complete exercise it prints the publication archive location and a quoted
 `--show` can itself fail if a browser is unavailable; this does not change the
 already recorded verification or publication results.
 
-Use the existing Workflow dry-run option to inspect the scheduled launcher
+Use the existing `workflow` dry-run option to inspect the scheduled launcher
 without creating a workspace or running the tutorial:
 
 ```bash
@@ -101,7 +101,7 @@ under your evidence policy.
 
 ## Go deeper
 
-The [builtin manual source](../../workflow-engine-manual-builtin.rst), the [feature-testing configuration](../../vigilia/specifications/workflow-configurations/feature-testing/README.md), the [Vigilia specification library](../../vigilia/specifications/) and the [reference index](../../README.md#documentation-and-examples) provide the next level of detail. The [CI architecture](../ci-cd-architecture.md) explains how process knowledge, product knowledge and independent evidence validation fit together.
+The [builtin manual source](../../workflow-engine-manual-builtin.rst), the [feature-testing configuration](../../vigilia/specifications/workflow-configurations/feature-testing/README.md), the [`vigilia` specification library](../../vigilia/specifications/) and the [reference index](../../README.md#documentation-and-examples) provide the next level of detail. The [CI architecture](../ci-cd-architecture.md) explains how process knowledge, product knowledge and independent evidence validation fit together.
 
 The [technical tutorial module](../../vigilia/specifications/20_vigilia/18_technical_tutorials.module.yml) executes each marked page independently in the smoke and regression profiles. Run `python3 ci/tests/test-technical-tutorials.py --validate-only` from the repository root for syntax and inventory checks without the installed engines.
 

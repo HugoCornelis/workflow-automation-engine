@@ -11,13 +11,13 @@ verification or execution contracts.
 | --- | --- | --- |
 | DOC1 | README, installation, demo catalog and D12 description | Review the introductory pages and launch a demo |
 | DOC2 | Source-derived RST and PDF builtin reference including package help | Verify source and PDF pin/inventory; compare installed help |
-| DOC3 | Independent beginner Workflow manual | Execute the real marked guide |
-| DOC4 | Independent beginner Vigilia manual | Execute pass, intentional mismatch, manual and recovery |
+| DOC3 | Independent beginner `workflow` manual | Execute the real marked guide |
+| DOC4 | Independent beginner `vigilia` manual | Execute pass, intentional mismatch, manual and recovery |
 | DOC5 | Audience-oriented documentation map and README reachability | Offline link and anchor checks |
 | DOC6 | Configuration and programming field guides | Review against current native help and plugin examples |
-| DOC7 | Vigilia configuration and specification field guides | Review against native help and tested fixtures |
+| DOC7 | `vigilia` configuration and specification field guides | Review against native help and tested fixtures |
 | DOC8 | Advanced processing, publication and experiment maps | Follow links; run retained-collection demo |
-| DOC9 | Documentation adapters, Bash checks, links and manual check | Unit tests, installed workflow discovery and smoke profile |
+| DOC9 | Documentation adapters, Bash checks, links and manual check | Unit tests, installed `workflow` discovery and smoke profile |
 | DOC10 | Explicit distribution entries and release checklist | Build/extract actual tarball; test a clean installation |
 
 All ten milestones have implementation changes in the series. Full native

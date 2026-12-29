@@ -3,15 +3,15 @@
 [Reference index](README.md) · [Executable tutorial](../tutorials/knowledge-authoring.md) · [Authoring guide](../user-guide/knowledge-authoring.md)
 
 These are the current interfaces, not a proposal for a unified option syntax.
-Use native help for the installed revision. Workflow examples below use `P-workflow`
+Use native help for the installed revision. `workflow` examples below use `P-workflow`
 for an installed project launcher; replace `P` with the project name and use
-an existing target. For Vigilia, run from a configured specification library
+an existing target. For `vigilia`, run from a configured specification library
 unless the table says otherwise. Native project loading can execute trusted
 initialization code even in a preview.
 
 ## Operation matrix
 
-| Workflow invocation | Default action | Write or execute boundary |
+| `workflow` invocation | Default action | Write or execute boundary |
 | --- | --- | --- |
 | `P-workflow builtin workflow_templates` | List templates (JSON) | No source change |
 | `P-workflow builtin workflow_add TARGET OP -- OPTIONS` | Write implementation and registry where needed | `--preview` returns a source plan without writing or executing the procedure |
@@ -20,7 +20,7 @@ initialization code even in a preview.
 | `P-workflow builtin workflow_edit -- SOURCE` | Invoke editor, then validate | Editor writes; no automatic rollback |
 | `P-workflow builtin workflow_generate TARGET OP -- --prompt TEXT` | Request AI proposal | External service; no source write or procedure execution |
 
-| Vigilia invocation | Default action | Write or execute boundary |
+| `vigilia` invocation | Default action | Write or execute boundary |
 | --- | --- | --- |
 | `vigilia templates` | List templates (JSON) | No configuration needed |
 | `vigilia module-create NAME DESCRIPTION` | Create file-structured module | `--preview` / `--output-json` / `--output-yaml` do not write |
@@ -38,7 +38,7 @@ Choose `--py` (default), `--pl`, `--sh` or `--filename` for an existing
 registered Python/Perl file. Use `--role` only with Python/Perl;
 `--template parameterized` and `--parameter NAME:TYPE:DEFAULT` require Python.
 A complete imported Bash procedure is scheduled as one command unless stored
-as a native shell file. See [Workflow configuration](workflow-configuration.md)
+as a native shell file. See [`workflow` configuration](workflow-configuration.md)
 and [programming](workflow-programming.md).
 
 For `command-add`, choose one independent read expectation: literal
@@ -57,13 +57,13 @@ stdout under a timeout; it is not equivalent to native verification. See
 | --- | --- |
 | `--preview` | Source proposal without writing; not an execution sandbox |
 | `--apply` | Explicitly writes proposals for wizards, command-update and command-correct |
-| `--dry-run` | Workflow execution inspection; distinct from source planning |
+| `--dry-run` | `workflow` execution inspection; distinct from source planning |
 | `--output-json` | For `workflow_add` and `command-add`, report the applied plan unless preview is also selected; for `module-create`, preview only; for correction/update, representation with their normal apply boundary |
 | `--output-yaml` | Preview a YAML source plan for module-create, command-add and command-update; not supported by every operation |
 | `--output-stdout` | Legacy preview alias for command-add and command-correct, not a generic destination selector |
-| `--editor` | Workflow add writes then opens an editor; cannot combine with applied JSON output |
+| `--editor` | `workflow` add writes then opens an editor; cannot combine with applied JSON output |
 | `--standalone` | Explicit alternate module layout; default is `summary.yml` and `command_definitions/` |
-| `--strict` | Vigilia declarative validation rejects unsupported extension fields; not complete native semantic validation |
+| `--strict` | `vigilia` declarative validation rejects unsupported extension fields; not complete native semantic validation |
 
 The `workflow_add` shell path also prints a plan after applying by default;
 Python/Perl normally print registration information unless JSON is requested.

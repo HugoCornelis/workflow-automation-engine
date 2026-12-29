@@ -1,4 +1,4 @@
-# Vigilia report evidence integrity
+# `vigilia` report evidence integrity
 
 `run.json` records run, source, executor, and Docker provenance. The companion
 `vigilia-evidence` tool **seals a finalized report** by hashing every regular file

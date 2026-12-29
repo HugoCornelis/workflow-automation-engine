@@ -2,7 +2,7 @@
 
 The `automation-workflow demo` target introduces the relationship between
 process knowledge, product knowledge, independent verification, and
-publishable results. The demonstrations use the actual Workflow and Vigilia
+publishable results. The demonstrations use the actual `workflow` and `vigilia`
 engines, specifications, validators, and publishers. They do not execute
 simulated test reports or substitute synthetic verdicts for native evidence.
 The sample workloads are deterministic and deliberately small.

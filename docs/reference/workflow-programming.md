@@ -1,4 +1,4 @@
-# Workflow programming reference
+# `workflow` programming reference
 
 [Configuration](workflow-configuration.md) · [Reference index](README.md)
 
@@ -42,7 +42,7 @@ and target directory make it discoverable. Comments such as `# help:`,
 `# role:` and `# allow_fail:` occur in generated examples, but the
 shell-file dispatcher passes the script to the shell rather than interpreting
 these comments as help, role or failure-policy declarations. Use an explicit
-registered operation/plugin when you need Workflow scheduling options.
+registered operation/plugin when you need `workflow` scheduling options.
 Inspect the source script and its scheduled invocation before execution.
 
 ## Scheduling and options

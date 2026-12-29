@@ -1,8 +1,8 @@
-# Workflow user guide
+# `workflow` user guide
 
-[Documentation](../README.md) · [Installation](../installation.md) · [Vigilia user guide](vigilia.md)
+[Documentation](../README.md) · [Installation](../installation.md) · [`vigilia` user guide](vigilia.md)
 
-Use Workflow to replace repeatedly typing procedural commands with named,
+Use `workflow` to replace repeatedly typing procedural commands with named,
 discoverable operations. You do not need to program in Python or Perl.
 
 For a generator-first approach, see [native knowledge authoring](knowledge-authoring.md).
@@ -68,7 +68,7 @@ A shell-operation file is invoked as a single scheduled shell command. Its
 shebang and contents determine the script's interpreter and behavior; the
 interaction diagram shows the script invocation, not each internal statement.
 The `# help:` comment documents its purpose for readers of the source file.
-It does not register a Workflow help handler.
+It does not register a `workflow` help handler.
 
 <!-- workflow: id=artifact tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
@@ -191,4 +191,4 @@ a registered help handler as described in the
 | PDF viewer cannot start | Use --no-view; install optional Pandoc/LaTeX tooling for PDF |
 
 Do not treat dry-run as a sandbox. Keep tests independent of the process that
-produces the artifact; the [Vigilia guide](vigilia.md) shows how.
+produces the artifact; the [`vigilia` guide](vigilia.md) shows how.

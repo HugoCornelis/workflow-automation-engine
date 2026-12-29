@@ -40,7 +40,7 @@ shared runners.
 - `40_workflow-automator/12_help-pages/summary.yml` invokes `bin/workflow`
   help commands. It is a candidate for future non-Docker regression coverage
   **after** a pilot proves dependencies and expected outputs match.
-- Workflow installation, configuration, remote access, AI and other
+- `workflow` installation, configuration, remote access, AI and other
   environment-dependent modules remain unclassified pending explicit audit.
 
 Untouched modules remain part of an unfiltered `vigilia` invocation, i.e. the

@@ -1,4 +1,4 @@
-# Workflow execution and composition
+# `workflow` execution and composition
 
 [Technical tutorials](README.md) · [Extension programming](workflow-extension-programming.md)
 
