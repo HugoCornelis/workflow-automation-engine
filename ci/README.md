@@ -19,9 +19,10 @@ material for documentation conversion.
 
 The full profile is not enabled implicitly in local `ci/test.sh` runs. It
 requires `VIGILIA_TEST_PROFILE=full VIGILIA_ALLOW_FULL=1` and a disposable
-execution environment. The full CI jobs passed all **36 modules / 256 enabled
-assertions** on both providers at revision `43bb8aa85c76` and are now the
-**only automatic jobs on trusted branch pushes**. Do not run the full suite
+execution environment. The full CI jobs are the **only automatic jobs on selected trusted branch pushes**.
+As a historical baseline, both providers passed 36 modules / 256 enabled
+assertions at revision `43bb8aa85c76`; current counts and results must come
+from the execution evidence for the revision being evaluated. Do not run the full suite
 against a shared Docker daemon; tests reuse container and image names.
 
 After configuring and installing dependencies, run:
@@ -124,7 +125,7 @@ run evidence. This smoke test also runs with `--test-only`.
 
 ## Native preliminary regression library
 
-Three preliminary regression stages now execute through native Vigilia after
+Four preliminary regression stages execute through native Vigilia after
 build/install and the direct selector and report-counter gates. The remaining
 bootstrap and independent validator regressions still run directly before
 build. The native suites run once per ordinary CI invocation; they are not
@@ -144,11 +145,14 @@ without invoking the full CI lifecycle (run from the checkout root):
 ```sh
 root=$(mktemp -d)
 bash ci/run-preliminary-specification.sh artifact-workflow "$root/artifact-workflow"
+bash ci/run-preliminary-specification.sh knowledge-authoring-regression "$root/knowledge-authoring-regression"
 bash ci/run-preliminary-specification.sh workflow-python-cache-regression "$root/workflow-python-cache-regression"
 bash ci/run-preliminary-specification.sh report-analysis-regression "$root/report-analysis-regression"
 ```
 
-Use a new report directory for each invocation. The original Python test
+The authoritative native stage inventory is `NATIVE_PRELIMINARY` in
+`configured-workflows/ci_stage_plan.py`; the commands above are examples for
+the current revision. Use a new report directory for each invocation. The original Python test
 suites remain independently runnable for diagnosis. One native assertion
 represents each suite; the detailed unittest output remains in the stage log.
 Each successful native stage must also pass the existing report, JUnit and run

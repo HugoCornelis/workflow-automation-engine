@@ -6,6 +6,24 @@ Workflow captures executable **process knowledge**; Vigilia captures executable
 **product knowledge**. Start with the guide that fits your objective; you need
 not learn the other engine or the advanced processing system first.
 
+[Executable knowledge lifecycle](executable-knowledge-lifecycle.md) explains how authoring, review, execution, evidence and publication fit together.
+
+## Choose a learning path
+
+| Audience | Suggested sequence |
+| --- | --- |
+| New user | [Installation](installation.md) → [Native authoring tutorial](tutorials/knowledge-authoring.md) → [Basic guides](#get-started) |
+| Workflow developer | [Authoring](reference/knowledge-authoring.md) → [Extension programming](tutorials/workflow-extension-programming.md) → [Scheduling API](reference/workflow-programming.md) |
+| Test engineer | [Vigilia guide](user-guide/vigilia.md) → [Specification development](tutorials/vigilia-specification-development.md) → [Requirements traceability](vigilia-requirements-trace.md) |
+| CI engineer | [CI architecture](ci-cd-architecture.md) → [Report tools](vigilia-report-tools.md) → [Evidence integrity](vigilia-evidence-integrity.md) |
+| Safety-critical engineer | [Requirements](vigilia-requirements-trace.md) → [Evidence integrity](vigilia-evidence-integrity.md) → [Assurance policy and independent approval](vigilia-assurance-policy.md) |
+| Scientist | [Numerical processing](reference/vigilia-processing.md) → [Signal sweep demonstration](demos/signal-parameter-sweep.md) → [Retained publication](reference/vigilia-publication.md) |
+| AI-assisted developer | [Authoring](tutorials/knowledge-authoring.md) → [AI-assisted engineering](tutorials/ai-assisted-engineering.md) → [Integrated verification](tutorials/integrated-engineering-example.md) |
+| Reviewer | [Knowledge lifecycle](executable-knowledge-lifecycle.md) → [Authoring reference](reference/knowledge-authoring.md) → [Report validation](vigilia-report-tools.md) → [Assurance](vigilia-assurance-policy.md) |
+
+Start with the shortest relevant path. No Docker or AI account is needed for
+the local marked tutorials; the advanced paths have their own prerequisites.
+
 ## Get started
 
 - [Workflow user guide](user-guide/workflow.md): use existing procedures or create a shell-only project.

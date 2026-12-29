@@ -4,6 +4,7 @@ These pages are for engineers who have completed the [first examples](../../READ
 
 | Tutorial | Technical surface | Local exercise |
 | --- | --- | --- |
+| [Native knowledge authoring](knowledge-authoring.md) | Templates, previews, validation, independent requirements, review and evidence | Generate a procedure and specification from an empty directory |
 | [Workflow extension programming](workflow-extension-programming.md) | Python, Perl, shell, arguments, help, completion | Implement a parameterized operation |
 | [Workflow execution and composition](workflow-execution-and-composition.md) | Roles, scheduling, exports, reusable packages, outcome-dependent execution | Inspect and execute a role-based procedure |
 | [Vigilia specification development](vigilia-specification-development.md) | Exact, regex, interactive and artifact checks, tags, reports, manual generation | Define, publish and verify product behavior |

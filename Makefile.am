@@ -105,6 +105,7 @@ EXTRA_DIST = \
 	configure.ac \
 	docs/README.md \
 	docs/applications.md \
+	docs/executable-knowledge-lifecycle.md \
 	docs/ci-cd-architecture.md \
 	docs/ci-docker-pilot.md \
 	docs/ci-engine-integration-audit.md \
@@ -139,6 +140,7 @@ EXTRA_DIST = \
 	docs/design/documentation-release-checklist.md \
 	docs/engineering/README.md \
 	docs/reference/README.md \
+	docs/reference/knowledge-authoring.md \
 	docs/reference/vigilia-processing.md \
 	docs/reference/vigilia-publication.md \
 	docs/user-guide/using-workflow-and-vigilia.md \
@@ -148,6 +150,7 @@ EXTRA_DIST = \
 	docs/demos/signal-parameter-sweep.md \
 	docs/demos/retained-collection.md \
 	docs/tutorials/README.md \
+	docs/tutorials/knowledge-authoring.md \
 	docs/tutorials/workflow-extension-programming.md \
 	docs/tutorials/workflow-execution-and-composition.md \
 	docs/tutorials/vigilia-specification-development.md \

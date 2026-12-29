@@ -372,3 +372,7 @@ manual/source → ask for command → run dry-run → review output → patch �
 ```
 
 This is a stronger integration than a generic PDF question-answer command.
+
+For practical prompt examples, rejection criteria and the distinction between
+native generation and external review, see the
+[AI-assisted engineering tutorial](tutorials/ai-assisted-engineering.md#4-review-the-proposal-against-independent-criteria).

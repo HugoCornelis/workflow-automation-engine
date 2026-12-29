@@ -9,6 +9,12 @@ documentation:
     documents with a temporary HOME and workspace. No remote, Docker or live AI
     operation is included in these local exercises.
 command_definitions:
+  - description: Native knowledge authoring lifecycle
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial knowledge-authoring
+    command_tests:
+      - description: Can a reader generate, review, verify, recover and seal executable knowledge?
+        exit_code: 0
+        timeout: 200
   - description: Workflow extension programming
     command: python3 ci/tests/test-technical-tutorials.py --tutorial workflow-extension-programming
     command_tests:

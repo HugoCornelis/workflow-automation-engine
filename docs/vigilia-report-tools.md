@@ -14,6 +14,32 @@ outside a source checkout, and do not require Git or provider credentials.
 | `vigilia-validate-processing` | Verify processing case/operation records, retained input and output hashes and native assertion links; optionally require external input snapshots. |
 | `vigilia-evidence` | Seal a finalized report, verify its complete inventory and optionally sign or verify the manifest using an external Ed25519 trust anchor. |
 
+## Locate live and finalized evidence
+
+Vigilia announces the live `linear_log.txt` when the selected reporter creates
+one. Completion lists the actual structured report, transcript, assertion
+journal, optional JUnit report and run metadata. A normal linear-console run
+need not have a separate transcript. Image preparation has its own report
+layout; use its announced directory. For a live multiplexer run, follow the
+announced path from another terminal:
+
+```bash
+tail -f report-example/linear_log.txt
+```
+
+Use a fresh reporting directory for each retained run. A sibling
+`report-example.vigilia.lock` protects cooperating invocations from clearing an
+active report. Its presence does not indicate a held lock. Do not delete the
+lock file to bypass a refusal. Read-only `report-summaries` and `template-selftest`
+do not initialize an execution transcript; specification inspection with
+`--show-*` still writes a report and needs a separate directory.
+
+After an interruption, inspect `run.json` and the transcript; validate finalized
+metadata with the command below. A missing, Running or inconsistent record is
+not a finalized successful run. Do not repair a sealed report in place; retain
+it for diagnosis and perform a new execution. Unexpected NUL-filled regions
+in a textual transcript warrant investigation rather than silent removal.
+
 ## Inspect and verify a report
 
 After executing a project's test specifications with `vigilia --output-xml-junit`,

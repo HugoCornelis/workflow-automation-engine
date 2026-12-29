@@ -6,7 +6,7 @@
 `vigilia` captures **product knowledge** in executable test specifications that document and verify the expected behavior of software and hardware systems.
 Together, they provide executable engineering knowledge bases that can be shared as Git repositories, reviewed and evolved collaboratively, and developed, queried and extended with AI assistance without requiring AI for execution or verification.
 
-**New to the tools?** Start with the [documentation index](docs/README.md), the [Workflow user guide](docs/user-guide/workflow.md) or the [Vigilia user guide](docs/user-guide/vigilia.md).
+**New to the tools?** Start with the [recommended learning paths](docs/README.md#choose-a-learning-path), the [Workflow user guide](docs/user-guide/workflow.md) or the [Vigilia user guide](docs/user-guide/vigilia.md).
 
 ## Applications
 
@@ -49,6 +49,16 @@ vigilia --help
 To run the repository-specific tutorial, demonstration and CI workflows, also [install the automation configuration](docs/installation.md#install-the-repository-automation-configuration).
 
 No Docker daemon, remote host or AI account is needed for the following local tutorials. For optional dependencies, other distributions and safe regression testing, see the [installation guide](docs/installation.md).
+
+## Start with native authoring
+
+After installation, start with the [executable authoring tutorial](docs/tutorials/knowledge-authoring.md),
+then follow the [executable knowledge authoring guide](docs/user-guide/knowledge-authoring.md)
+for template discovery, source previews and validation. Native authoring
+creates ordinary Python, Perl, shell and YAML sources that you can inspect
+and share; AI is optional. The [knowledge lifecycle](docs/executable-knowledge-lifecycle.md)
+explains the independent review and verification steps. The introductory
+examples below also expose the underlying source language directly.
 
 ## Getting started with `workflow`
 

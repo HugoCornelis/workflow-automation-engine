@@ -18,7 +18,7 @@ sudo apt install autoconf automake build-essential git perl \
     libinline-perl libinline-c-perl libipc-system-simple-perl libjson-perl \
     libnet-ip-perl libterm-readkey-perl libtoml-perl libyaml-pp-perl \
     libwww-perl libxml-parser-perl libtest-deep-perl libtest-number-delta-perl \
-    libproc-processtable-perl screen unzip
+    libproc-processtable-perl libparse-recdescent-perl screen unzip
 ```
 
 From the cloned source tree:
@@ -33,7 +33,20 @@ vigilia --help
 ```
 
 `make install` also installs bundled CPAN modules (including Inline::Python
-when needed). Use a regular user for ordinary tool execution. The default
+when needed). Ordinary installation defaults to best-effort CPAN testing:
+a failing bundled module test produces a warning but installation continues.
+For release verification on a clean environment, require passing tests:
+
+```bash
+sudo env CPAN_INSTALL_STRICT_TESTS=1 make install
+```
+
+This is the policy used by the CI build/install stage. Already installed
+modules may be skipped, and an existing `neurospaces_cpan_modules` build
+marker can skip the bundled installation step; strict mode is not a request
+to retest an existing installation. Use a fresh configured checkout and
+clean runner for dependency verification. Inspect failures rather than
+silencing them. Use a regular user for ordinary tool execution. The default
 prefix is `/usr/local`; by default the project-launcher installer links to
 `/usr/local/bin/workflow`, so the README tutorial assumes that default.
 To install a project configuration using an alternative engine, run from its

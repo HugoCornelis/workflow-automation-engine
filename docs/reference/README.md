@@ -13,7 +13,7 @@ implementation; not every configuration field is valid in every context.
 | Native builtin command help | [PDF](../../workflow-engine-manual-builtin.pdf), [RST](../../workflow-engine-manual-builtin.rst) |
 | Workflow colour, stage execution, Python cache | [Colour](../workflow-native-colour.md), [local stages](../workflow-local-stage-execution.md), [Python cache](../workflow-python-inline-cache.md) |
 | AI queries versus proposals | [AI query reference](../workflow-ai-queries-and-builtins.md) |
-| Authoring interfaces and schema | [Knowledge authoring](../user-guide/knowledge-authoring.md), [Vigilia declarative schema](vigilia-authoring.schema.json) |
+| Authoring interfaces and schema | [Command and option reference](knowledge-authoring.md), [Authoring guide](../user-guide/knowledge-authoring.md), [Vigilia declarative schema](vigilia-authoring.schema.json) |
 | Vigilia configuration | [Configuration](vigilia-configuration.md) |
 | Module, command and test declarations | [Specification language](vigilia-specifications.md), [module formats](../vigilia-test-module-file-formats.md) |
 | Selection and prerequisites | [Tag query](../tag-query.md), [prerequisites](../test-specification-prerequisites.md) |

@@ -6,6 +6,9 @@ Vigilia describes what an application is supposed to do and checks that
 independently when you run it. This guide uses a local command, plain text
 and YAML, with no numerical processing, Docker or AI dependency.
 
+For a generator-first approach, see [native knowledge authoring](knowledge-authoring.md).
+The examples below deliberately expose the source format.
+
 ## 1. Create a test project
 
 Use a fresh directory, not an existing project. To scaffold a library with a

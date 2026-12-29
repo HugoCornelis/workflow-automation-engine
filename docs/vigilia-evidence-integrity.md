@@ -27,6 +27,14 @@ root-level evidence envelope filenames (`evidence-manifest.json`,
 `evidence-manifest.sig`, `evidence-signature.json`) are excluded to avoid
 self-referential hashes.
 
+A native report seal covers files **inside** that reporting directory; the
+persistent sibling `.vigilia.lock` is outside it. In a retained parameter sweep,
+those sibling files may be inside the aggregate `inspection/` and `runs/`
+inventory. The sweep validator permits only empty regular, non-symlink lock
+sidecars named for attempted points. They remain part of the aggregate hash
+inventory; unknown or nonempty sidecars are rejected. Older retained sweeps
+without lock files remain valid. See the [publication reference](reference/vigilia-publication.md).
+
 The manifest is generated only when run metadata is finalized and independently
 validated against `results.jsonl`. It may seal a correctly finalized *failed*
 test run: evidence validity is distinct from a passing quality gate.

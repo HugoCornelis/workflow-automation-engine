@@ -25,6 +25,13 @@ builder against the local image and starts the test container using that ID,
 not the mutable image tag. There is no automatic engine-wide image or builder
 cache prune during preparation.
 
+Use the announced live transcript and per-attempt Docker logs for diagnosis.
+`images-build` creates a unique execution directory beneath the selected report
+base; its persistent `.vigilia.lock` sibling is not another run directory.
+Do not remove the lock while a process may hold it. Select actual directories
+when enumerating `images-build.*`. See [report tools](vigilia-report-tools.md)
+for finalized evidence validation.
+
 ### Debian and Ubuntu installation
 
 An APT index is fetched in the same Docker RUN instruction as the upgrade or

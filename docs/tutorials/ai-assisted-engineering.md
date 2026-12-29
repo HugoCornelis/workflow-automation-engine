@@ -75,8 +75,15 @@ vigilia specification-generate mode --requirements requirements.md \
     --prompt 'Propose an independent assertion for the required mode'
 ```
 
-These are live API requests, not part of regression tests. Create or select an
-independently reviewed `requirements.md` first; observed artifacts are context,
+These are live API requests, not part of regression tests. For this exercise,
+prepare `requirements.md` independently, for example:
+
+```text
+REQ-MODE: mode.txt shall contain exactly release, without a trailing newline.
+Reading the artifact shall exit with status 0.
+```
+
+In a real project use the approved requirement source instead; observed artifacts are context,
 not acceptance criteria. Inspect every proposed change and any unresolved
 requirements. Accept only by explicitly reproducing the reviewed values through
 the offline authoring interface or editing the source. See
@@ -97,7 +104,35 @@ The first command requires the PDF-generation dependencies; both use an external
 
 For product knowledge, supply an existing approved Vigilia-generated PDF to `ai_document_query`. For diagnosis, give an assistant a bounded, reviewed excerpt of native evidence or the project CI `diagnose` output. Verify the proposed diagnosis against source and actual test results. There is no general builtin that automatically installs generated plugins, queries every repository artifact, or approves evidence; see the [implemented versus proposed interfaces](../workflow-ai-queries-and-builtins.md).
 
-## 4. Make the knowledge executable and reviewable
+## 4. Review the proposal against independent criteria
+
+Keep these four tasks distinct; use the native proposal commands for the first
+two, the manual query interface for the third, and an external assistant or
+human source review for the fourth. Native authoring does not implement a
+separate AI review/approval command.
+
+| Task | Example prompt (adapt to reviewed source and context) |
+| --- | --- |
+| Process generation | Propose a local operation that validates mode arguments and writes the artifact. Preserve the existing role and identify unresolved dependencies. Do not execute it. |
+| Product generation | Using only the independent requirement, propose exact output and exit assertions. Identify gaps; do not infer expected output from the current product. |
+| Query | Which documented operation produces the artifact? Cite the relevant source or manual section and distinguish assumptions from facts. |
+| Review | Compare this proposed diff with the requirement and existing interfaces. List missing negative cases, unsafe shell interpolation, execution boundaries and unresolved assumptions. Do not approve it. |
+
+A reviewer should be able to explain why an expectation is independent of the
+procedure. Reject a proposal such as `--expect-exact debug` when the approved
+requirement is `release`, even if the current product produces `debug`.
+Likewise reject a procedure that inserts raw user arguments into shell code or
+requests credentials not needed for the task. Do not accept fabricated APIs,
+missing reference data or silent changes to scope. Ask for clarification or
+reproduce a smaller proposal with offline authoring instead.
+
+The [native authoring tutorial](knowledge-authoring.md) demonstrates rejection
+of an observed-output correction, with no live model call. For formal review,
+retain the source revision, requirements, reviewer decision and verification
+evidence; use the [assurance policy](../vigilia-assurance-policy.md) for
+independent approval where required. AI commentary is not that approval.
+
+## 5. Make the knowledge executable and reviewable
 
 Add reviewed examples as named [document workflows](../document-workflows.md).
 Use `automation-workflow documentation workflow_validate DOCUMENT.md` to check

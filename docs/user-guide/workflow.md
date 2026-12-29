@@ -5,6 +5,9 @@
 Use Workflow to replace repeatedly typing procedural commands with named,
 discoverable operations. You do not need to program in Python or Perl.
 
+For a generator-first approach, see [native knowledge authoring](knowledge-authoring.md).
+The examples below deliberately expose the source format.
+
 ## 1. Run an existing project
 
 Install the native engine, review the project configuration (including roles
