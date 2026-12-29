@@ -6,6 +6,8 @@ Workflow captures executable **process knowledge**; Vigilia captures executable
 **product knowledge**. Start with the guide that fits your objective; you need
 not learn the other engine or the advanced processing system first.
 
+[Executable knowledge lifecycle](executable-knowledge-lifecycle.md) explains how authoring, review, execution, evidence and publication fit together.
+
 ## Get started
 
 - [Workflow user guide](user-guide/workflow.md): use existing procedures or create a shell-only project.

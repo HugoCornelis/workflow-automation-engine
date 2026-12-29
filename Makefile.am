@@ -105,6 +105,7 @@ EXTRA_DIST = \
 	configure.ac \
 	docs/README.md \
 	docs/applications.md \
+	docs/executable-knowledge-lifecycle.md \
 	docs/ci-cd-architecture.md \
 	docs/ci-docker-pilot.md \
 	docs/ci-engine-integration-audit.md \
