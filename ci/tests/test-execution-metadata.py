@@ -108,8 +108,8 @@ class ExecutionTests(unittest.TestCase):
                 with self.subTest(build=build, focused=focused):
                     selection = dict(fixture()['selection'], build=build, focused=focused)
                     plan = m.stage_plan(build, focused)
-                    self.assertEqual(len(plan), 36)
-                    self.assertEqual(len({s[0] for s in plan}), 36)
+                    self.assertEqual(len(plan), 37)
+                    self.assertEqual(len({s[0] for s in plan}), 37)
                     data = m.new_record(SHA, 'local', 'explicit', selection, plan)
                     names = []
                     while dispatch := m.next_stage(data, '/tmp/report with spaces', True):
@@ -127,7 +127,7 @@ class ExecutionTests(unittest.TestCase):
                             m.next_stage(data, '/tmp/report')
                         m.finish(data, name, 0)
                     self.assertEqual(names, [s[0] for s in plan if s[1]])
-                    self.assertEqual(len(names), 10 + 5 * build + 21 * (not focused))
+                    self.assertEqual(len(names), 10 + 5 * build + 22 * (not focused))
                     m.finalize(data, 0)
                     with self.assertRaisesRegex(ValueError, 'already finalized'):
                         m.next_stage(data, '/tmp/report')
@@ -136,6 +136,7 @@ class ExecutionTests(unittest.TestCase):
         plan = m.live_plan()
         expected = {
             'artifact-workflow': 'ci/tests/test-workflow-artifacts.py',
+            'knowledge-authoring-regression': 'ci/tests/test-knowledge-authoring.py',
             'workflow-python-cache-regression': 'ci/tests/test-workflow-python-cache.py',
             'report-analysis-regression': 'ci/tests/test-report-analysis.py',
         }
@@ -168,7 +169,7 @@ class ExecutionTests(unittest.TestCase):
                         self.assertIn({'stage': name, 'condition': 'passed'}, by_name['make-check'][3])
                     else:
                         self.assertEqual(native[3], [])
-                self.assertEqual(len(definitions), 36)
+                self.assertEqual(len(definitions), 37)
 
     def test_native_preliminary_failure_policy(self):
         for continuation in (False, True):

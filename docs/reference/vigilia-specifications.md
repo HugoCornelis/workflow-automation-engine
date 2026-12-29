@@ -14,7 +14,9 @@ native help and the linked fixtures when extending a specification.
   module with command definitions in separate files.
 - `*.t`: executable Perl module; not YAML.
 
-See [format rules](../vigilia-test-module-file-formats.md). The module's name
+New modules created by `module-create` default to file-structured YAML;
+`--standalone` opts into the single-file format. See [format rules](../vigilia-test-module-file-formats.md)
+and [knowledge authoring](../user-guide/knowledge-authoring.md). The module's name
 is its specification-relative identity. Inspect it using `vigilia-modules`
 and select it with `vigilia --module PATH`; regex and tag selectors are
 distinct. [Existing specification modules](../../vigilia/specifications/)
@@ -33,9 +35,12 @@ are examples, not necessarily safe to execute on your own host.
 | `harnessing` | Execution environment and lifecycle |
 | `numerical_compare` | Numerical comparison setting |
 
-For disabled/error declarations and legacy interfaces check the generated
-templates from `module-create`, existing fixtures and the current dispatcher;
-a disabled assertion does not count as a verified result.
+For disabled/error declarations and legacy interfaces check existing fixtures
+and the current dispatcher; `module-create` creates a minimal module rather
+than the former disabled example declarations. `vigilia templates` lists
+authoring patterns; the [versioned authoring schema](vigilia-authoring.schema.json)
+covers a declarative subset of this reference. A validator pass is not a
+guarantee of test correctness. A disabled assertion does not count as a verified result.
 
 ## Command fields
 

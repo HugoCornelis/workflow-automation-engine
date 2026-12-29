@@ -26,6 +26,7 @@ testing/
 html/
 
 report_workflow-automation-engine/
+*.vigilia.lock
 report_workflow-automation-engine-images-build/
 /ci-results/
 

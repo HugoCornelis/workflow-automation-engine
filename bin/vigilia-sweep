@@ -422,8 +422,17 @@ def validate(root):
         allowed = allowed and (row['status'] == 'passed' or row['status'] == 'failed' and plan.get('on_mismatch') != 'stop')
     for folder, expected in expected_paths.items():
         paths = list((root / folder).iterdir())
-        require(all(p.is_file() if folder == 'logs' else p.is_dir() for p in paths),
-                f'invalid {folder} entries')
+        if folder != 'logs':
+            # Native Vigilia leaves a stable sibling lock inode after release.
+            # Accept only empty regular sidecars for attempted points. They
+            # remain in the outer manifest; never unlink or ignore arbitrary files.
+            lock_names = {point + '.vigilia.lock' for point in expected}
+            locks = [p for p in paths if p.name in lock_names]
+            require(all(p.is_file() and not p.is_symlink() and p.stat().st_size == 0
+                        for p in locks), f'invalid {folder} report lock')
+            paths = [p for p in paths if p.name not in lock_names]
+        require(all(not p.is_symlink() and (p.is_file() if folder == 'logs' else p.is_dir())
+                    for p in paths), f'invalid {folder} entries')
         actual = {p.name for p in paths}
         # Native early refusal can precede creation of its report; logs must
         # exist for every attempted invocation and no unplanned report may exist.

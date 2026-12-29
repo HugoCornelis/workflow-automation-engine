@@ -108,7 +108,21 @@ For a new local operation, add a file `status.sh` in that directory, for example
 with `printf '%s\n' ready` and a `# help: Show local status.` comment.
 Discover it with `--help-workflows`, inspect and execute
 `wv-basic-shell-workflow maintenance status`. The `workflow_add` builtin
-creates Perl/Python operations; use its help for that more advanced path.
+creates shell, Perl and Python operations. To generate a separate Python
+operation with help, try the following in the same project:
+
+```bash
+wv-basic-shell-workflow builtin workflow_templates
+wv-basic-shell-workflow builtin workflow_add maintenance status_native -- \
+    --command 'printf ready' --description 'Show local readiness' --preview
+```
+
+Remove `--preview` to write the operation and register it. Use
+`wv-basic-shell-workflow builtin workflow_validate` to inspect registered
+sources and `wv-basic-shell-workflow maintenance status_native --dry-run`
+to inspect the registered operation before executing it. See
+[knowledge authoring](knowledge-authoring.md) for imports, typed parameters,
+interactive authoring, editing and optional AI proposals.
 
 ## 5. Arguments and execution contexts
 

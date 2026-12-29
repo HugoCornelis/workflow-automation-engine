@@ -69,6 +69,10 @@ RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && \
     libfile-chdir-perl \
     libfile-find-rule-perl-perl \
     libinline-perl \
+    libtest-number-delta-perl \
+    libtest-deep-perl \
+    libproc-processtable-perl \
+    libparse-recdescent-perl \
     libipc-system-simple-perl \
     libjson-perl \
     libnet-ip-perl \

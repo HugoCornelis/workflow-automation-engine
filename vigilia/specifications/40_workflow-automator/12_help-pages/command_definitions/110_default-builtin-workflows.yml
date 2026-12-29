@@ -39,9 +39,14 @@ command_tests:
     - workflow builtin tmux_sessions_create
     - workflow builtin tmux_sessions_kill
     - workflow builtin workflow_add
+    - workflow builtin workflow_author
+    - workflow builtin workflow_edit
     - workflow builtin workflow_file_remove
     - workflow builtin workflow_file_rename
     - workflow builtin workflow_filenames_known
+    - workflow builtin workflow_generate
     - workflow builtin workflow_import
     - workflow builtin workflow_locate
+    - workflow builtin workflow_templates
+    - workflow builtin workflow_validate
 description: default builtin workflows

@@ -122,32 +122,59 @@ A failure is a recorded mismatch. An error is an inability to perform a
 valid assertion (for example failed acquisition or malformed specification).
 The tested application's nonzero exit is not necessarily a failure if that
 exit was expected. A valid JUnit XML file can still record failures.
-Inspect report.yml, results.jsonl, junit.xml and per-test expected, seen and
-diff artifacts in the report directory. See
+Inspect `report.yml`, `results.jsonl`, `run.json`, optional `junit.xml` and
+per-test expected, seen and diff artifacts in the report directory. The default
+multiplexer console also writes `linear_log.txt`, a chronological transcript
+whose path is announced at startup and completion. Follow it from another
+terminal with `tail -f report_workflow-automation-engine/linear_log.txt` (use
+your project's actual report directory). Linear and status console test runs
+without a transcript do not advertise one. Image preparation retains its own
+transcript in every console mode.
+
+Each execution owns its report directory until completion. Use a distinct
+`--reporting-directory` for nested or concurrent executions and for specification
+inspection (`--show-*`), which also generates a report. Vigilia refuses a
+conflicting active directory rather than deleting its contents. An empty sibling
+`*.vigilia.lock` file may remain after the run; it is a coordination file, not a
+report artifact, and must not be deleted while processes may be using it. A new
+ordinary run may still replace an inactive report, so retain previous evidence
+in a separate directory. `report-summaries` and `template-selftest` do not
+initialize execution reports or truncate their transcripts. See
 [report tools](../vigilia-report-tools.md) and
 [run metadata](../vigilia-run-metadata.md).
 
 ## 6. Maintain a specification, not just a snapshot of behavior
 
-These native operations are useful when maintaining a file-structured
-library. Consult the current help before using them on reviewed files.
+These native operations are useful when maintaining a declarative
+library. See [knowledge authoring](knowledge-authoring.md). Consult the current help before using them on reviewed files.
 
 | Command | Purpose and cautions |
 | --- | --- |
 | `vigilia configuration-create --help` | Create the initial configuration and module template |
-| `vigilia module-create --help` | Add a named module, description and documentation |
-| `vigilia command-add --help` | Add a command and expected output; may run that command |
-| `vigilia command-update --help` | Replace expected command output; may run that command |
-| `vigilia command-correct --help` | Correct expected output using a specific existing error report |
+| `vigilia module-create --help` | Add a named file-structured module; `--standalone` selects a single file |
+| `vigilia command-add --help` | Add explicit expectations; observation requires `--capture --preview` |
+| `vigilia command-update --help` | Propose replacement of one read assertion; `--apply` writes |
+| `vigilia command-correct --help` | Propose a replacement from an existing error report; `--apply` writes |
 | `vigilia module-update --help` | Reproduce an existing module in file-structured YAML (or requested format) |
 | `vigilia module-renumber --help` | Renumber module definitions; review paths and links first |
 | `vigilia report-summaries --help` | Locate earlier report summary files |
+| `vigilia templates` / `vigilia author --help` | Discover offline patterns or interactively propose a test |
+| `vigilia specification-validate --help` / `vigilia command-edit --help` | Check declarative sources or edit and validate |
+| `vigilia specification-generate --help` | Optionally request a preview-only AI proposal from independent requirements |
 
 For example, in a different reviewed scaffolded library:
-`vigilia module-create basics 'Basic expected behavior'`. To inspect output
-for a proposed new command, see the `command-add --output-stdout` option.
-Even previewing a captured output may execute the external command; prefer
-an explicitly supplied `--command-output` when appropriate. Keep a clean Git
+
+```bash
+vigilia module-create basics 'Basic expected behavior'
+vigilia command-add basics --command 'printf ready' --description 'Reports readiness' \
+    --expect-exact ready --expect-exit-code 0 --preview
+```
+
+This creates a file-structured module and previews its first command definition.
+Remove `--preview` from `command-add` to write it. `--output-stdout` is also a
+JSON preview, not raw YAML. Use `--standalone` with `module-create` if you
+prefer the compact format used in the earlier hand-written tutorial.
+Only explicit capture executes the external command, and capture always previews. Prefer independently specified `--expect-text`, `--expect-exact` or `--expect-exit-code`. Keep a clean Git
 working tree, review diffs, independently establish the requirement and
 re-run verification. Never correct a failed specification solely to make
 a test pass. Restore the product when the requirement has not changed.

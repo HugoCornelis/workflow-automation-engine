@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:workflow-vigilia:authoring:1",
+  "title": "Vigilia declarative authoring profile v1",
+  "description": "Common generated YAML subset, not the complete native extension grammar.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/module"
+    },
+    {
+      "$ref": "#/$defs/command"
+    }
+  ],
+  "$defs": {
+    "module": {
+      "type": "object",
+      "required": [
+        "name",
+        "description"
+      ],
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "comment": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "documentation": {
+          "type": "object",
+          "properties": {
+            "purpose": {
+              "type": "string"
+            },
+            "explanation": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "command_definitions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/command"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "command": {
+      "type": "object",
+      "required": [
+        "command",
+        "description",
+        "command_tests"
+      ],
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "comment": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command_tests": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/test"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "test": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "comment": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "read": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "const": "-re"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            {
+              "type": "object",
+              "required": [
+                "exact"
+              ],
+              "properties": {
+                "exact": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "application_output_file"
+              ],
+              "properties": {
+                "application_output_file": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expected_output_file": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expected_output": {
+                  "type": "string"
+                }
+              },
+              "oneOf": [
+                {
+                  "required": [
+                    "expected_output_file"
+                  ]
+                },
+                {
+                  "required": [
+                    "expected_output"
+                  ]
+                }
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "write": {
+          "type": "string"
+        },
+        "exit_code": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0
+        },
+        "wait": {
+          "type": "number",
+          "minimum": 0
+        },
+        "white_space": {
+          "type": "string"
+        },
+        "requirements": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9]*(?:[-._][A-Z0-9]+)+$"
+          }
+        },
+        "disabled": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "description"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "read"
+          ]
+        },
+        {
+          "required": [
+            "write"
+          ]
+        },
+        {
+          "required": [
+            "exit_code"
+          ]
+        },
+        {
+          "required": [
+            "wait"
+          ]
+        },
+        {
+          "required": [
+            "disabled"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  }
+}

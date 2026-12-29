@@ -34,6 +34,16 @@ BEGIN
     $^P |= 0x10;
 }
 
+# Authoring helpers are installed as Perl modules; prefer the checkout copy.
+use FindBin ();
+BEGIN {
+    my $source_perl = "$FindBin::RealBin/../perl";
+    if (-f "$source_perl/Neurospaces/KnowledgeAuthoring.pm") {
+        require lib;
+        lib->import($source_perl);
+    }
+}
+
 use Data::Dumper;
 
 $Data::Dumper::Sortkeys = 'always';
@@ -239,6 +249,7 @@ my $global_builtin_operations
        workflow_filenames_known => 1,
        workflow_import => 1,
        workflow_report => 1,
+       workflow_templates => 1,
       };
 
 my $global_known_operation_packages_builtin
@@ -729,699 +740,6 @@ sub browser_run
 }
 
 # END NATIVE COLOUR PACKAGE
-
-package AI::OpenAI;
-
-use strict;
-use warnings;
-
-use Carp qw(croak);
-use File::Basename qw(basename);
-use File::Copy qw(copy);
-use JSON::PP qw(encode_json decode_json);
-use LWP::UserAgent;
-use HTTP::Request::Common qw(POST);
-
-
-sub new
-{
-    my ($class, %args) = @_;
-
-    my $api_key;
-
-    if (exists $args{api_key})
-    {
-	$api_key = $args{api_key};
-    }
-    else
-    {
-	my $openai_data
-	    = Utilities::volatile_section_data_read
-	      (
-	       "secret-tokens",
-	       "openai.yml",
-	      );
-
-	$api_key = $openai_data->{'key-value'}
-	    if ref $openai_data eq 'HASH';
-
-	$api_key = $ENV{OPENAI_API_KEY}
-	    if not defined $api_key
-		or $api_key eq '';
-    }
-
-    defined $api_key
-	and $api_key ne ''
-	or croak "Missing api_key, volatile OpenAI API token, or OPENAI_API_KEY";
-
-    my $self
-	= bless {
-		 api_key  => $api_key,
-		 model    => $args{model}    || 'gpt-5.4-nano', # 'gpt-5.5',
-		 base_url => $args{base_url} || 'https://api.openai.com/v1',
-		 ua       => $args{ua}       || LWP::UserAgent->new(timeout => 120),
-		}, $class;
-
-    return $self;
-}
-
-
-sub file_ai_query
-{
-    my ($self, %args) = @_;
-
-    my $file_id = $args{file_id}
-        or croak "file_ai_query() requires file_id";
-
-    my $question = $args{question}
-        or croak "file_ai_query() requires question";
-
-    my $max_attempts = $args{max_attempts} || 4;
-
-    my $stream_callback = $args{stream_callback};
-
-    my $last_error;
-
-    for my $attempt (1 .. $max_attempts)
-    {
-        my $response;
-
-        my $ok = eval {
-
-            $response
-		= $self->response_create
-		  (
-		   input => [
-			     {
-			      role    => 'user',
-			      content => [
-					  {
-					   type    => 'input_file',
-					   file_id => $file_id,
-					  },
-					  {
-					   type => 'input_text',
-					   text => $question,
-					  },
-					 ],
-			     },
-			    ],
-			   (defined $stream_callback
-			    ? (stream_callback => $stream_callback)
-			    : ()),
-		  );
-
-            1;
-        };
-
-        return $self->response_extract_text($response)
-            if $ok;
-
-        $last_error = $@ || 'unknown OpenAI API error';
-
-        last if $attempt >= $max_attempts;
-
-        # OpenAI can briefly return a 5xx ownership-validation error when a
-        # newly uploaded file is referenced immediately by the Responses API.
-        # Retry only transient-looking failures; propagate ordinary 4xx errors.
-
-        last if $last_error !~ /validating file ownership|server_error|\b5\d\d\b|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|timeout|timed out/i;
-
-        sleep(2 ** ($attempt - 1));
-    }
-
-    croak $last_error;
-}
-
-
-sub file_cache_or_upload
-{
-    my ($self, %args) = @_;
-
-    my $path = $args{path};
-    my $purpose = $args{purpose} || 'user_data';
-
-    -f $path
-        or croak "File does not exist: $path";
-
-    my $sha256sum = Utilities::file_sha256sum($path);
-
-    my $cache_data
-	= Utilities::volatile_section_data_read
-	  (
-	   'AI-file-cache',
-	   "$sha256sum/openai.yml",
-	  );
-
-    return { id => $cache_data->{file_id} }
-        if defined $cache_data;
-
-    my $file
-	= $self->_file_upload_uncached
-	  (
-	   path    => $path,
-	   purpose => $purpose,
-	  );
-
-    $cache_data = _file_cache_write
-	(
-	 path      => $path,
-	 purpose   => $purpose,
-	 sha256sum => $sha256sum,
-	 file      => $file,
-	);
-
-    return { id => $cache_data->{file_id} };
-}
-
-
-sub _file_cache_store_file
-{
-    my (%args) = @_;
-
-    my $path = $args{path};
-    my $sha256sum = $args{sha256sum};
-
-    my $cache_directory
-	= Utilities::volatile_section_pathname
-	  (
-	   'AI-file-cache',
-	   $sha256sum,
-	  );
-
-    my $error = Utilities::create_directories($cache_directory);
-
-    croak $error
-        if defined $error;
-
-    my $cached_file_pathname
-	= Utilities::volatile_section_pathname
-	  (
-	   'AI-file-cache',
-	   "$sha256sum/file",
-	  );
-
-    return
-        if -f $cached_file_pathname;
-
-    copy($path, $cached_file_pathname)
-        or croak "Could not copy $path to $cached_file_pathname: $!";
-}
-
-
-sub _file_cache_write
-{
-    my (%args) = @_;
-
-    my $path = $args{path};
-    my $purpose = $args{purpose};
-    my $sha256sum = $args{sha256sum};
-    my $file = $args{file};
-
-    my $file_id = $file->{id};
-
-    return
-        if not defined $file_id
-	    or $file_id eq '';
-
-    _file_cache_store_file
-	(
-	 path      => $path,
-	 sha256sum => $sha256sum,
-	);
-
-    my $cache_data
-	= {
-	   cached_filename  => 'file',
-	   file_id          => $file_id,
-	   openai_file      => $file,
-	   original_filename => basename($path),
-	   purpose          => $purpose,
-	   sha256sum        => $sha256sum,
-	  };
-
-    my $error
-	= Utilities::volatile_section_data_write
-	  (
-	   'AI-file-cache',
-	   "$sha256sum/openai.yml",
-	   $cache_data,
-	  );
-
-    croak $error
-        if defined $error;
-
-    return $cache_data;
-}
-
-
-sub _file_upload_uncached
-{
-    my ($self, %args) = @_;
-
-    my $path = $args{path};
-    my $purpose = $args{purpose} || 'user_data';
-
-    my $url = $self->{base_url} . '/files';
-
-    my $request = POST(
-		       $url,
-		       Authorization => 'Bearer ' . $self->{api_key},
-		       Content_Type  => 'form-data',
-		       Content       => [
-					 purpose => $purpose,
-					 file    => [$path],
-					],
-		      );
-
-    return $self->_perform_json_request($request);
-}
-
-
-sub response_create
-{
-    my ($self, %args) = @_;
-
-    my $input = $args{input}
-        or croak "response_create() requires input";
-
-    my $stream_callback = $args{stream_callback};
-
-    croak "response_create() stream_callback must be a CODE reference"
-        if defined $stream_callback
-	    and ref($stream_callback) ne 'CODE';
-
-    my $payload
-      = {
-	 instructions => "Answer concisely. Prefer at most 8 bullets unless the user asks for more detail.",
-	 reasoning => {
-		       effort => "none",
-		      },
-	 max_output_tokens => 400,
-	 model => $self->{model},
-	 input => $input,
-	 stream => JSON::PP::true,
-	};
-
-    my $url = $self->{base_url} . '/responses';
-
-    my $request = HTTP::Request->new(POST => $url);
-
-    $request->header('Authorization' => 'Bearer ' . $self->{api_key});
-    $request->header('Content-Type'  => 'application/json');
-    $request->header('Accept'        => 'text/event-stream');
-    $request->content(encode_json($payload));
-
-    return $self->_perform_json_request(
-	$request,
-	{
-	 (defined $stream_callback
-	  ? (stream_callback => $stream_callback)
-	  : ()),
-	},
-    );
-}
-
-
-sub response_extract_text
-{
-    my ($self, $response) = @_;
-
-    # Some SDKs expose output_text as a convenience field. Raw HTTP responses
-    # normally need to be read from output[].content[].
-
-    return $response->{output_text}
-        if defined $response->{output_text} && length $response->{output_text};
-
-    my @parts;
-
-    foreach my $item (@{ $response->{output} || [] })
-    {
-        for my $content (@{ $item->{content} || [] })
-	{
-            push @parts, $content->{text}
-                if defined $content->{text};
-        }
-    }
-
-    return join "\n", @parts;
-}
-
-
-sub _request_payload_requests_stream
-{
-    my ($request) = @_;
-
-    my $content_type = $request->header('Content-Type') || '';
-
-    return 0
-        if $content_type !~ m{application/json}i;
-
-    my $content = $request->content;
-
-    return 0
-        if not defined $content
-	    or $content eq '';
-
-    my $payload;
-
-    eval
-    {
-        $payload = decode_json($content);
-
-        1;
-    }
-    or return 0;
-
-    return $payload->{stream} ? 1 : 0;
-}
-
-
-sub _openai_error_object_message
-{
-    my ($error) = @_;
-
-    return $error->{message}
-        if ref($error) eq 'HASH'
-	    and defined $error->{message};
-
-    return $error
-        if defined $error
-	    and not ref($error);
-
-    return;
-}
-
-
-sub _openai_http_error_message
-{
-    my ($json, $body, $status_line) = @_;
-
-    if (ref($json) eq 'HASH')
-    {
-        my $message = _openai_error_object_message($json->{error});
-
-        return $message
-            if defined $message;
-    }
-
-    return $body
-        if defined $body
-	    and $body ne '';
-
-    return $status_line;
-}
-
-
-sub _openai_http_error_details
-{
-    my ($http_response) = @_;
-
-    my $request_id = $http_response->header('x-request-id');
-
-    my $details = $http_response->status_line;
-
-    $details .= "; request_id=$request_id"
-        if defined $request_id
-	    and length $request_id;
-
-    return $details;
-}
-
-
-sub _perform_streaming_json_request
-{
-    my ($self, $request, $options) = @_;
-
-    $options ||= {};
-
-    my $stream_callback = $options->{stream_callback};
-
-    my $raw_body = '';
-    my $sse_buffer = '';
-    my $output_text = '';
-    my $final_json;
-    my $stream_error;
-
-    my $handle_stream_event
-	= sub
-	{
-	    my ($block) = @_;
-
-	    return
-	        if $block =~ /\A\s*\z/;
-
-	    my $event_name = '';
-	    my @data_lines;
-
-	    foreach my $line (split /\n/, $block)
-	    {
-	        next
-	            if $line =~ /\A:/;
-
-	        if ($line =~ /\Aevent:\s?(.*)\z/)
-	        {
-	            $event_name = $1;
-
-	            next;
-	        }
-
-	        if ($line =~ /\Adata:\s?(.*)\z/)
-	        {
-	            push @data_lines, $1;
-
-	            next;
-	        }
-	    }
-
-	    return
-	        if not @data_lines;
-
-	    my $data = join "\n", @data_lines;
-
-	    return
-	        if $data eq '[DONE]';
-
-	    my $event_json;
-
-	    eval
-	    {
-	        $event_json = decode_json($data);
-
-	        1;
-	    }
-	    or do
-	    {
-	        $stream_error ||= "OpenAI API returned malformed stream event: $@";
-
-	        return;
-	    };
-
-	    return
-	        if ref($event_json) ne 'HASH';
-
-	    my $event_type = $event_json->{type} || $event_name || '';
-
-	    if ($event_type eq 'response.output_text.delta'
-		and defined $event_json->{delta})
-	    {
-	        $output_text .= $event_json->{delta};
-
-	        if (defined $stream_callback)
-	        {
-	            eval
-	            {
-	                $stream_callback->($event_json->{delta}, $event_json);
-
-	                1;
-	            }
-	            or do
-	            {
-	                $stream_error ||= "OpenAI API stream callback failed: $@";
-	            };
-	        }
-
-	        return;
-	    }
-
-	    if ($event_type eq 'response.output_text.done'
-		and $output_text eq ''
-		and defined $event_json->{text})
-	    {
-	        $output_text = $event_json->{text};
-
-	        return;
-	    }
-
-	    if ($event_type eq 'response.completed')
-	    {
-	        $final_json = $event_json->{response} || $event_json;
-
-	        return;
-	    }
-
-	    if ($event_type =~ /(?:error|failed)\z/)
-	    {
-	        my $message = _openai_error_object_message($event_json->{error});
-
-	        if (not defined $message
-		    and ref($event_json->{response}) eq 'HASH')
-	        {
-	            $message = _openai_error_object_message($event_json->{response}{error});
-	        }
-
-	        $stream_error ||= $message
-		    || $event_json->{message}
-		    || $data;
-
-	        return;
-	    }
-	};
-
-    my $process_stream_buffer
-	= sub
-	{
-	    while ($sse_buffer =~ s/\A(.*?)(?:\r\n\r\n|\n\n|\r\r)//s)
-	    {
-	        my $block = $1;
-
-	        $block =~ s/\r\n/\n/g;
-	        $block =~ s/\r/\n/g;
-
-	        $handle_stream_event->($block);
-	    }
-	};
-
-    my $http_response
-	= $self->{ua}->request
-	  (
-	   $request,
-	   sub
-	   {
-	       my ($chunk) = @_;
-
-	       $raw_body .= $chunk;
-	       $sse_buffer .= $chunk;
-
-	       $process_stream_buffer->();
-	   },
-	  );
-
-    if (!$http_response->is_success)
-    {
-        my $json;
-
-        eval
-        {
-            # The program installs a global __DIE__ handler that prints a
-            # stack trace even for exceptions that are intentionally caught by
-            # eval.  Suppress it here: an empty/non-JSON error body is expected
-            # for some HTTP failures and is handled below by falling back to the
-            # status line.
-            local $SIG{'__DIE__'};
-
-            $json = decode_json($raw_body)
-                if defined $raw_body
-                    and $raw_body ne '';
-
-            1;
-        };
-
-        my $message
-	    = _openai_http_error_message
-	      (
-	       $json,
-	       $raw_body,
-	       $http_response->status_line,
-	      );
-
-        croak "OpenAI API error: $message ["
-	    . _openai_http_error_details($http_response)
-	    . "]";
-    }
-
-    if (length $sse_buffer)
-    {
-        $sse_buffer =~ s/\r\n/\n/g;
-        $sse_buffer =~ s/\r/\n/g;
-
-        $handle_stream_event->($sse_buffer);
-    }
-
-    croak "OpenAI API streaming error: $stream_error"
-        if defined $stream_error
-	    and $stream_error ne '';
-
-    $final_json
-	= {
-	   output_text => $output_text,
-	   output => [
-		      {
-		       content => [
-				   {
-				    type => 'output_text',
-				    text => $output_text,
-				   },
-				  ],
-		      },
-		     ],
-	  }
-	    if ref($final_json) ne 'HASH';
-
-    $final_json->{output_text} = $output_text
-        if defined $output_text
-	    and $output_text ne ''
-	    and not defined $final_json->{output_text};
-
-    return $final_json;
-}
-
-
-sub _perform_json_request
-{
-    my ($self, $request, $options) = @_;
-
-    $options ||= {};
-
-    return $self->_perform_streaming_json_request($request, $options)
-        if _request_payload_requests_stream($request);
-
-    my $http_response = $self->{ua}->request($request);
-
-    my $body = $http_response->decoded_content;
-
-    my $json;
-
-    eval
-    {
-        $json = decode_json($body);
-
-        1;
-    }
-    or do
-    {
-        croak "OpenAI API returned non-JSON response: "
-            . $http_response->status_line . "\n$body";
-    };
-
-    if (!$http_response->is_success)
-    {
-        my $message
-	    = _openai_http_error_message
-	      (
-	       $json,
-	       $body,
-	       $http_response->status_line,
-	      );
-
-        croak "OpenAI API error: $message ["
-	    . _openai_http_error_details($http_response)
-	    . "]";
-    }
-
-    return $json;
-}
-
 
 package Command;
 
@@ -4748,13 +4066,15 @@ sub _workflow_commands_2_implementation
 
     my $operation = shift;
 
+    my $description = shift;
+    my $role = shift;
     my $implementation = '';
 
     my $command_count = scalar @$shell_commands;
 
     # error if uninitialized values encountered ($shell_commands->[0]).
 
-    my $error = grep { !defined $_ } @$shell_commands ? 'undef values in the given shell commands' : 0;
+    my $error = (grep { !defined $_ } @$shell_commands) ? 'undef values in the given shell commands' : 0;
 
     if ($error)
     {
@@ -4764,6 +4084,14 @@ sub _workflow_commands_2_implementation
     my $template_options = $add_templates =~ m(all) || $add_templates =~ m(options);
     my $template_completions = $add_templates =~ m(all) || $add_templates =~ m(completions);
     my $template_help = $add_templates =~ m(all) || $add_templates =~ m(help);
+
+    # Render source-language literals, not shell-escaped strings.  The shell
+    # commands must reach the scheduler unchanged.
+    require JSON::PP;
+    my @python_literals = map { JSON::PP->new->allow_nonref->encode($_) } @$shell_commands;
+    my @perl_literals = map { my $v = $_; $v =~ s/([\\'])/\\$1/g; "'$v'" } @$shell_commands;
+    my $python_array = join ",\n        ", @python_literals;
+    my $perl_array = join ",\n\t   ", @perl_literals;
 
     if ($file_type eq 'python')
     {
@@ -4811,7 +4139,7 @@ def ${target}_${operation}(argv):
 
 
 def ${target}_${operation}(argv):
-    command = \"$shell_commands->[0]\"
+    command = $python_literals[0]
     execute_command(command)
 
 ";
@@ -4834,8 +4162,7 @@ def ${target}_${operation}(argv):
 
 def ${target}_${operation}(argv):
     command_array = [
-        \"$shell_commands->[0]\",
-        \"$shell_commands->[1]\"
+        $python_array
     ]
     execute_command_array(command_array)
 
@@ -4979,7 +4306,7 @@ sub ${target}_${operation}
 {
     my \$arguments = shift || [];
 
-    my \$command = '$shell_commands->[0]';
+    my \$command = $perl_literals[0];
 
     execute_shell_command(\$command);
 
@@ -4998,8 +4325,7 @@ sub ${target}_${operation}
 
     my \$commands
 	= [
-	   '$shell_commands->[0]',
-	   '$shell_commands->[1]',
+	   $perl_array,
 	  ];
 
     execute_shell_command_array(\$commands);
@@ -5055,9 +4381,28 @@ sub ${target}_${operation}_help
 	$error = "_workflow_commands_2_implementation: unknown file_type";
     }
 
+    if (defined $description) {
+        if ($file_type eq 'python') {
+            my $literal = JSON::PP->new->allow_nonref->encode(": $description");
+            $implementation =~ s/return f"\{command\}: <synopsis> and an rst or md formatted help page"/return command + $literal/;
+        } else {
+            my $literal = ": $description";
+            $literal =~ s/([\\'])/\\$1/g;
+            $implementation =~ s/return "\$command: <synopsis> and an rst or md formatted help page"/return \$command . '$literal'/;
+        }
+    }
+    if (defined $role) {
+        my $literal = JSON::PP->new->allow_nonref->encode($role);
+        if ($file_type eq 'python') {
+            $implementation =~ s/^(    execute_command(?:_array)?\(\w+)\)$/$1, {'role': global_roles[$literal]})/mg;
+        } else {
+            my $escaped = $role; $escaped =~ s/([\\'])/\\$1/g;
+            $implementation =~ s/^(    execute_shell_command(?:_array)?\(\$\w+)\);$/$1, {role => \$::global_technical_project_configuration->{roles}->{'$escaped'}});/mg;
+        }
+    }
     if ($error)
     {
-	return \ $error;
+        return \ $error;
     }
     else
     {
@@ -5365,6 +4710,7 @@ sub builtin_ai_document_query
     $client_options->{base_url} = $option_base_url
 	if defined $option_base_url;
 
+    require AI::OpenAI;
     my $client = AI::OpenAI->new(%$client_options);
 
     print STDERR "$global_program_name: uploading $pdf_manual_filename to OpenAI\n"
@@ -10014,6 +9360,161 @@ Configured tmux sessions are:
 }
 
 
+sub builtin_workflow_validate
+{
+    my $arguments = shift || [];
+    return '' unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    my ($trusted_perl, $output_json);
+    Getopt::Long::GetOptionsFromArray($arguments, 'trusted-perl!' => \$trusted_perl, 'output-json!' => \$output_json)
+        or die "Invalid workflow_validate options\n";
+    require Neurospaces::KnowledgeAuthoring;
+    my $field = $global_field_project_configuration;
+    my $root = $field->{sources_configuration_directory} or die "A project configuration is required\n";
+    my $project = $field->{field_project_name};
+    my @diagnostics;
+    my @files = @$arguments;
+    if (!@files) {
+        eval {
+            my $registry = Neurospaces::KnowledgeAuthoring::source_path($root, "$project-configuration-data/workflow_filenames.yml");
+            $registry = Neurospaces::KnowledgeAuthoring::source_path($root, "$project-configuration-data/command_filenames.yml") unless -f $registry;
+            my $data = YAML::PP::LoadFile($registry);
+            die "Invalid workflow filename registry\n" unless ref $data eq 'HASH';
+            my $names = $data->{workflow_filenames} // $data->{command_filenames};
+            die "Invalid workflow filename array\n" unless ref $names eq 'ARRAY';
+            my %seen;
+            for my $name (@$names) {
+                Neurospaces::KnowledgeAuthoring::relative_name($name);
+                push @diagnostics, {path => $name, severity => 'error', message => 'Duplicate registry entry'} if $seen{$name}++;
+                push @files, $name;
+            }
+            my $shell = main::operation_hash_shell_generate();
+            for my $name (sort keys %$shell) {
+                my ($target, $operation) = split / /, $name, 2;
+                push @files, "$project-commands-data/$target/$operation.sh";
+                push @diagnostics, {path => $name, severity => 'error', message => 'Unknown shell target'} unless exists $global_technical_project_configuration->{targets}{$target};
+            }
+            1;
+        } or push @diagnostics, {path => $root, severity => 'error', message => $@};
+        my $operations = main::operation_hash_typed_generate();
+        my $help = main::operation_hash_typed_generate('with help subs');
+        my $completion = main::operation_hash_typed_generate('with completion subs');
+        for my $operation (sort keys %$operations) {
+            next if $operation =~ /\Abuiltin / || $operations->{$operation}{type} ne 'sub';
+            push @diagnostics, {path => $operation, severity => 'warning', message => 'Missing help handler'} unless exists $help->{"${operation}_help"};
+            push @diagnostics, {path => $operation, severity => 'warning', message => 'Missing completion handler'} unless exists $completion->{"${operation}_completor"} || exists $completion->{"${operation}_completions"};
+        }
+    }
+    for my $name (@files) {
+        eval {
+            my $path = Neurospaces::KnowledgeAuthoring::source_path($root, $name);
+            my $text = Neurospaces::KnowledgeAuthoring::read_text($path);
+            my $type = $name =~ /\.py\z/ ? 'python' : $name =~ /\.pl\z/ ? 'perl' : $name =~ /\.sh\z/ ? 'shell' : die "Unsupported source suffix\n";
+            my $diagnostic = Neurospaces::KnowledgeAuthoring::syntax_check($type, $text, $trusted_perl);
+            push @diagnostics, {path => $name, %$diagnostic} if $diagnostic;
+            1;
+        } or push @diagnostics, {path => $name, severity => 'error', message => $@};
+    }
+    require JSON::PP;
+    print JSON::PP->new->canonical->ascii->pretty->encode({version => 1, diagnostics => \@diagnostics});
+    die "Workflow validation failed\n" if grep { $_->{severity} eq 'error' } @diagnostics;
+    return '';
+}
+
+sub builtin_workflow_validate_help
+{
+    my $command = shift;
+    return "$command: Validate registered workflow sources and discover missing help/completion handlers.
+
+    \`\`ARGV\`\`: Optional source-relative .py, .pl or .sh filenames.
+
+    \`\`--trusted-perl\`\`: Run Perl compile checks (may execute compile-time code).
+
+    \`\`--output-json\`\`: Print structured diagnostics (default).
+
+    A configured project is loaded normally; this is not a sandbox.
+    Python and Bash syntax checks do not execute the generated procedure.
+";
+}
+
+sub builtin_workflow_edit
+{
+    my $args = shift || [];
+    return '' unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    die "workflow_edit expects one source-relative filename\n" unless @$args == 1 && $args->[0] =~ /\.(?:py|pl|sh)\z/;
+    require Neurospaces::KnowledgeAuthoring;
+    my $root = $global_field_project_configuration->{sources_configuration_directory} or die "Project required\n";
+    my $path = Neurospaces::KnowledgeAuthoring::source_path($root, $args->[0]);
+    Neurospaces::KnowledgeAuthoring::edit_source($path);
+    return builtin_workflow_validate([@$args]);
+}
+
+sub builtin_workflow_edit_help
+{
+    my $command = shift;
+    return "$command: Edit a source-relative Python, Perl or shell file and validate it.\nUses WORKFLOW_EDITOR, VISUAL, EDITOR or vi. Edits are not automatically reverted.\n";
+}
+
+sub builtin_workflow_generate
+{
+    my $args = shift || [];
+    return '' unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    require Neurospaces::KnowledgeAuthoring;
+    require AI::OpenAI;
+    my ($prompt, $model, $role, @context);
+    Getopt::Long::GetOptionsFromArray($args, 'prompt=s' => \$prompt, 'context=s@' => \@context, 'model=s' => \$model, 'role=s' => \$role) or die "Invalid generation options\n";
+    die "workflow_generate expects TARGET OPERATION --prompt TEXT\n" unless @$args == 2 && defined $prompt;
+    my ($target, $operation) = @$args;
+    my $targets = $global_technical_project_configuration->{targets} || {};
+    my $roles = $global_technical_project_configuration->{roles} || $global_technical_project_configuration->{target_servers} || {};
+    die "Unknown target or role\n" unless exists $targets->{$target} && (!defined $role || exists $roles->{$role});
+    my $client = AI::OpenAI->new(defined $model ? (model => $model) : ());
+    my $proposal = Neurospaces::KnowledgeAuthoring::ai_proposal('workflow', $prompt, \@context,
+        {target => $target, operation => $operation, targets => [sort keys %$targets], roles => [sort keys %$roles], role => $role}, $client);
+    if (@{$proposal->{unresolved}}) { print JSON::PP->new->canonical->ascii->pretty->encode($proposal); return ''; }
+    return builtin_workflow_add([$target, $operation, '--description', $proposal->{description},
+        (map { ('--command', $_) } @{$proposal->{commands}}), (defined $role ? ('--role', $role) : ()), '--preview']);
+}
+
+sub builtin_workflow_generate_help
+{
+    my $command = shift;
+    return "$command: Propose a workflow using AI (never writes or executes).\n\n$command TARGET OPERATION -- --prompt TEXT [--context FILE ...] [--model MODEL] [--role ROLE]\n\nSelected files and target/role names are sent to the configured OpenAI service. Do not include secrets.\n";
+}
+
+sub builtin_workflow_templates
+{
+    require Neurospaces::KnowledgeAuthoring;
+    print JSON::PP->new->canonical->pretty->encode(Neurospaces::KnowledgeAuthoring::workflow_templates());
+    return '';
+}
+
+sub builtin_workflow_templates_help
+{
+    my $command = shift;
+    return "$command: List offline workflow authoring templates.\n";
+}
+
+sub builtin_workflow_author
+{
+    my $args = shift || [];
+    return '' unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    require Neurospaces::KnowledgeAuthoring;
+    die "Use workflow_author [--apply]\n" if @$args > 1 || (@$args && $args->[0] ne '--apply');
+    my $target = Neurospaces::KnowledgeAuthoring::ask('Existing target');
+    my $operation = Neurospaces::KnowledgeAuthoring::ask('New operation');
+    my $description = Neurospaces::KnowledgeAuthoring::ask('Description');
+    my @commands;
+    while (length(my $command = Neurospaces::KnowledgeAuthoring::ask('Command (empty to finish)'))) { push @commands, '--command', $command; }
+    die "No commands supplied\n" unless @commands;
+    return builtin_workflow_add([$target, $operation, '--description', $description, @commands, (@$args ? () : '--preview')]);
+}
+
+sub builtin_workflow_author_help
+{
+    my $command = shift;
+    return "$command: Interactively propose a workflow; use --apply to write source.\n";
+}
+
 sub builtin_workflow_add
 {
     my $arguments = shift || [];
@@ -10029,6 +9530,12 @@ sub builtin_workflow_add
     my $option_filename;
     my $option_pl;
     my $option_py;
+    my @option_commands;
+    my ($option_from_file, $option_from_stdin, $option_sh, $option_description, $option_role);
+    my $option_preview;
+    my $option_output_json;
+    my ($option_template, $option_document, $option_workflow_id);
+    my @option_parameters;
 
     our $install_options
 	= {
@@ -10038,6 +9545,18 @@ sub builtin_workflow_add
 	   "filename=s" => \$option_filename,
 	   "pl!" => \$option_pl,
 	   "py!" => \$option_py,
+           "command=s@" => \@option_commands,
+           "template=s" => \$option_template,
+           "parameter=s@" => \@option_parameters,
+           "from-document=s" => \$option_document,
+           "workflow-id=s" => \$option_workflow_id,
+           "from-file=s" => \$option_from_file,
+           "from-stdin!" => \$option_from_stdin,
+           "sh!" => \$option_sh,
+           "description=s" => \$option_description,
+           "role=s" => \$option_role,
+           "preview!" => \$option_preview,
+           "output-json!" => \$option_output_json,
 	  };
 
     use Getopt::Long qw(GetOptionsFromArray);;
@@ -10051,6 +9570,7 @@ sub builtin_workflow_add
 
     my $error = '';
 
+    die "workflow_add expects TARGET OPERATION\n" unless @$arguments == 2;
     my $target = $arguments->[0] || '';
 
     if (not $error)
@@ -10073,11 +9593,48 @@ sub builtin_workflow_add
 
     # construct the list of shell commands in the new workflow
 
-    my $shell_commands = [];
+    require Neurospaces::KnowledgeAuthoring;
+    if (defined $option_template) {
+        my $templates = Neurospaces::KnowledgeAuthoring::workflow_templates();
+        die "Unknown workflow template: $option_template\n" unless exists $templates->{$option_template};
+        $option_sh = 1 if $option_template eq 'shell';
+        die "Select an existing --role for this template\n" if $option_template =~ /\A(?:remote|docker|tmux)\z/ && !defined $option_role;
+    }
+    die "--parameter requires --template parameterized\n" if @option_parameters && ($option_template // '') ne 'parameterized';
+    die "--from-document requires --workflow-id (and vice versa)\n" if defined($option_document) != defined($option_workflow_id);
+    die "Choose just one command input source\n" if
+        (@option_commands ? 1 : 0) + (defined $option_from_file ? 1 : 0) +
+        ($option_from_stdin || 0) + (defined $option_bash_history ? 1 : 0) + (defined $option_document ? 1 : 0) > 1;
+    my $shell_commands = [@option_commands];
+    my $script;
+    if (defined $option_document) {
+        my ($processor) = grep { -f $_ } ("$FindBin::RealBin/../configured-workflows/document-workflows.py", "$FindBin::RealBin/../share/workflow-automation/document-workflows.py");
+        die "Document workflow extractor unavailable\n" unless $processor;
+        open my $reader, '-|', 'python3', $processor, 'extract', $option_document, '--id', $option_workflow_id or die "Start extractor: $!\n";
+        { local $/; $script = <$reader> // ''; }
+        close $reader or die "Document extraction failed\n";
+        die "Document selection empty\n" unless length $script;
+    } elsif (defined $option_from_file) {
+        $script = Neurospaces::KnowledgeAuthoring::read_text($option_from_file);
+    } elsif ($option_from_stdin) {
+        local $/;
+        $script = <STDIN> // '';
+    }
+    if (defined $script && !$option_sh) {
+        die "Only Bash scripts may be converted to a native scheduled command; use --sh for other interpreters\n"
+            if $script =~ /\A#![^\n]*\z/ || ($script =~ /\A#!([^\n]*)/ && $1 !~ m{(?:^|[ /])(?:bash|sh)(?:\s|$)});
+        my $diagnostic = Neurospaces::KnowledgeAuthoring::syntax_check('shell', $script);
+        die $diagnostic->{message} if $diagnostic;
+        # One invocation preserves shell variables, pipelines and control flow.
+        my $quoted = Neurospaces::KnowledgeAuthoring::shell_quote($script);
+        $shell_commands = ["bash -c $quoted"];
+    }
+    die "--role and --sh cannot be combined; use a native Python/Perl operation\n"
+        if defined $option_role && $option_sh;
 
     if ($option_bash_history)
     {
-	my $line_numbers = [ split ',', $option_bash_history ];
+	my $line_numbers = [ split /,/, $option_bash_history, -1 ];
 
 	open my $bash_history, '<', "$ENV{HOME}/.bash_history" or die "$global_program_name: Cannot open bash history: $!";
 
@@ -10085,12 +9642,22 @@ sub builtin_workflow_add
 
 	close $bash_history;
 
-	foreach my $line_number (@$line_numbers)
-	{
-	    push @$shell_commands, map { chomp; $_ } $history->[$line_number - 1];
+	my @selected;
+        for my $item (@$line_numbers) {
+            if ($item =~ /\A([1-9][0-9]*)-([1-9][0-9]*)\z/) {
+                die "Invalid history range: $item\n" if $1 > $2 || $2 > @$history;
+                push @selected, $1 .. $2;
+            } else { push @selected, $item; }
+        }
+        foreach my $line_number (@selected)
+        {
+	    die "$global_program_name: invalid Bash history line '$line_number'\n"
+                unless $line_number =~ /\A[1-9][0-9]*\z/ && $line_number <= @$history;
+            my $line = $history->[$line_number - 1];
+            chomp $line;
+            push @$shell_commands, $line;
 	}
 
-	$error = grep { !defined $_ } @$shell_commands ? 'undef values in the shell history' : 0;
     }
 
     my $filename;
@@ -10105,7 +9672,9 @@ sub builtin_workflow_add
 
 	# python is the default, and perl is allowed if it is explicitly enabled
 
-	$option_py ||= not ($option_py || $option_pl);
+	die "$global_program_name: choose only one of --py, --pl, --sh and --filename\n"
+            if ($option_py || 0) + ($option_pl || 0) + ($option_sh || 0) + (defined $option_filename ? 1 : 0) > 1;
+        $option_py ||= not ($option_py || $option_pl || $option_sh || defined $option_filename);
 
 	if ($option_py)
 	{
@@ -10123,8 +9692,13 @@ sub builtin_workflow_add
 
 	    $create_file_type = 'perl';
 	}
-	elsif ($option_filename)
-	{
+	elsif ($option_sh) {
+            my $project = $global_field_project_configuration->{field_project_name};
+            $filename = "$project-commands-data/$target/$operation.sh";
+            $create_file_type = 'shell';
+        }
+        elsif ($option_filename)
+        {
 	    $filename = $option_filename;
 	}
 	else
@@ -10133,71 +9707,100 @@ sub builtin_workflow_add
 	}
     }
 
+    die "$global_program_name: $error\n" if $error;
+    require Neurospaces::KnowledgeAuthoring;
     my $sources_configuration_directory = $global_field_project_configuration->{sources_configuration_directory};
+    my $project = $global_field_project_configuration->{field_project_name};
+    die "$global_program_name: unknown target '$target'\n"
+        unless exists $global_technical_project_configuration->{targets}->{$target};
+    die "$global_program_name: invalid target or operation name\n"
+        unless $target =~ /\A[A-Za-z_][A-Za-z0-9_-]*\z/ && $operation =~ /\A[A-Za-z_][A-Za-z0-9_-]*\z/;
+    my ($target_sub, $operation_sub) = ($target, $operation);
+    $target_sub =~ tr/-/_/;
+    $operation_sub =~ tr/-/_/;
+    my $operations = main::operation_hash_typed_generate();
+    die "$global_program_name: workflow already exists\n"
+        if exists $operations->{"$target_sub $operation_sub"} || exists $operations->{"$target $operation"};
+    my $pathname = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, $filename);
+    if ($option_sh) {
+        die "Parameterized template requires Python\n" if ($option_template // '') eq 'parameterized';
+        die "Shell source already exists: $pathname\n" if -e $pathname;
 
-    my $pathname = "$sources_configuration_directory/$filename";
-
-    if (not $error)
-    {
-	# either we create a new file ...
-
-	if ($create_file_type)
-	{
-	    if (-e $pathname)
-	    {
-		$error = "$pathname already exists.";
-	    }
-	    else
-	    {
-		$implementation = _workflow_commands_2_implementation($create_file_type, $option_add_templates, $shell_commands, $target, $operation);
-
-		if (ref $implementation)
-		{
-		    $error = $$implementation;
-		}
-
-		if (not $error)
-		{
-		    open my $file, ">", $pathname or die "$global_program_name: Cannot open $pathname: $!";
-
-		    print $file $implementation;
-
-		    close $file;
-
-		    $error = _builtin_add_workflow_filename($global_field_project_configuration, $create_file_type, $target, $filename);
-		}
-	    }
-	}
-
-	# ... or we append to an existing file
-
-	else
-	{
-	    if (!-e $pathname)
-	    {
-		$error = "$pathname does not exist.";
-	    }
-	    else
-	    {
-		my $file_type = $filename =~ m(.py$) ? 'python' : 'perl';
-
-		$implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target, $operation);
-
-		if (ref $implementation)
-		{
-		    $error = $$implementation;
-		}
-
-		if (not $error)
-		{
-		    open my $file, ">>", $pathname or die "$global_program_name: Cannot open $pathname: $!";
-
-		    print $file $implementation;
-
-		    close $file;
-		}
-	    }
-	}
+        my $body = defined $script ? $script : join("\n", @$shell_commands) . "\n";
+        $body = "#!/bin/bash\n" . $body unless $body =~ /\A#!/;
+        # Only Bash/sh files are statically checked as shell syntax.
+        if ($body =~ m{\A#![^\n]*(?:/|\s)(?:bash|sh)(?:\s|$)}) {
+            my $diagnostic = Neurospaces::KnowledgeAuthoring::syntax_check('shell', $body);
+            die $diagnostic->{message} if $diagnostic;
+        }
+        my @directories;
+        my $parent = File::Basename::dirname($pathname);
+        my $data = File::Basename::dirname($parent);
+        push @directories, {path => $data, kind => 'directory'} unless -d $data;
+        push @directories, {path => $parent, kind => 'directory'} unless -d $parent;
+        my $plan = [@directories, {path => $pathname, after => $body, mode => 0755}];
+        die "--output-json and --editor cannot be combined\n" if $option_output_json && $option_editor;
+        if (!$option_preview) {
+            Neurospaces::KnowledgeAuthoring::apply_plan($plan);
+            Neurospaces::KnowledgeAuthoring::edit_source($pathname) if $option_editor;
+        }
+        print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
+    if (defined $option_role) {
+        my $roles = $global_technical_project_configuration->{roles} || $global_technical_project_configuration->{target_servers} || {};
+        die "Unknown role: $option_role\n" unless exists $roles->{$option_role};
+    }
+    my $registry_path = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, "$project-configuration-data/workflow_filenames.yml");
+    my $legacy_path = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, "$project-configuration-data/command_filenames.yml");
+    my $registry_before = -e $registry_path ? Neurospaces::KnowledgeAuthoring::read_text($registry_path) : undef;
+    my $registry = defined $registry_before ? YAML::PP::LoadFile($registry_path) :
+        -e $legacy_path ? YAML::PP::LoadFile($legacy_path) : {workflow_filenames => []};
+    die "Invalid workflow filename registry\n" unless ref $registry eq 'HASH';
+    my $files = $registry->{workflow_filenames} // $registry->{command_filenames};
+    die "Invalid workflow filenames\n" unless ref $files eq 'ARRAY' && !grep { !defined $_ || ref $_ } @$files;
+    my $file_type = $create_file_type || ($filename =~ /\.py\z/ ? 'python' : 'perl');
+    die "--filename must end in .py or .pl\n" unless $filename =~ /\.(?:py|pl)\z/;
+    my $before;
+    if (!$create_file_type) {
+        die "File is not registered: $filename\n" unless grep { $_ eq $filename } @$files;
+        $before = Neurospaces::KnowledgeAuthoring::read_text($pathname);
+    } else {
+        die "File already exists: $pathname\n" if -e $pathname;
+    }
+    if (($option_template // '') eq 'parameterized') {
+        die "Parameterized template requires Python\n" unless $file_type eq 'python';
+        $implementation = Neurospaces::KnowledgeAuthoring::parameterized_python("${target_sub}_${operation_sub}", $shell_commands, \@option_parameters, $option_description, $option_role);
+    } else {
+    $implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target_sub, $operation_sub, $option_description, $option_role);
+    }
+    die $$implementation if ref $implementation;
+    require Encode;
+    $implementation = Encode::encode('UTF-8', $implementation) if utf8::is_utf8($implementation);
+    my $after = (defined $before ? "$before\n" : '') . $implementation;
+    # Python compile is non-executing; generated Perl can be checked without
+    # loading an existing trusted plugin's compile-time hooks.
+    my $diagnostic = Neurospaces::KnowledgeAuthoring::syntax_check($file_type, $after, $create_file_type && $file_type eq 'perl');
+    die $diagnostic->{message} if $diagnostic && $diagnostic->{severity} eq 'error';
+    my $plan = [{path => $pathname, before => $before, after => $after}];
+    if ($create_file_type) {
+        my %names = map { $_ => 1 } (@$files, $filename);
+        delete $registry->{command_filenames};
+        $registry->{workflow_filenames} = [sort keys %names];
+        push @$plan, {path => $registry_path, before => $registry_before, after => Encode::encode('UTF-8', YAML::PP::Dump($registry))};
+    }
+    if ($option_preview) {
+        print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
+    die "--output-json and --editor cannot be combined\n" if $option_output_json && $option_editor;
+    Neurospaces::KnowledgeAuthoring::apply_plan($plan);
+    if ($option_output_json) {
+        print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
+    if ($create_file_type) {
+        print "$global_program_name: registered the $file_type command file name $filename for target $target\n";
     }
 
     if (not $error)
@@ -10206,7 +9809,9 @@ sub builtin_workflow_add
 	{
 	    my $editor = $ENV{WORKFLOW_EDITOR} || 'vi';
 
-	    system "$editor '$pathname'";
+	    require Text::ParseWords;
+            my @editor = Text::ParseWords::shellwords($editor);
+            system(@editor, $pathname) == 0 or die "Editor failed for $pathname\n";
 	}
 
 	my $shell_commands_count = scalar @$shell_commands;
@@ -10266,6 +9871,18 @@ sub builtin_workflow_add_completor
 				 '--filename' => 'use an existing workflow file',
 				 '--pl' => 'create the workflow in a Perl workflow file',
 				 '--py' => 'create the workflow in a Python workflow file',
+                                 '--command' => 'append a literal command (repeatable)',
+                                 '--template' => 'select an offline authoring template',
+                                 '--parameter' => 'NAME:integer|string:DEFAULT (repeatable)',
+                                 '--from-document' => 'extract a marked document workflow',
+                                 '--workflow-id' => 'select a marked workflow ID',
+                                 '--from-file' => 'read a complete Bash procedure',
+                                 '--from-stdin' => 'read a complete Bash procedure from STDIN',
+                                 '--sh' => 'create a native shell file',
+                                 '--description' => 'describe the operation in its help',
+                                 '--role' => 'schedule on a configured role',
+                                 '--preview' => 'show a source change plan without writing',
+                                 '--output-json' => 'report applied source changes in JSON',
 				},
 	 positional_arguments => [
 				{
@@ -10308,9 +9925,15 @@ arguments:
 options:
 ~~~~~~~~
 
+    ``--template``: Select a template from workflow_templates.
+
+    ``--parameter``: Declare NAME:integer|string:DEFAULT for the Python parameterized template; use shell variables in commands.
+
+    ``--from-document`` and ``--workflow-id``: Import one marked document workflow without executing it.
+
     ``--add-templates``: Add templates and explanatory comments to the created implementation ('all', or 'options', 'completions', 'help', or a combination of those).
 
-    ``--bash-history``: A list of comma seperated items in the bash history that are added to the workflow.
+    ``--bash-history``: A list of comma-separated physical lines or ranges in the Bash history that are added to the workflow.
 
     ``--editor``: Invoke the editor in \$WORKFLOW_EDITOR to inspect and edit the workflow after it has been created.
 
@@ -10319,6 +9942,20 @@ options:
     ``--pl``: Create the workflow in a Perl workflow file, the filename is derived from the target and operation names.
 
     ``--py``: Create the workflow in a Python workflow file, the filename is derived from the target and operation names, this is the default.
+
+    ``--command``: Append a shell command; repeat to preserve order.
+
+    ``--from-file`` / ``--from-stdin``: Import one complete Bash procedure.
+
+    ``--sh``: Preserve the procedure as a native shell file in an existing target shell directory.
+
+    ``--description``: Set generated operation help.
+
+    ``--role``: Schedule native Python/Perl commands on a configured role.
+
+    ``--preview``: Print a JSON source-change plan without writing files or opening the editor.
+
+    ``--output-json``: Print the applied source-change plan as JSON.
 
 ";
 }
@@ -17327,7 +16964,8 @@ sub schedule_operation_execute
 
 	my $shell_script = "$commands_data_directory/$target/$operator";
 
-	Command::execute_shell_command(join ' ', "$shell_script.sh", map { "'$_'" } @$arguments );
+        require Neurospaces::KnowledgeAuthoring;
+        Command::execute_shell_command(Neurospaces::KnowledgeAuthoring::shell_script_command("$shell_script.sh", @$arguments));
     }
 
     # ... or as a yaml script ...

@@ -14,6 +14,10 @@ These pages are for engineers who have completed the [first examples](../../READ
 | [Signal-processing verification](signal-processing-verification.md) | Shared graph, FFT, statistics, residuals, interactive dossier and optional parameter sweep | Eight sampled signal values |
 | [Statistical verification](statistical-verification.md) | Filtering, binning, statistical policies, interactive tables | Synthetic service latency distribution |
 
+For generator-based alternatives to hand-written plugins and YAML, start with
+the [knowledge authoring guide](../user-guide/knowledge-authoring.md). It covers
+offline previews, templates, validation and optional AI-assisted proposals.
+
 ## Run the examples
 
 Install both tools using the [installation guide](../installation.md). From a repository checkout, the document processor runs the marked local exercises with a temporary working directory and HOME, which it removes afterwards. For example:

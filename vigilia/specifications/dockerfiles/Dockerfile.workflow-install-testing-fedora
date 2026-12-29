@@ -22,6 +22,11 @@ RUN dnf -y update && \
         perl-File-chdir \
         perl-File-Find-Rule \
         perl-Inline \
+        'perl(XML::Parser)' \
+        'perl(Test::Number::Delta)' \
+        'perl(Test::Deep)' \
+        'perl(Proc::ProcessTable)' \
+        'perl(Parse::RecDescent)' \
         perl-IPC-System-Simple \
         perl-JSON \
         perl-Net-IP \

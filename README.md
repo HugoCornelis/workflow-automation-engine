@@ -198,11 +198,40 @@ and retains both validated interactive publications in a fresh workspace. The re
 
 Each tutorial links to reference material and existing implementations for deeper exploration. The marked local examples are continuously verified in the smoke and regression profiles; optional remote, container and live AI examples are not executed by those tutorials.
 
+## Create your own executable knowledge
+
+The [knowledge authoring guide](docs/user-guide/knowledge-authoring.md) explains
+native generators, previews, templates, interactive authoring and validation.
+Use an existing project target or a configured Vigilia library to begin:
+
+```bash
+wv-greeting-demo-workflow builtin workflow_templates
+wv-greeting-demo-workflow builtin workflow_add examples_sh readiness -- \
+    --command 'printf ready' --description 'Report readiness' --preview
+vigilia module-create basics 'Basic behaviour'
+vigilia command-add basics --command 'printf ready' --description 'Reports readiness' \
+    --expect-exact ready --expect-exit-code 0 --preview
+```
+
+Run the Workflow example in the configured Workflow project and the Vigilia
+example in the configured test project from the preceding exercises. Choose
+unused names. `module-create` writes a file-structured module by default;
+`--standalone` explicitly selects a single `.module.yml` instead. The add
+commands preview proposed source changes with `--preview`; remove that option
+only after review. Use `builtin workflow_validate` and `vigilia specification-validate`
+to check generated native sources before running them. No AI account is needed.
+
 ## AI-assisted engineering
 
 AI can help develop process knowledge (workflow configurations and help), develop product knowledge (test specifications), query those knowledge bases and explain verification results. Generated artifacts are proposals: review them, inspect workflows with dry-run or interactions, and verify them before relying on them. Execution and assertion outcomes do not depend on a model's assessment.
 
-The implemented `workflow` builtins offer two PDF-based query paths:
+Native `workflow_generate` and `vigilia specification-generate` offer optional
+AI-assisted authoring. They propose source changes from a prompt and selected
+context (including independent requirements for Vigilia); they do not write or
+execute the proposal. See the [authoring guide](docs/user-guide/knowledge-authoring.md#optional-ai-authoring)
+for examples and acceptance boundaries.
+
+The implemented `workflow` builtins also offer two PDF-based query paths:
 
 ```bash
 # Generate and query the current project's manual (requires PDF tooling).
@@ -213,7 +242,7 @@ workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
     "Explain the relationship between targets, operations and roles."
 ```
 
-These optional examples make external API requests; configure `OPENAI_API_KEY` securely or use the supported token configuration. Review the documents for secrets, proprietary information and personal data before upload. For product knowledge, a `vigilia`-generated PDF manual can likewise be queried using `ai_document_query`; use the specifications themselves as the authoritative source when drafting new tests. The builtins query documents, not arbitrary repositories, and do not automatically install generated configurations or tests.
+These optional examples make external API requests; configure `OPENAI_API_KEY` securely or use the supported token configuration. Review the documents for secrets, proprietary information and personal data before upload. For product knowledge, a `vigilia`-generated PDF manual can likewise be queried using `ai_document_query`; use the specifications themselves as the authoritative source when drafting new tests. The PDF query builtins query documents, not arbitrary repositories. Neither the query nor the authoring commands automatically install generated configurations or tests.
 
 See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.md) for further examples, credential options and the distinction between implemented commands and design proposals.
 
@@ -221,6 +250,7 @@ See [AI queries and proposed extensions](docs/workflow-ai-queries-and-builtins.m
 
 | Topic | Resources |
 | --- | --- |
+| Executable knowledge authoring | [Authoring guide](docs/user-guide/knowledge-authoring.md) |
 | Executable documents | [Tagged document workflows](docs/document-workflows.md) |
 | Technical reference | [Reference index](docs/reference/README.md), [workflow programming](docs/reference/workflow-programming.md), [Vigilia specification language](docs/reference/vigilia-specifications.md) |
 | Workflow configuration | [Builtin manual](workflow-engine-manual-builtin.pdf), [example configuration](vigilia/specifications/workflow-configurations/feature-testing/README.md), [native colour coding](docs/workflow-native-colour.md) |

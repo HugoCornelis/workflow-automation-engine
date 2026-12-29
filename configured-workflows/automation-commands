@@ -149,11 +149,13 @@ sub test_correct_help
 
     my $selected_images_yaml = _test_read_known_containers();
 
-    return "$command: Correct an existing command's expected output based on the information in the workflow source code error report directory.
+    return "$command: Propose expected-output corrections from existing error reports.
 
 arguments:
 
-    ARGV[0]: Either 'do_it' or 'dry_run' (note that dry_run is not implemented).
+    ARGV[0]: 'do_it' (default) requests preview-only corrections through vigilia command-correct. Review each proposal and explicitly apply an intended correction with vigilia command-correct --apply REPORT-DIRECTORY.
+
+    'apply_diffs' is a legacy diagnostic mode, not a working bulk-apply operation. 'dry_run' is not implemented.
 ";
 }
 

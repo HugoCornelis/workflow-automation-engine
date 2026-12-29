@@ -40,7 +40,7 @@ dist_bin_SCRIPTS = \
 
 # Bootstrap-compatible local stage execution API for shell workflow plugins.
 workflowruntimedir = $(datadir)/workflow-automation
-dist_workflowruntime_DATA = bin/workflow-files/local-stage-execution.bash
+dist_workflowruntime_DATA = bin/workflow-files/local-stage-execution.bash configured-workflows/document-workflows.py
 
 workflowautomationtestdir=$(prefix)/neurospaces/workflow-automation
 nobase_dist_workflowautomationtest_DATA=@TEST_SPECIFICATION_FILES@
@@ -49,7 +49,6 @@ workflowautomationimagesdir=$(prefix)/neurospaces/images
 nobase_dist_workflowautomationimages_DATA = images/ns-main-logo-dark2.jpg logos/cables-bw-final-comp-1-shrunk-cropped-reduced-bottom-640x170.png
 
 if INSTALL_BASH_COMPLETION
-bashcompdir = @bashcompdir@
 dist_bashcomp_DATA = bin/workflow-files/workflow.bash
 endif
 
@@ -60,6 +59,9 @@ endif
 # Project-local colour files are distributed as templates, not installed into
 # system colour directories. The native workflow engine reads project copies.
 EXTRA_DIST = \
+	ci/tests/test-knowledge-authoring.py \
+	docs/reference/vigilia-authoring.schema.json \
+	ci/preliminary-specifications/knowledge-authoring-regression.module.yml \
 	.gitattributes \
 	vigilia.config \
 	bin/workflow-files/conf.neurospaces-configuration \
@@ -116,6 +118,7 @@ EXTRA_DIST = \
 	docs/tag-query.md \
 	docs/test-specification-prerequisites.md \
 	docs/user-guide/vigilia.md \
+	docs/user-guide/knowledge-authoring.md \
 	docs/user-guide/workflow.md \
 	docs/vigilia-assurance-policy.md \
 	docs/vigilia-exit-code-exact-output-design.md \

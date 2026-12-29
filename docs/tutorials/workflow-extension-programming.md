@@ -18,6 +18,17 @@ Try the complete version below. The target is `build`, the operation is `prepare
 The generated project already contains examples in three languages. Share the
 configuration, registry and plugin sources in Git so collaborators can review,
 install and extend the same process knowledge. The builtin `target_add` creates a target, a source file and its registry entry; there is no need to maintain command-file symlinks.
+The marked exercise teaches hand-written plugins. After creating the target,
+you can alternatively preview an additional operation from explicit commands:
+
+```bash
+wv-extension-workflow builtin workflow_add build status -- \
+    --command 'printf ready' --description 'Report readiness' --preview
+```
+
+Remove `--preview` to write the new operation. The optional generator can also
+import scripts, saved Bash history and marked document workflows, or generate
+a typed parameter parser. See [knowledge authoring](../user-guide/knowledge-authoring.md).
 
 <!-- workflow: id=project tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash

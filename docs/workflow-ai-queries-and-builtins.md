@@ -36,7 +36,29 @@ A PDF generated from `vigilia` specifications can also be supplied to
 as the authoritative material, not the model's interpretation. Review and test
 any proposed workflow or specification before execution.
 
-These are useful low-level query operations. Higher-level `builtin_ai_*`
+### Native AI-assisted authoring
+
+In addition to document queries, the current engines implement preview-only
+source generation. With an existing target and an existing test module:
+
+```bash
+PROJECT-workflow builtin workflow_generate TARGET OPERATION -- \
+    --prompt 'Describe the procedure to propose' --context README.md
+vigilia specification-generate MODULE --requirements requirements.md \
+    --prompt 'Propose an independently specified assertion'
+```
+
+Substitute actual project/target/operation/module names and approved context
+files. Both use a shared client and request a JSON object whose supported
+fields are checked locally. They do not use arbitrary repository retrieval,
+execute the proposal, write sources, or approve evidence. Review the source
+plan or unresolved requirements; acceptance is a separate offline authoring
+or editing step. These commands use `OPENAI_API_KEY` (Workflow also supports
+its existing volatile token store) and accept `--model`; do not assume all
+PDF-query options are available for authoring. The [knowledge authoring guide](user-guide/knowledge-authoring.md)
+explains the workflows, limits and review steps.
+
+The PDF queries remain useful low-level query operations. Higher-level `builtin_ai_*`
 commands in the proposal section below could wrap them with stronger prompts
 and more structured output; they are not currently implemented.
 

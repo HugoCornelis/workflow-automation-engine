@@ -32,6 +32,8 @@ per-file implementation symlinks are optional. See
 
 Use `builtin target_add`, `builtin workflow_add` and `builtin role_add`
 to create or update source metadata. Review their help and resulting diff.
+For command imports, source-change previews, templates and validation, see
+[knowledge authoring](../user-guide/knowledge-authoring.md).
 See the [repository automation configuration](../../configured-workflows/automation-configuration)
 and [its registry](../../configured-workflows/automation-configuration-data/workflow_filenames.yml).
 
