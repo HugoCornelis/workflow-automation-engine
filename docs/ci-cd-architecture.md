@@ -31,10 +31,10 @@ the current implementation below still contains CI-specific orchestration that
 will be reviewed and simplified incrementally.
 
 - **`workflow` engine:** Generic execution and process orchestration mechanisms.
-- **Workflow configurations:** Project-specific executable process knowledge,
+- **`workflow` configurations:** Project-specific executable process knowledge,
   including CI procedures.
 - **`vigilia` engine:** Generic test execution, verification and reporting mechanisms.
-- **Vigilia specifications:** Project-specific executable product knowledge,
+- **`vigilia` specifications:** Project-specific executable product knowledge,
   including regression assertions.
 - **Standalone utilities:** Reusable domain-specific algorithms and independent
   evidence validation.
@@ -62,13 +62,13 @@ items track the audit and subsequent separately reviewable changes:
    reimplementation from orchestration and independent verification (**documented**).
 2. Consolidate CI stage definitions and dependency relationships into a single
    authoritative representation (**implemented**; now in `configured-workflows/ci_stage_plan.py`).
-3. Migrate project-specific CI orchestration into workflow configurations where
+3. Migrate project-specific CI orchestration into `workflow` configurations where
    appropriate (**implemented for the shared local process**: stage plan and
    continuation policy, native `ci plan` / `ci run` entry points and the
    [local stage execution runtime](workflow-local-stage-execution.md)). Keep
    bootstrap and independent recording/finalization separate. Remote and
    concurrent lifecycle semantics are outside this migration.
-4. Move eligible preliminary regression execution into Vigilia specifications
+4. Move eligible preliminary regression execution into `vigilia` specifications
    (**implemented for three post-bootstrap suites**; see the
    [classification and gate boundaries](ci-engine-integration-audit.md#phase-6-post-bootstrap-product-knowledge)).
    Keep checks of bootstrap, selection and evidence prerequisites independent.
@@ -84,7 +84,7 @@ items track the audit and subsequent separately reviewable changes:
    default installation and explicit ownership-aware cleanup**; see [phase 9](ci-engine-integration-audit.md#phase-9-command-implementation-link-investigation)).
    Retain the launcher and configuration locator. Preserve existing links
    unless explicitly cleaned up, and retain the compatibility option.
-8. In a separate development cycle, investigate a builtin workflow lifecycle API
+8. In a separate development cycle, investigate a builtin `workflow` lifecycle API
    with role-aware execution and completion semantics, retaining the independent
    bootstrap route.
 9. In a separate development cycle, investigate provider-native JUnit
@@ -397,7 +397,7 @@ capabilities, gates, artifact naming/provenance, or security boundaries change.
 Record new verified revision(s) in the operational documents only after
 checking native reports from *both* providers.
 
-### Developer-facing test selection through workflow
+### Developer-facing test selection through `workflow`
 
 `automation-workflow test modules` lists discovered specifications;
 `test inspect -- --module PATH` inspects their assertions without running them;

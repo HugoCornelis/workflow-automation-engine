@@ -1,9 +1,9 @@
-# Using Workflow and Vigilia together
+# Using `workflow` and `vigilia` together
 
-[Documentation](../README.md) · [Workflow user guide](workflow.md) ·
-[Vigilia user guide](vigilia.md)
+[Documentation](../README.md) · [`workflow` user guide](workflow.md) ·
+[`vigilia` user guide](vigilia.md)
 
-Workflow describes **how** to produce or operate something. Vigilia describes
+`workflow` describes **how** to produce or operate something. `vigilia` describes
 **what** behavior is expected. Keeping those answers separate lets a change in
 the procedure be detected rather than silently changing the expectation.
 

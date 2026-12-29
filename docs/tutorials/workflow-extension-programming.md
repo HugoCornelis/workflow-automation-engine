@@ -1,4 +1,4 @@
-# Workflow extension programming
+# `workflow` extension programming
 
 [Technical tutorials](README.md) · [Getting started](../../README.md#getting-started-with-workflow)
 

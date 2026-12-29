@@ -1,4 +1,4 @@
-# Vigilia configuration reference
+# `vigilia` configuration reference
 
 [Specifications](vigilia-specifications.md) · [Basic guide](../user-guide/vigilia.md)
 

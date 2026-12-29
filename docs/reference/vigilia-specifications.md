@@ -1,4 +1,4 @@
-# Vigilia specification language reference
+# `vigilia` specification language reference
 
 [Configuration](vigilia-configuration.md) · [Basic guide](../user-guide/vigilia.md)
 

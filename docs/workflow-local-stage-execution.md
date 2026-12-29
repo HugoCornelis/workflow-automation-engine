@@ -1,10 +1,10 @@
-# Local stage execution for workflow extensions
+# Local stage execution for `workflow` extensions
 
 Use the ordinary `workflow` command scheduling API for procedures whose
 commands and execution roles are known when the workflow is scheduled. A
 local procedure may instead need to choose its next command only after
 observing the previous command's exit status and recording that outcome.
-The workflow distribution provides a small Bash runtime for that case. It
+The `workflow` distribution provides a small Bash runtime for that case. It
 is also usable during bootstrap, before the Perl engine and its dependencies
 have been installed.
 

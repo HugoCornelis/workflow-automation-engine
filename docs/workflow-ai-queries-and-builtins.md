@@ -53,7 +53,7 @@ files. Both use a shared client and request a JSON object whose supported
 fields are checked locally. They do not use arbitrary repository retrieval,
 execute the proposal, write sources, or approve evidence. Review the source
 plan or unresolved requirements; acceptance is a separate offline authoring
-or editing step. These commands use `OPENAI_API_KEY` (Workflow also supports
+or editing step. These commands use `OPENAI_API_KEY` (`workflow` also supports
 its existing volatile token store) and accept `--model`; do not assume all
 PDF-query options are available for authoring. The [knowledge authoring guide](user-guide/knowledge-authoring.md)
 explains the workflows, limits and review steps.
@@ -177,7 +177,7 @@ workflow builtin ai_document_query workflow-engine-manual-builtin.pdf \
 
 ## Proposed `builtin_ai_*` commands (not implemented)
 
-The following commands are design proposals, not available commands. The examples and illustrative response schemas in the remainder of this document are design sketches, not runnable workflow or vigilia specifications.
+The following commands are design proposals, not available commands. The examples and illustrative response schemas in the remainder of this document are design sketches, not runnable `workflow` or `vigilia` specifications.
 
 | Perl sub | CLI shape | Purpose |
 |---|---|---|

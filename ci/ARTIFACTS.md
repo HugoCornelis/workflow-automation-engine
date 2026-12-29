@@ -65,7 +65,7 @@ previous downloads without contacting either provider.
 the selection named in `ci-artifacts/latest.json`. A provider-only download
 changes that pointer, **not** the archives or earlier manifests. To analyze
 a prior combined selection without downloading again or changing the pointer,
-pass `--manifest PATH` after the workflow option separator:
+pass `--manifest PATH` after the `workflow` option separator:
 
 ```sh
 automation-workflow ci results -- --manifest ci-artifacts/<SHA>/manifest-<ID>.json
@@ -184,7 +184,7 @@ runs). `latest-wait` pins the checked-out HEAD and polls for future or ongoing
 executions; do not use it to inspect a different branch or older run.
 
 The `automation-workflow` command-line parser reserves option-looking arguments
-for itself. Separate the workflow target/operation from the downstream command's
+for itself. Separate the `workflow` target/operation from the downstream command's
 options with `--`:
 
 ```text

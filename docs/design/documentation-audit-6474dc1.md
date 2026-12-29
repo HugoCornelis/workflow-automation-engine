@@ -1,4 +1,4 @@
-# Documentation audit of Workflow and Vigilia
+# Documentation audit of `workflow` and `vigilia`
 
 **Audited revision:** `6474dc173d0168c09567d17435fd83934dfcd550` (master, merged 26 December 2026).
 **Recorded:** 27 December 2026.
@@ -19,9 +19,9 @@ who already understand the project than to new users simply wanting to start.
 | Installation | Good, with a notable omission |
 | Getting-started examples | Very good |
 | Separate beginner manuals | Incomplete |
-| Workflow extension programming | Good |
-| Workflow configuration reference | Needs improvement |
-| Vigilia specification language reference | Needs improvement |
+| `workflow` extension programming | Good |
+| `workflow` configuration reference | Needs improvement |
+| `vigilia` specification language reference | Needs improvement |
 | Advanced verification and processing | Excellent technical coverage |
 | Interactive publications and experimentation | Excellent technical coverage |
 | Demonstrations | Very good |
@@ -58,16 +58,16 @@ contracts, historical design and future roadmap.
 ## 4. Best entry point
 
 The root README is the best first entry. Its three opening paragraphs clearly
-distinguish executable process knowledge (Workflow) from executable product
-knowledge (Vigilia). The greeting example is deliberately small.
+distinguish executable process knowledge (`workflow`) from executable product
+knowledge (`vigilia`). The greeting example is deliberately small.
 
 | Objective | Starting point |
 | --- | --- |
 | Understand the project | README; applications |
 | Install | Installation guide; README |
-| Basic Workflow | README Workflow example; execution tutorial |
-| Basic Vigilia | README Vigilia example; specification tutorial |
-| Programming | Workflow extension and execution tutorials |
+| Basic `workflow` | README `workflow` example; execution tutorial |
+| Basic `vigilia` | README `vigilia` example; specification tutorial |
+| Programming | `workflow` extension and execution tutorials |
 | Product manuals | Specification manuals |
 | Integration | Integrated engineering tutorial |
 | Advanced verification | CONVERSIONS; processing architecture |
@@ -80,13 +80,13 @@ reading paths, leaving the public README approachable.
 ## 5. Basic documentation
 
 Introductory tutorials exist, but separate, complete beginner manuals do not.
-The Workflow example teaches project_start, configuration_install, discovery,
+The `workflow` example teaches project_start, configuration_install, discovery,
 execution, dry-run, interactions and a simple shell operation with help. A
 non-programmer should also learn how to run existing projects, create targets
 and shell workflows, pass arguments, share a configuration, generate a manual
 and troubleshoot without needing Perl or Python.
 
-Vigilia's README and specification tutorial already teach minimal configuration,
+`vigilia`'s README and specification tutorial already teach minimal configuration,
 YAML tests, exact and regex output, exit status, interaction, file assertions,
 selection, reports and documentation. Native maintenance commands are poorly
 discoverable in Markdown: configuration-create, module-create, command-add,
@@ -98,14 +98,14 @@ proof of what is correct. Keep processing graphs and assurance out of this guide
 
 ## 6. Sophisticated documentation
 
-Workflow tutorials and specialist guides cover Python/Perl/shell extensions,
+`workflow` tutorials and specialist guides cover Python/Perl/shell extensions,
 argument handling, help and completion, reusable packages, roles, scheduling,
 dry-run, outcome-dependent execution and executable documentation. A consolidated
 configuration/programming reference should explain project layout, targets/roles,
-workflow registry, naming, configuration responsibilities, scheduling options,
+`workflow` registry, naming, configuration responsibilities, scheduling options,
 quoting, failure propagation, roles and packages.
 
-The Vigilia module format guide (22 lines) describes file organization, not the
+The `vigilia` module format guide (22 lines) describes file organization, not the
 entire specification language. Consolidate configuration, module/command/test
 fields, documentation, harness/preparation/cleanup, interaction, output matching,
 numerical comparison, selection, requirements, processing, typed parameters and
@@ -157,7 +157,7 @@ read-only HTML from explicitly provisioned trusted local reviewed execution
 The processing architecture is based on historical audit 132f7b1 and still
 notes D12b.3 awaiting acceptance. Preserve history but state current availability.
 
-## 9. Builtin Workflow manual
+## 9. Builtin `workflow` manual
 
 The linked PDF was generated 17 June 2026 and last committed 20 June. Its RST
 source was partially updated 20 December without regenerating the PDF. The
@@ -196,7 +196,7 @@ during the original audit.
 ## 11. Recommended architecture
 
 Keep README for introduction, then central docs/README.md, installation,
-user-guide (Workflow, Vigilia, integrated use), tutorials, demos, reference,
+user-guide (`workflow`, `vigilia`, integrated use), tutorials, demos, reference,
 engineering and design. Do not gratuitously move legacy linked files. Instead
 add navigation and consolidate gradually.
 
@@ -214,11 +214,11 @@ add navigation and consolidate gradually.
 | --- | --- | --- |
 | DOC1 | README, installation, demo index | High |
 | DOC2 | Builtin manual regeneration and validation | High |
-| DOC3 | Basic Workflow manual | High |
-| DOC4 | Basic Vigilia manual | High |
+| DOC3 | Basic `workflow` manual | High |
+| DOC4 | Basic `vigilia` manual | High |
 | DOC5 | Central index and audience paths | High |
-| DOC6 | Workflow configuration/programming reference | Medium |
-| DOC7 | Vigilia configuration/specification reference | Medium |
+| DOC6 | `workflow` configuration/programming reference | Medium |
+| DOC7 | `vigilia` configuration/specification reference | Medium |
 | DOC8 | Advanced processing/publication/experiment navigation | Medium |
 | DOC9 | Automated links, inventory, manuals checks | Medium |
 | DOC10 | Distribution completeness and release-oriented user testing | Medium |

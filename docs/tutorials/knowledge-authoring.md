@@ -2,8 +2,8 @@
 
 [Technical tutorials](README.md) · [Authoring guide](../user-guide/knowledge-authoring.md)
 
-**Goal:** produce a greeting artifact with Workflow, independently verify it
-with Vigilia, investigate an intentional regression, reject an inappropriate
+**Goal:** produce a greeting artifact with `workflow`, independently verify it
+with `vigilia`, investigate an intentional regression, reject an inappropriate
 expectation change, recover and seal the resulting evidence. No AI, Docker,
 remote host or privileged operation is needed after installation.
 

@@ -1,4 +1,4 @@
-# Vigilia exit-code and exact-output patch proposal
+# `vigilia` exit-code and exact-output patch proposal
 
 ## Outcome
 
@@ -67,7 +67,7 @@ Exact output is necessarily terminating: equality cannot be established while mo
 
 1. **Specification syntax.** The proposal uses `read: { exact: ... }` to preserve scalar `read` compatibility. This should be accepted as the stable public syntax before many specifications adopt it.
 
-2. **Meaning of “complete.”** The patch compares the complete *remaining* PTY stream. If exact matching must work after earlier prompt matches, Vigilia needs a separate transcript buffer that is never consumed by `Expect` matches.
+2. **Meaning of “complete.”** The patch compares the complete *remaining* PTY stream. If exact matching must work after earlier prompt matches, `vigilia` needs a separate transcript buffer that is never consumed by `Expect` matches.
 
 3. **STDOUT versus PTY output.** `Expect` combines STDOUT and STDERR on its pseudo-terminal. A true STDOUT-only assertion would require separate pipes or another execution backend.
 
@@ -81,4 +81,4 @@ Exact output is necessarily terminating: equality cannot be established while mo
 
 ## Verification status
 
-The consolidated patch applies cleanly to the supplied `vigilia` source. Its control flow and report propagation were reviewed against the supplied reporter implementation and the upstream `Expect` documentation/source. A full `perl -c` and runtime test could not be executed in the isolated workspace because the application dependency `Data::Transformator` (and the complete project environment) is not present. The acceptance cases above should be added to the project's normal Vigilia test suite before merging.
+The consolidated patch applies cleanly to the supplied `vigilia` source. Its control flow and report propagation were reviewed against the supplied reporter implementation and the upstream `Expect` documentation/source. A full `perl -c` and runtime test could not be executed in the isolated workspace because the application dependency `Data::Transformator` (and the complete project environment) is not present. The acceptance cases above should be added to the project's normal `vigilia` test suite before merging.

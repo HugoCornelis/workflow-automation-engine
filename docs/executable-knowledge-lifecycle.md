@@ -3,8 +3,8 @@
 [Documentation](README.md) · [Applications](applications.md)
 
 Engineering knowledge answers two different questions: **how should an
-operation be performed?** (process knowledge, Workflow), and **what must be
-true of the product?** (product knowledge, Vigilia). Keep the acceptance
+operation be performed?** (process knowledge, `workflow`), and **what must be
+true of the product?** (product knowledge, `vigilia`). Keep the acceptance
 criteria independent of the implementation, so a change to the procedure
 cannot silently redefine correctness. Both kinds of knowledge are native
 source, stored in Git and reviewable without executing the procedure.
@@ -19,7 +19,7 @@ Human expertise and independent requirements
        +---------+----------+
        |                    |
   Process knowledge    Product knowledge
-  Workflow sources     Vigilia specifications
+  workflow sources     vigilia specifications
        |                    |
        +---------+----------+
                  |
@@ -47,9 +47,9 @@ Human expertise and independent requirements
 | Retain | Record source and execution context | Preserve expected/observed data, reports and provenance |
 | Publish | Generate a procedure manual | Generate a specification manual or publish retained verification results |
 
-A script can encode a procedure; Workflow adds a project vocabulary of targets,
+A script can encode a procedure; `workflow` adds a project vocabulary of targets,
 operations and roles, scheduling, discovery, composition and help. It does not
-make arbitrary shell code safe or automatically portable. Vigilia turns product
+make arbitrary shell code safe or automatically portable. `vigilia` turns product
 requirements into independently executable checks; recording output from a
 successful run is only an observation, not an independent requirement. A
 changed observation is a reason to investigate, not to accept a new expectation.

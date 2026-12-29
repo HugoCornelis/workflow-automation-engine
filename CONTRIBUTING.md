@@ -20,6 +20,15 @@ artifacts. Report security issues privately as described in [SECURITY.md](SECURI
 
 ## Documentation maintenance
 
+Refer to the executables and their tool-specific interfaces as `workflow` and
+`vigilia`, in lowercase inline code even at the beginning of a sentence or
+heading. Use ordinary prose for the noun workflow (a procedure) and its plural
+workflows. For example, “Use `workflow` to execute a workflow, then use
+`vigilia` to verify its product.” Apply the same convention in link labels and
+use the equivalent inline-literal markup in other documentation formats. Keep
+command examples, literal output, paths, identifiers and project names faithful
+to their actual spelling.
+
 Keep user guides, examples, help strings and reference material synchronized
 with the implementation. For the offline validation commands, builtin manual
 regeneration, native exercises and actual source archive checks, follow the

@@ -6,13 +6,13 @@ This index preserves implementation history and rationale separately from
 current usage instructions.
 
 - [Documentation audit of master 6474dc1](documentation-audit-6474dc1.md).
-- [Vigilia processing architecture and D0–D12 roadmap](../vigilia-processing-pipelines.md)
+- [`vigilia` processing architecture and D0–D12 roadmap](../vigilia-processing-pipelines.md)
   (historical audit followed by implemented contracts and acceptance record).
 - [Exit code and exact-output design](../vigilia-exit-code-exact-output-design.md).
 - [CI implementation plan](../workflow-vigilia-ci-implementation-plan.md)
   ([original DOCX](../workflow-vigilia-ci-implementation-plan.docx)).
 - [CI engine integration audit](../ci-engine-integration-audit.md).
-- [Workflow AI queries and builtin design](../workflow-ai-queries-and-builtins.md).
+- [`workflow` AI queries and builtin design](../workflow-ai-queries-and-builtins.md).
 - [Python Inline cache](../workflow-python-inline-cache.md).
 - [Documentation roadmap](documentation-roadmap.md).
 - [Documentation release checklist](documentation-release-checklist.md).

@@ -1,4 +1,4 @@
-# Docker image preparation and recovery in Vigilia
+# Docker image preparation and recovery in `vigilia`
 
 Docker image preparation is infrastructure, not an assertion about the
 product under test. A failed preparation must never result in testing an
@@ -20,7 +20,7 @@ bin/vigilia --console-type linear --output-xml-junit \
 ```
 
 The declarative Docker harness builds its image from its configured Dockerfile
-and the current directory. Vigilia checks the immutable image ID reported by the
+and the current directory. `vigilia` checks the immutable image ID reported by the
 builder against the local image and starts the test container using that ID,
 not the mutable image tag. There is no automatic engine-wide image or builder
 cache prune during preparation.
@@ -67,7 +67,7 @@ remote harnesses, and to the `images-build` command.
 | `--docker-build-reuse` / `--no-docker-build-reuse` | `VIGILIA_DOCKER_BUILD_REUSE` (0/1) | 1 |
 
 Explicit CLI values override the corresponding environment values. The
-environment form is useful when invoking Vigilia indirectly through
+environment form is useful when invoking `vigilia` indirectly through
 `make check`, e.g.:
 
 ```sh
@@ -92,7 +92,7 @@ bin/vigilia --docker-build-cache no-cache --docker-build-pull \
 
 ### Equivalent build reuse
 
-Within a single Vigilia invocation, results of equivalent image build requests
+Within a single `vigilia` invocation, results of equivalent image build requests
 can be reused, including a failed result after its configured recovery attempts.
 This avoids repeating the same failing build for numerous modules. The reuse
 key includes the Dockerfile and build context paths/content, target image
@@ -108,7 +108,7 @@ fingerprint, reuse is disabled for that request. For large or highly dynamic
 contexts, `--no-docker-build-reuse` disables the additional hashing and
 within-invocation result cache. Docker's own layer cache still applies.
 
-A new invocation starts with no Vigilia in-memory build results. If a
+A new invocation starts with no `vigilia` in-memory build results. If a
 transient error persists after recovery, fix the cause and start a new
 invocation rather than depending upon timing between test modules. Dockerfile
 or image-name changes are distinct requests even when their harness identifier
@@ -155,7 +155,7 @@ The normal test run still verifies each requested image.
 A fresh image-preparation report is created under an `images-build.*`
 subdirectory of the configured reporting directory (by default a separate
 `report_<package>-images-build/` tree). An existing test report is not deleted
-or replaced. This command warms Docker's cache; a later Vigilia process
+or replaced. This command warms Docker's cache; a later `vigilia` process
 still runs its own build/verification, rather than blindly trusting a tag
 prepared in a previous invocation.
 
@@ -176,7 +176,7 @@ specification discovery. The console presentation differs:
 
 | Mode | Console | Live transcript |
 | ---- | ------- | --------------- |
-| `linear` | Full Docker output and Vigilia messages | Yes |
+| `linear` | Full Docker output and `vigilia` messages | Yes |
 | `multiplexer` | Status display | Yes |
 | `status` | Status display | Yes |
 
@@ -186,7 +186,7 @@ mode. When redirected to a file or pipe, their console messages are plain
 text instead of terminal cursor-control sequences. The status view shows
 a bounded, sanitized preview of the latest Docker output; the transcript
 and attempt log retain the original output, not merely that preview.
-Vigilia does not replay the full failed Docker output as an error message;
+`vigilia` does not replay the full failed Docker output as an error message;
 the error references the relevant attempt logs.
 
 Overall progress counts completed image preparation requests (including
@@ -204,7 +204,7 @@ used for normal test preparation. The existing `run-tests` console and
 transcript policies remain in force.
 
 Live logs must not enter the Docker build context, where a growing file
-could change the build inputs or invalidate reuse. Vigilia refuses a
+could change the build inputs or invalidate reuse. `vigilia` refuses a
 Docker build if its live report directory lies inside the context and
 cannot be shown to be excluded by the supported, conservative
 `.dockerignore` rules (including Dockerfile-specific ignore files).
@@ -218,7 +218,7 @@ negated rules, may require choosing an external report directory.
 
 If a module or command harness fails to prepare:
 
-1. Vigilia records one infrastructure error for that failed preparation.
+1. `vigilia` records one infrastructure error for that failed preparation.
 2. It does not make the failed harness active and does not execute its
    dependent commands/assertions (or call a successful-harness reparer for it).
 3. Selected descendants that cannot run are marked **blocked**. The report
@@ -228,7 +228,7 @@ If a module or command harness fails to prepare:
    nonzero even if their assertions pass.
 
 An existing container may remain available for manual diagnosis after a
-failed image build; it is not used as a fallback. Vigilia cannot infer hidden
+failed image build; it is not used as a fallback. `vigilia` cannot infer hidden
 dependencies between separate specifications that refer to external state.
 Run suites sharing fixed container names on an isolated Docker daemon,
 serially, as before.
@@ -260,7 +260,7 @@ file is referenced by structured build evidence. Neither a `.partial`
 file nor an orphaned log alone establishes a finalized build or test result.
 A reused result references its earlier build ID rather than inventing a
 second attempt or log. Failed preparation resource provenance stays
-unavailable; Vigilia does not inspect a stale container to stand in for it.
+unavailable; `vigilia` does not inspect a stale container to stand in for it.
 
 The independent `ci/validate-run-metadata.py` validator checks this optional
 extension to the existing run.json schema and the attempt log digests. An
@@ -283,7 +283,7 @@ python3 ci/tests/test-docker-network.py
 python3 ci/tests/test-run-metadata.py
 ```
 
-The build regression also exercises the actual Vigilia CLI with a fake Docker
+The build regression also exercises the actual `vigilia` CLI with a fake Docker
 executable when its normal Perl application dependencies are installed. Run
 the usual Docker-backed tests on the target machine to validate package
 installation and actual container behavior.
@@ -293,4 +293,4 @@ that transcripts, partial attempt logs, and console previews are observable
 before the subprocess is released to finish. It checks recovery across split
 output, idle heartbeats, interrupted and tampered logs, context exclusions,
 and all three reporting modes. Full entry-point integration tests require
-Vigilia's normal Perl application dependencies.
+`vigilia`'s normal Perl application dependencies.

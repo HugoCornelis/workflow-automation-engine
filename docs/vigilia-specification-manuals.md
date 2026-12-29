@@ -1,6 +1,6 @@
-# Generate product specification manuals with Vigilia
+# Generate product specification manuals with `vigilia`
 
-Vigilia can render its specification library as a draft manual without running
+`vigilia` can render its specification library as a draft manual without running
 the product under test. The native HTML, LaTeX and PDF formatters consume the
 same selected definitions as the test executor. This complements the workflow
 engine's `builtin manual`, which documents executable process knowledge.
@@ -59,7 +59,7 @@ HTML formatter writes an index and module pages under `html_output_directory`
 (default `./vigilia/html`, overridable by `--html-output-directory`); LaTeX
 and PDF use `--reporting-directory`. Explicit reporting-directory options
 also take precedence over a configured default. After HTML
-generation, Vigilia prints the index path and a shell-quoted `xdg-open` command.
+generation, `vigilia` prints the index path and a shell-quoted `xdg-open` command.
 The index counts selected assertions, not runtime test results. Use separate
 fresh output directories when publishing different selections to avoid stale
 pages. Use `--output-content-line-limit 0` when publishing complete command

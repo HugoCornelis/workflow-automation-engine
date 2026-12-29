@@ -125,7 +125,7 @@ run evidence. This smoke test also runs with `--test-only`.
 
 ## Native preliminary regression library
 
-Four preliminary regression stages execute through native Vigilia after
+Four preliminary regression stages execute through native `vigilia` after
 build/install and the direct selector and report-counter gates. The remaining
 bootstrap and independent validator regressions still run directly before
 build. The native suites run once per ordinary CI invocation; they are not
@@ -182,12 +182,12 @@ suite; neither list nor tag assignment affects full discovery.
 
 Use `bin/vigilia-modules` to list exact-selectable paths, or repeat `--module
 PATH` with that command to validate the entire selection without loading the
-executor. It shares Vigilia's discovery and exact-path validation, including
+executor. It shares `vigilia`'s discovery and exact-path validation, including
 before the bundled engine dependencies are installed. For configuration-aware
 inspection use `bin/vigilia --show-modules`.
 
 The focused runner delegates selection to that companion and serial execution
-to the workflow local stage runtime. It isolates each module's evidence and
+to the `workflow` local stage runtime. It isolates each module's evidence and
 continues after ordinary failures; it uses `ci/test.sh` as its quality gate. GitHub
 provides focused runs via the manual **Run workflow** input; GitLab provides
 a manual Docker job in a manually started pipeline. On routine trusted pushes,

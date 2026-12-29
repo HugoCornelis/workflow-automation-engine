@@ -1,8 +1,8 @@
-# Vigilia user guide
+# `vigilia` user guide
 
-[Documentation](../README.md) · [Installation](../installation.md) · [Workflow user guide](workflow.md)
+[Documentation](../README.md) · [Installation](../installation.md) · [`workflow` user guide](workflow.md)
 
-Vigilia describes what an application is supposed to do and checks that
+`vigilia` describes what an application is supposed to do and checks that
 independently when you run it. This guide uses a local command, plain text
 and YAML, with no numerical processing, Docker or AI dependency.
 
@@ -136,7 +136,7 @@ transcript in every console mode.
 
 Each execution owns its report directory until completion. Use a distinct
 `--reporting-directory` for nested or concurrent executions and for specification
-inspection (`--show-*`), which also generates a report. Vigilia refuses a
+inspection (`--show-*`), which also generates a report. `vigilia` refuses a
 conflicting active directory rather than deleting its contents. An empty sibling
 `*.vigilia.lock` file may remain after the run; it is a coordination file, not a
 report artifact, and must not be deleted while processes may be using it. A new

@@ -122,7 +122,7 @@ Syntax checks never source the document or evaluate shell startup hooks.
 ## Standalone interface and continuous verification
 
 The reusable processor does not depend on the Perl engine. Its equivalent
-standalone CLI can be used from tests or scripts, including when workflow is
+standalone CLI can be used from tests or scripts, including when `workflow` is
 not installed:
 
 ```bash

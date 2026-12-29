@@ -1,4 +1,4 @@
-# CI/CD integration for workflow and vigilia
+# CI/CD integration for `workflow` and `vigilia`
 
 > **Historical implementation plan (18 November 2026).** This document
 > preserves the original proposed rollout and is **not** the current CI/CD
@@ -37,7 +37,7 @@ Run the existing regression tests of both tools on GitHub Actions and GitLab CI/
                 Exit status + report.yml + logs
 ```
 
-CI owns triggering, runners and merge policy; workflow owns process knowledge and environment orchestration; vigilia owns product knowledge, test assertions and results. The engine regression suite uses the existing Automake harness directly. Downstream applications may orchestrate vigilia through workflow. Both paths preserve failure status and native evidence; reporting adapters are optional (Phases 7–8).
+CI owns triggering, runners and merge policy; `workflow` owns process knowledge and environment orchestration; `vigilia` owns product knowledge, test assertions and results. The engine regression suite uses the existing Automake harness directly. Downstream applications may orchestrate `vigilia` through `workflow`. Both paths preserve failure status and native evidence; reporting adapters are optional (Phases 7–8).
 
 ## Implementation roadmap
 
@@ -173,7 +173,7 @@ bash -euo pipefail -c '
 ' 2>&1 | tee ci-results/run.log
 ```
 
-Commit scripts as executable: chmod +x ci/*.sh run_harness.sh. Add ci-results/ to .gitignore. A separate Bash process preserves fail-fast behavior inside the logging pipeline; the script fails if a successful make check has no report. Automake may map the original vigilia exit code to its own nonzero value; preserve that distinction in the report and logs.
+Commit scripts as executable: chmod +x ci/*.sh run_harness.sh. Add ci-results/ to .gitignore. A separate Bash process preserves fail-fast behavior inside the logging pipeline; the script fails if a successful make check has no report. Automake may map the original `vigilia` exit code to its own nonzero value; preserve that distinction in the report and logs.
 
 ## 2.5  Verify the control path experimentally
 
@@ -186,7 +186,7 @@ Commit scripts as executable: chmod +x ci/*.sh run_harness.sh. Add ci-results/ t
 
 Implement the zero-test guard in Phase 2 using parsed native report counters once their schema is confirmed, and require it before starting the CI pilots. Phase 5 expands validation. The script above is a starting point, not the completed guard. If report writing fails or exit status is wrong, fix the relevant vigilia/harness behavior before merge gating. Never use grep on colored output to determine pass/fail.
 
-EXIT GATE  —  Positive and negative controls agree at vigilia, make check and ci/test.sh layers. Run from a clean checkout, with no manual prompts.
+EXIT GATE  —  Positive and negative controls agree at `vigilia`, make check and ci/test.sh layers. Run from a clean checkout, with no manual prompts.
 
 # Phase 3  /  GitHub Actions
 
@@ -287,7 +287,7 @@ EXIT GATE  —  Same selected suite and expected pass/fail outcome on both servi
 
 # Phase 5  /  Native test evidence
 
-Owner: vigilia maintainer. Deliverables: documented native report contract, validator and fixtures. No external reporting framework or JUnit XML is required.
+Owner: `vigilia` maintainer. Deliverables: documented native report contract, validator and fixtures. No external reporting framework or JUnit XML is required.
 
 ## 5.1  Inspect the existing report.yml
 
@@ -342,7 +342,7 @@ Owner: repository maintainer and CI administrators. Deliverables: runner policy,
 
 ## 6.3  Make integration reusable in downstream projects
 
-Keep ci/test.sh as a stable adapter. For downstream projects, optionally move project-specific build, provisioning and test orchestration into an existing <project>-workflow command (for example, ci test, to be implemented). It must propagate vigilia status and write the same artifact contract. Local command, GitHub and GitLab all invoke that interface.
+Keep ci/test.sh as a stable adapter. For downstream projects, optionally move project-specific build, provisioning and test orchestration into an existing <project>-workflow command (for example, ci test, to be implemented). It must propagate `vigilia` status and write the same artifact contract. Local command, GitHub and GitLab all invoke that interface.
 
 ## Definition of done
 
@@ -357,7 +357,7 @@ EXIT GATE  —  Maintainers approve the merge gate, runner security and evidence
 
 # Phases 7–8  /  Optional reporting adapters
 
-Owner: vigilia maintainer. Start only after the native evidence contract is stable. Both adapters consume report.yml without altering the test engine or requiring a rerun.
+Owner: `vigilia` maintainer. Start only after the native evidence contract is stable. Both adapters consume report.yml without altering the test engine or requiring a rerun.
 
 ## 7.1  Native Markdown summary (P2)
 
@@ -411,7 +411,7 @@ Proposed choices: Ubuntu 24.04, Automake as initial entry point, linear console 
 
 [4] Tester configuration — https://github.com/neurospaces-development/workflow-vigilia/blob/master/vigilia.config
 
-[5] Vigilia CLI and report_exit / report_file_dump — https://github.com/neurospaces-development/workflow-vigilia/blob/master/bin/vigilia
+[5] `vigilia` CLI and report_exit / report_file_dump — https://github.com/neurospaces-development/workflow-vigilia/blob/master/bin/vigilia
 
 [6] Ubuntu installation test Dockerfile — https://github.com/neurospaces-development/workflow-vigilia/blob/master/vigilia/specifications/dockerfiles/Dockerfile.workflow-install-testing-ubuntu
 

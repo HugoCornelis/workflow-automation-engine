@@ -1,11 +1,11 @@
-# Publishing retained Vigilia processing artifacts (D7)
+# Publishing retained `vigilia` processing artifacts (D7)
 
 [Processing architecture](vigilia-processing-pipelines.md) ·
 [Conversion declarations](../CONVERSIONS.md) ·
 [Processing utilities](vigilia-processing-utilities.md) ·
 [Specification manuals](vigilia-specification-manuals.md)
 
-Vigilia distinguishes inspection, rendering and runtime verification. A product
+`vigilia` distinguishes inspection, rendering and runtime verification. A product
 specification manual explains what is required; reference derivation explicitly
 creates reference artifacts; runtime verification evaluates observed behavior.
 Publication assembles existing records and representations without executing the
@@ -284,7 +284,7 @@ vigilia-validate-publication "$workspace/manual" --create-manifest
 ```
 
 This explicit operation refuses an existing manifest. It records current bytes;
-it does not establish that the manual was produced by Vigilia or authenticated.
+it does not establish that the manual was produced by `vigilia` or authenticated.
 The independent validator rejects missing, additional or modified files,
 symlinks, special files, and missing/escaping local `href`, `src` and `poster`
 references in HTML documents. External navigational links are not fetched.
@@ -1109,7 +1109,7 @@ The byte pin is checked before and after reads; wrong pins, changed bytes,
 unexpected files (including journals), symlinks at the snapshot or DB
 path and unsupported database formats are refused. The local operator
 must retain the pin independently and use a quiescent tree. A pin is not
-a digital signature or a proof that a database was produced by Vigilia.
+a digital signature or a proof that a database was produced by `vigilia`.
 
 When original evidence changes or a newer collection is required, build
 a new independently reconciled collection and prepare a new snapshot,

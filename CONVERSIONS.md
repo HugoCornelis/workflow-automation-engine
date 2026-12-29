@@ -1,11 +1,11 @@
-# Declarative conversions — adding a domain without touching vigilia
+# Declarative conversions — adding a domain without touching `vigilia`
 
 This reference describes the sequential conversion and named artifact graph
 interfaces. For the domain-neutral architectural model, implementation audit
 and remaining development work, see the
 [processing architecture and roadmap](docs/vigilia-processing-pipelines.md).
 
-vigilia can turn a captured test result into derived artifacts, including a
+`vigilia` can turn a captured test result into derived artifacts, including a
 *benchmark* and an optional renderable artifact, compare
 a fresh run against the benchmark within tolerance, and assemble expected/actual
 HTML documents — all driven by data in your specifications plus small external
@@ -128,7 +128,7 @@ silently substituted with a different case's result.
 | field | meaning |
 |-------|---------|
 | `name` (required) | stage id; the `derived-and-generated/<mirror>/<name>/` dir and default extension |
-| `program` (required) | bare program name (no slashes), resolved next to vigilia or on `PATH` |
+| `program` (required) | bare program name (no slashes), resolved next to `vigilia` or on `PATH` |
 | `args` (required) | list of template-strings; each element is exactly one argument (no shell) |
 | `extension` | output extension (default: `name`) |
 | `produces` / `consumes` | output / expected-input **domain** tags; `consumes` must equal the upstream `produces` (a typed pipeline, checked at load) |
@@ -159,7 +159,7 @@ Plain interpolation only — no expressions, no conditionals, no iteration:
 For the CPU timeline domain, omit `compare` to use the default `cpu_timeline_compare` (`--default-ms` /
 `--column-ms` from `tolerance`). For a new domain, `compare.program` and a scalar argument list `compare.args`
 are required. The CPU compatibility defaults apply only to the historical
-`linux-cpu-timeline` type or `cpu-timeline` comparison subject. Pass tolerance as a file: reference `{tolerance_file}` in `args` and vigilia writes
+`linux-cpu-timeline` type or `cpu-timeline` comparison subject. Pass tolerance as a file: reference `{tolerance_file}` in `args` and `vigilia` writes
 the whole `tolerance:` subtree to a YAML file and substitutes its path — it never
 reads the keys. `subject:` selects which stage to compare (default: the benchmark
 stage). Context: `{expected}`, `{actual}`, `{tolerance_file}`.
@@ -229,7 +229,7 @@ A comparator's template context has `{expected}`, `{actual}` and a private
 per-comparison `{tolerance_file}` containing its declared tolerance mapping.
 If `output` is declared, `{output}` names a fresh artifact which must be produced
 as a regular, non-symlink file on both match (0) and mismatch (1). Its identity is
-the comparison's `name`. Vigilia does not interpret the residual or tolerance
+the comparison's `name`. `vigilia` does not interpret the residual or tolerance
 semantics. A missing required output is an execution error even when the
 comparator returned a valid verdict. Exit 2 or greater, signal or exec failure
 remains an execution error. The optional `output.render` metadata is preserved
@@ -353,7 +353,7 @@ node runs once, and all its declared outputs must be regular non-symlink
 files before any is made available to consumers. Partial files can remain for
 diagnosis but are not credited in the inventory as completed outputs.
 
-Vigilia validates the complete dependency graph (unknown references, duplicate
+`vigilia` validates the complete dependency graph (unknown references, duplicate
 identities, cycles, and domain mismatches) before execution. It chooses the
 first ready node in declaration order, executing sequentially. Within a node,
 outputs are considered in sorted artifact-ID order; checkpoints for a common
@@ -396,7 +396,7 @@ D6 adds integrity hashes and conservative preservation. Source freshness and tra
 The legacy publisher still selects one renderable output until D7.
 
 To inspect and execute the checked-in example from the repository root, copy
-it to an isolated workspace. No additional Vigilia module or CI stage is
+it to an isolated workspace. No additional `vigilia` module or CI stage is
 introduced in the project's main specification library:
 
 ```bash
@@ -618,7 +618,7 @@ else a local copy.
 
 ## Commands
 
-Vigilia global options precede the subcommand; subcommand options follow it.
+`vigilia` global options precede the subcommand; subcommand options follow it.
 For example, use `vigilia --reporting-directory derive-inspection derive
 --output-directory vigilia` to keep the derivation's reporting directory separate
 from the reference output base. Explicit subcommand `--help` returns zero;

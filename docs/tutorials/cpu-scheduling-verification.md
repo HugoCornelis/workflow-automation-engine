@@ -6,7 +6,7 @@
 
 Use a synthetic scheduler gap log to distinguish trace normalization, quantization and tolerance-based verification. This exercise does not measure host scheduling latency or demonstrate real-time guarantees. The recorded test options are fixture metadata, not settings applied to the host kernel.
 
-Run all marked blocks in order with the [tutorial runner](README.md#run-the-examples). They use the actual checked-in example and source checkout tools, not a mocked publication or a live hardware experiment. Bash, Python 3 and the configured native Vigilia dependencies are required; no browser, network, encoder, Docker, root privileges or AI account is needed for automated execution.
+Run all marked blocks in order with the [tutorial runner](README.md#run-the-examples). They use the actual checked-in example and source checkout tools, not a mocked publication or a live hardware experiment. Bash, Python 3 and the configured native `vigilia` dependencies are required; no browser, network, encoder, Docker, root privileges or AI account is needed for automated execution.
 
 ## 1. Inspect the product knowledge
 
@@ -51,7 +51,7 @@ The derived benchmark is not an automatically accepted measurement of the tested
 
 ## 3. Verify, inject a defect, and recover
 
-Use three separate native runs. The helper below checks the actual assertion and each checkpoint, rather than accepting an exit code alone. A legitimate mismatch must not be mistaken for an execution error. **The second run is intentionally failed:** expect Vigilia to print failure diagnostics and return 1, but the tutorial must continue only if the expected mismatch, zero execution errors and evidence integrity have all been confirmed. The reference checksums must remain unchanged.
+Use three separate native runs. The helper below checks the actual assertion and each checkpoint, rather than accepting an exit code alone. A legitimate mismatch must not be mistaken for an execution error. **The second run is intentionally failed:** expect `vigilia` to print failure diagnostics and return 1, but the tutorial must continue only if the expected mismatch, zero execution errors and evidence integrity have all been confirmed. The reference checksums must remain unchanged.
 
 <!-- workflow: id=verification tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash

@@ -3,8 +3,8 @@
 `vigilia-process` is a standalone Python 3.10+ standard-library application
 for small, deterministic CSV-based processing and numerical comparison tasks.
 It is installed alongside `vigilia` and can also be executed directly from
-`bin/`. It does not import the Vigilia engine or require NumPy, SciPy, a plotting
-backend, a display server, or a YAML parser. Vigilia orchestrates its use in
+`bin/`. It does not import the `vigilia` engine or require NumPy, SciPy, a plotting
+backend, a display server, or a YAML parser. `vigilia` orchestrates its use in
 [declarative processing chains and graphs](../CONVERSIONS.md) just as it
 orchestrates other external applications. Existing CPU-specific utilities and
 user-supplied converters remain supported.
@@ -140,7 +140,7 @@ alignment-dependent residual rendering a required step unless that is the
 intended verification policy. D4 does not yet provide arbitrary conditional
 nodes based on the content of a comparator's report.
 
-Vigilia does not interpret this JSON schema as a native assertion verdict; it
+`vigilia` does not interpret this JSON schema as a native assertion verdict; it
 uses the comparator process exit status. For example, an existing D3/D4
 comparison declaration can use the utility as follows (the `subject` must be a
 benchmark output):

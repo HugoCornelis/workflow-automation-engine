@@ -1,4 +1,4 @@
-# Vigilia structured results, success evidence, and JUnit XML
+# `vigilia` structured results, success evidence, and JUnit XML
 
 ## Architecture
 
@@ -39,7 +39,7 @@ JUnit exporter to fail rather than silently misattribute results.
 vigilia-validate-junit report_workflow-automation-engine/junit.xml
 ```
 
-This checks the native Vigilia XML layout, testcase identities and declared
+This checks the native `vigilia` XML layout, testcase identities and declared
 counts independently of report generation. A structurally valid report with
 failed tests is still valid XML evidence; this command is not a passing-test
 quality gate. See [independent report tools](vigilia-report-tools.md).
@@ -125,7 +125,7 @@ turn a read error into a passing result.
 
 A test's assertion failure is not counted twice as a synthetic infrastructure
 error. A cleanup error does not retroactively change a completed assertion's
-result, but the error still fails the overall Vigilia run. JUnit's result
+result, but the error still fails the overall `vigilia` run. JUnit's result
 counters include synthetic infrastructure cases and therefore need not equal
 `report.yml`'s legacy command-test counter. Likewise, a skipped command test
 is not an executed command test.

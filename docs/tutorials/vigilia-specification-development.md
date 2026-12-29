@@ -1,4 +1,4 @@
-# Vigilia specification development
+# `vigilia` specification development
 
 [Technical tutorials](README.md) · [Getting started](../../README.md#getting-started-with-vigilia)
 
@@ -168,7 +168,7 @@ python3 configured-workflows/document-workflows.py execute \
     printf 'xdg-open %q\n' "$workspace/manual-html/index.html"
 ```
 
-Vigilia prints an `xdg-open` command as soon as the manual is generated, before
+`vigilia` prints an `xdg-open` command as soon as the manual is generated, before
 the product verification in this exercise. The final `printf` repeats the
 shell-quoted command after all tutorial assertions and report checks succeed,
 so it can be copied directly from the end of the console output. Run it or

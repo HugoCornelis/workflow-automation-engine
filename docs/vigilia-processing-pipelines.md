@@ -1,4 +1,4 @@
-# Vigilia declarative derivation, comparison and rendering pipelines
+# `vigilia` declarative derivation, comparison and rendering pipelines
 
 Status: architectural design and implementation audit; development roadmap D0–D12 (including D7a–D7c).
 The D0–D12 development cycle has been accepted and merged (master
@@ -12,7 +12,7 @@ for currently available interfaces.
 
 ## 1. Purpose and scope
 
-Vigilia captures executable product knowledge: the expected behavior of an
+`vigilia` captures executable product knowledge: the expected behavior of an
 application, system or component and the procedures for evaluating that behavior.
 For many products, a direct comparison of console output or file contents is
 sufficient. For others, the meaningful observable is obtained by processing the
@@ -164,9 +164,9 @@ feature is intended use, not a separate execution engine. A benchmark is a
 reference artifact designated for comparison, not necessarily a timeline or a
 performance measurement. `workflow` remains responsible for engineering process
 knowledge, such as building and deploying applications and coordinating multiple
-project publications. Vigilia's processing graph belongs to product knowledge:
+project publications. `vigilia`'s processing graph belongs to product knowledge:
 it describes how observed behavior is represented and evaluated. Reuse shared
-low-level mechanisms where appropriate, without making Vigilia depend on workflow
+low-level mechanisms where appropriate, without making `vigilia` depend on `workflow`
 for its verification semantics or duplicating a general-purpose scheduler.
 
 ## 4. Audit of the current implementation
@@ -200,8 +200,8 @@ metadata, not a general stage-level selection engine. See
 [CONVERSIONS.md](../CONVERSIONS.md) for the actual field definitions and examples.
 
 The plugin contract is a strong foundation. Processing programs are located
-beside Vigilia or on `PATH`; they can be independently developed and tested.
-Vigilia need not embed an FFT, statistical package or plotting library. Generic
+beside `vigilia` or on `PATH`; they can be independently developed and tested.
+`vigilia` need not embed an FFT, statistical package or plotting library. Generic
 execution should nevertheless require explicit argument vectors, check process
 status and verify declared outputs; legacy shell-based transport remains a
 trusted compatibility interface.
@@ -248,7 +248,7 @@ actual compatibility contract with targeted tests before changing this behavior.
 New numerical comparison policies should not silently discard unmatched values.
 
 A declarative conversion can supply a comparator program and argument templates
-using `{expected}`, `{actual}` and `{tolerance_file}`. Vigilia can pass a YAML
+using `{expected}`, `{actual}` and `{tolerance_file}`. `vigilia` can pass a YAML
 policy without interpreting its domain-specific keys. The legacy default is
 `cpu_timeline_compare` with millisecond tolerance flags. This should remain a
 CPU-specific compatibility default, not the implicit comparator for arbitrary
@@ -1139,7 +1139,7 @@ Optional keys are `max_runs` (default 16, hard maximum 64),
 verification invocation), `on_mismatch` (`continue` by default, or `stop`),
 `require_snapshots` (default false; require all retained input snapshots when
 validating runtime processing), and `config_filename` (a relative filename
-inside the trusted workspace, otherwise Vigilia's normal configuration).
+inside the trusted workspace, otherwise `vigilia`'s normal configuration).
 Module/configuration path components use ASCII letters, numbers, dots,
 underscores and hyphens, with no traversal. Named point IDs use up to 63 ASCII
 letters, numbers, underscores and hyphens, starting with a letter/number;
@@ -1159,7 +1159,7 @@ vigilia-sweep validate sweep-results --require-pass
 ```
 
 `plan` only expands the JSON; it does not inspect declarations or run project
-code. `run` requires explicit `--trusted` because loading Vigilia configuration
+code. `run` requires explicit `--trusted` because loading `vigilia` configuration
 can execute trusted engineering code, even when inspecting parameters. The
 output directory must be new, have an existing parent and be outside previous
 native/sweep evidence. A valid declarative input plan named `sweep.json`
@@ -1380,7 +1380,7 @@ dedicated project's contents, and executes exactly one named point in a new
 private copy. The publication cannot authorize or start a request.
 
 Use a small disposable project directory containing the reviewed application,
-Vigilia configuration, specifications, indexed benchmarks, and their reference
+`vigilia` configuration, specifications, indexed benchmarks, and their reference
 records. Review both the code and the plan (including its timeout and every
 effective input). The plan must explicitly set `require_snapshots: true`.
 References must already have been independently derived; approval does not
@@ -1578,7 +1578,7 @@ The dispatcher-fixture correction at `5e88a25` passed all 35 Docker regression
 tests and the smoke profile. D10a passed the 32 targeted parameter/publication/domain tests, both native
 signal integration tests, the eight tutorial inventory checks, installation
 and the smoke profile at `e837364`. D9a–D9c passed the targeted parameter, native, publication and workflow tests
-and smoke profiles on the user's checkout. The full Vigilia suite before
+and smoke profiles on the user's checkout. The full `vigilia` suite before
 D9c passed 299 assertions, and the locator correction at `b532cd0` passed
 all three opt-in Chromium tests. Browser validation remains separate from
 the smoke profile.
@@ -1696,7 +1696,7 @@ specification must exercise the complete lifecycle and independent report checks
 This cycle supersedes the narrower timeline-maturation initiative. After it,
 continue provider-independent automated publication of process and product
 manuals, native workflow tagging and Boolean selection, tag-selected process
-manuals, provider JUnit visualization/documentation links and the native workflow
+manuals, provider JUnit visualization/documentation links and the native `workflow`
 execution lifecycle API. Those projects remain distinct; D7 prepares the product
 artifact side of publication without requiring a hosting-provider integration.
 The [CI integration audit](ci-engine-integration-audit.md) records the broader

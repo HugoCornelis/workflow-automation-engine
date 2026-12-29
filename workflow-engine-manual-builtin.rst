@@ -1,5 +1,5 @@
-Workflow builtin command reference
-==================================
+``workflow`` builtin command reference
+======================================
 
 Source-derived portable help snapshot
 -------------------------------------
@@ -7,7 +7,7 @@ Source-derived portable help snapshot
 This reference includes all explicitly named builtin help handlers from
 the trusted source tree. It is not a generated project manual: no
 project configuration was loaded and no operation was executed.
-The installed engine and its live --help output are authoritative.
+The installed engine and its live ``--help`` output are authoritative.
 Configured tmux session names are placeholders. Package help is listed
 separately; imported operation names depend on project configuration.
 The Buildroot package-list/dependency implementations are incomplete.
@@ -26,8 +26,8 @@ Create a project in an empty directory and install its launcher::
     export PATH="$HOME/.local/bin:$HOME/bin:$PATH"
     my-project-workflow --help-workflows
 
-For the native live manual, use workflow builtin manual builtin;
-for project documentation, use my-project-workflow builtin manual.
+For the native live manual, use ``workflow builtin manual builtin``;
+for project documentation, use ``my-project-workflow builtin manual``.
 Inspect the current command help before running a destructive operation.
 AI queries may upload documents; review sensitive content first.
 
