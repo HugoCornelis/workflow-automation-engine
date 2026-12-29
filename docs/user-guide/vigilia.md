@@ -135,17 +135,29 @@ library. See [knowledge authoring](knowledge-authoring.md). Consult the current 
 | Command | Purpose and cautions |
 | --- | --- |
 | `vigilia configuration-create --help` | Create the initial configuration and module template |
-| `vigilia module-create --help` | Add a named module, description and documentation |
+| `vigilia module-create --help` | Add a named file-structured module; `--standalone` selects a single file |
 | `vigilia command-add --help` | Add explicit expectations; observation requires `--capture --preview` |
 | `vigilia command-update --help` | Propose replacement of one read assertion; `--apply` writes |
 | `vigilia command-correct --help` | Propose a replacement from an existing error report; `--apply` writes |
 | `vigilia module-update --help` | Reproduce an existing module in file-structured YAML (or requested format) |
 | `vigilia module-renumber --help` | Renumber module definitions; review paths and links first |
 | `vigilia report-summaries --help` | Locate earlier report summary files |
+| `vigilia templates` / `vigilia author --help` | Discover offline patterns or interactively propose a test |
+| `vigilia specification-validate --help` / `vigilia command-edit --help` | Check declarative sources or edit and validate |
+| `vigilia specification-generate --help` | Optionally request a preview-only AI proposal from independent requirements |
 
 For example, in a different reviewed scaffolded library:
-`vigilia module-create basics 'Basic expected behavior'`. To inspect output
-for a proposed new command, see the `command-add --output-stdout` option.
+
+```bash
+vigilia module-create basics 'Basic expected behavior'
+vigilia command-add basics --command 'printf ready' --description 'Reports readiness' \
+    --expect-exact ready --expect-exit-code 0 --preview
+```
+
+This creates a file-structured module and previews its first command definition.
+Remove `--preview` from `command-add` to write it. `--output-stdout` is also a
+JSON preview, not raw YAML. Use `--standalone` with `module-create` if you
+prefer the compact format used in the earlier hand-written tutorial.
 Only explicit capture executes the external command, and capture always previews. Prefer independently specified `--expect-text`, `--expect-exact` or `--expect-exit-code`. Keep a clean Git
 working tree, review diffs, independently establish the requirement and
 re-run verification. Never correct a failed specification solely to make

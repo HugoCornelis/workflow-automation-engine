@@ -17,16 +17,25 @@ demo-workflow builtin workflow_add build kernel -- \
     --description 'Build the kernel' --preview
 ```
 
-Remove `--preview` to write the implementation and registry. `--output-json`
-returns the applied change plan; `--editor` opens the implementation after writing.
+Remove `--preview` to write the implementation and, for new Python/Perl
+files, the registry. `--output-json` returns the applied change plan;
+`--editor` opens the implementation after writing (`WORKFLOW_EDITOR` or `vi`).
+These two options cannot be combined when applying changes. Authoring
+`--preview` shows the proposed source changes; execution `--dry-run` inspects
+a registered procedure instead of running it.
 An existing registered Python/Perl file can be selected with `--filename` instead
-of `--py` (the default) or `--pl`. `--sh` creates an executable native shell file.
+of `--py` (the default) or `--pl`. `--sh` creates an executable native shell file,
+not a registered Python/Perl plugin; a shell source comment is not native help.
+Use one input source and one implementation format per invocation.
 Commands are preserved as provided. For a complete Bash procedure use
 `--from-file`, `--from-stdin` or `--from-document FILE --workflow-id ID`; these
 schedule one `bash -c` invocation rather than splitting shell control flow.
 `--sh` instead preserves an entire input script. `--bash-history 12-18,21`
-selects saved history entries, not necessarily the current interactive history.
-`--role NAME` uses a configured role in a generated Python/Perl implementation.
+selects physical lines from `~/.bash_history`, not necessarily the current
+interactive history. Review timestamps, multiline commands and sensitive values
+before importing.
+`--role NAME` uses a configured role in a generated Python/Perl implementation;
+it cannot be combined with `--sh`.
 Document extraction uses the existing Markdown workflow parser (standard install
 prefix or source checkout); review the imported source to avoid duplicate knowledge.
 
@@ -51,8 +60,11 @@ relative filenames; `--trusted-perl` permits compile-time Perl code to run.
 ## Vigilia
 
 From a configured library, create a module and add an independently established
-requirement. A new module is standalone YAML by default; `--file-structured`
-selects the older directory layout.
+requirement. New modules are file-structured YAML by default: a `summary.yml`
+with one file per command under `command_definitions/`. For a minimal local
+configuration, see the [Vigilia getting-started example](../../README.md#getting-started-with-vigilia).
+Run these commands from the configured project directory, with its specification
+library already present, and choose a new module name.
 
 ```bash
 vigilia module-create basics 'Basic behaviour'
@@ -62,12 +74,38 @@ vigilia command-add basics --command 'printf hello' \
     --expect-exit-code 0 --requirement REQ-1 --preview
 ```
 
-Remove `--preview` to write the specification. `--expect-text` matches literal
-output, `--expect-regex` matches a pattern, and `--expect-from-file` reads an
-independent exact reference. `--expect-file` and `--reference-file` compare
-artifacts; use `--expect-prompt` to establish that the producer has finished
+Remove `--preview` from `command-add` to write the command definition. With the
+standard `vigilia/specifications` library, the result is:
+
+```text
+vigilia/specifications/basics/
+├── summary.yml
+└── command_definitions/
+    └── 100_greeting-is-hello.yml
+```
+
+A module creation by itself makes an empty `command_definitions/` directory. Add
+at least one command before sharing the module in Git, which does not track
+empty directories. Explicit `--file-structured` selects the same default; use
+`--standalone` (or the compatible `--no-file-structured`) for a single YAML file:
+
+```bash
+vigilia module-create compact 'Compact example' --standalone
+```
+
+Do not combine the format selectors. Existing modules retain their format;
+`command-add` and `command-update` discover either layout. For module creation,
+`--preview` and `--output-json` both preview without writing, and `--output-yaml`
+previews in YAML. For `command-add`, `--output-json` instead reports an applied
+change unless preview is also requested. `--test-prefix` applies only to
+file-structured modules.
+
+`--expect-text` searches literal output, `--expect-regex` matches a pattern,
+and `--expect-from-file` reads an independent exact reference. Exact assertions
+compare the entire remaining combined pseudo-terminal stream, not just stdout.
+`--expect-file` and `--reference-file` compare artifacts; use `--expect-prompt` to establish that the producer has finished
 writing. For an interactive dialogue, use `--template interactive`,
-`--expect-prompt`, `--send` (include the required line ending explicitly), and
+`--expect-prompt`, `--send` (Vigilia appends a newline), and
 an independent final read or exit expectation. Numerical, statistical and sweep
 patterns verify the exit status of an independently reviewed comparator or driver;
 they do not generate its scientific method. The Docker template assumes an existing
@@ -83,12 +121,22 @@ rather than changing an unchanged requirement. `command-update MODULE COMMAND
 --assertion N --expect-exact TEXT` proposes an explicit replacement, and
 `command-correct REPORT-DIRECTORY` proposes a correction of an unambiguous single
 read assertion in a file-structured module. Both require `--apply` to write.
+The repository automation configuration's legacy `test correct do_it` wrapper
+now invokes preview-only corrections; review and apply each intended change
+explicitly instead of expecting bulk updates.
 `vigilia author` prompts for one independent expectation; `--apply` writes.
 
 ```bash
-vigilia specification-validate path/to/basics.module.yml
-vigilia command-edit path/to/basics.module.yml
+vigilia specification-validate vigilia/specifications/basics/summary.yml
+vigilia command-edit vigilia/specifications/basics/command_definitions/100_greeting-is-hello.yml
+# Execute only after review; use a fresh report directory.
+vigilia --module basics/summary.yml --console-type linear --reporting-directory report-basics
 ```
+
+Validating a file-structured `summary.yml` includes its command definitions;
+validating or editing an individual command file checks that file. For a
+standalone module, pass its `.module.yml` path to both operations and use that
+identity with `--module`.
 
 The validator checks the declarative authoring profile without executing tests,
 converters or harnesses. Unknown extension fields are warnings by default and
@@ -107,11 +155,12 @@ itself is trusted: loading a configured Workflow project may execute plugin
 initialization even when a proposed procedure is not executed.
 
 A YAML-aware editor can associate the versioned [authoring schema](../reference/vigilia-authoring.schema.json)
-with selected declarative files. For example, with the VS Code YAML extension,
-use workspace settings (adjust the schema path for the checkout):
+with selected declarative files. Restrict the patterns to the specification
+library if the workspace also contains unrelated summary files. For example,
+with the VS Code YAML extension, use workspace settings (adjust the schema path for the checkout):
 
 ```json
-{"yaml.schemas":{"./docs/reference/vigilia-authoring.schema.json":["**/*.module.yml","**/command_definitions/*.yml"]}}
+{"yaml.schemas":{"./docs/reference/vigilia-authoring.schema.json":["**/*.module.yml","**/summary.yml","**/command_definitions/*.yml"]}}
 ```
 
 This common subset intentionally excludes some advanced native constructs. Use
@@ -122,7 +171,10 @@ another source format. No browser frontend is implemented here.
 
 ## Optional AI authoring
 
-Use `OPENAI_API_KEY` (Workflow also supports its existing volatile token store).
+Use `OPENAI_API_KEY` (Workflow also supports its existing volatile token store,
+which takes precedence when present). Run the commands in the configured project
+and library used above, choose an unused operation name and supply an existing
+reviewed requirements file.
 The shared OpenAI client proposes structured data, and the same offline generators
 produce the preview. Neither AI command executes generated knowledge or writes it.
 Only explicitly selected files and task metadata are sent to the service; inspect
@@ -130,7 +182,7 @@ files and prompts for secrets. Workflow includes target and role names, not thei
 configuration values. The client asks the service not to store the response.
 
 ```bash
-demo-workflow builtin workflow_generate build kernel -- \
+demo-workflow builtin workflow_generate build kernel_ai -- \
     --prompt 'Propose a kernel build procedure' --context README.md
 vigilia specification-generate basics --requirements requirements.md \
     --prompt 'Propose an independent greeting assertion'

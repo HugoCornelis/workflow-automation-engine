@@ -10,6 +10,22 @@ A specification can describe an exact output, a pattern, an interactive protocol
 
 Run the marked exercises with the [tutorial runner](README.md#run-the-examples). Here the product is a small interactive shell program and two other deterministic commands. The YAML library specifies their behavior. The specifications, configuration and
 any reference artifacts can be shared as a Git repository and reviewed together.
+This exercise writes a compact standalone YAML module explicitly to teach the
+native language. New modules created by `vigilia module-create` instead use
+file-structured YAML by default. In a separate configured library, try the
+following optional authoring exercise:
+
+```bash
+vigilia module-create readiness 'Readiness contract'
+vigilia command-add readiness --command 'printf ready' --description 'Reports readiness' \
+    --expect-exact ready --expect-exit-code 0 --preview
+```
+
+Review the proposed command definition before removing `--preview` to write it.
+Then validate `vigilia/specifications/readiness/summary.yml` (adjust for a custom
+library path) with `vigilia specification-validate`. Use `--standalone` at module
+creation to generate a single YAML file instead. See
+[knowledge authoring](../user-guide/knowledge-authoring.md) for more patterns.
 
 <!-- workflow: id=product tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash

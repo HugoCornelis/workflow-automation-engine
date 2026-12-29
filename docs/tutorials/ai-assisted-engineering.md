@@ -61,7 +61,29 @@ vigilia-validate-junit report-pass/junit.xml
 ```
 <!-- workflow: end -->
 
-## 2. Query existing knowledge with the implemented builtins
+## 2. Generate native source proposals with the implemented authoring commands
+
+The optional native AI interfaces produce JSON source-change proposals using
+the same generators as offline authoring. They do not execute or write the
+proposed workflow or test. For example, after the marked exercise, in the same
+retained configuration and with an approved requirements file:
+
+```bash
+wv-review-workflow builtin workflow_generate build record -- \
+    --prompt 'Propose a procedure recording the reviewed build mode' --context mode.txt
+vigilia specification-generate mode --requirements requirements.md \
+    --prompt 'Propose an independent assertion for the required mode'
+```
+
+These are live API requests, not part of regression tests. Create or select an
+independently reviewed `requirements.md` first; observed artifacts are context,
+not acceptance criteria. Inspect every proposed change and any unresolved
+requirements. Accept only by explicitly reproducing the reviewed values through
+the offline authoring interface or editing the source. See
+[knowledge authoring](../user-guide/knowledge-authoring.md) for the trust
+boundary and credential setup.
+
+## 3. Query existing knowledge with the implemented builtins
 
 The following examples are optional and **not executed in regression tests**. From your own installed project, use its launcher to generate/query its manual; from the repository root, query the existing builtin manual:
 
@@ -75,6 +97,14 @@ The first command requires the PDF-generation dependencies; both use an external
 
 For product knowledge, supply an existing approved Vigilia-generated PDF to `ai_document_query`. For diagnosis, give an assistant a bounded, reviewed excerpt of native evidence or the project CI `diagnose` output. Verify the proposed diagnosis against source and actual test results. There is no general builtin that automatically installs generated plugins, queries every repository artifact, or approves evidence; see the [implemented versus proposed interfaces](../workflow-ai-queries-and-builtins.md).
 
-## 3. Make the knowledge executable and reviewable
+## 4. Make the knowledge executable and reviewable
 
-Add reviewed examples as named [document workflows](../document-workflows.md), use `workflow_validate` to check the markers and shell syntax, and add independent assertions to the product library. A syntax check is not a security review. A passing test is not a proof of complete coverage or authorization.
+Add reviewed examples as named [document workflows](../document-workflows.md).
+Use `automation-workflow documentation workflow_validate DOCUMENT.md` to check
+the markers and shell syntax (with the repository automation configuration
+installed), or the [document processor](../document-workflows.md#operations).
+The separate `builtin workflow_validate` checks workflow implementation sources,
+and `vigilia specification-validate` checks declarative test sources. Review the
+proposals and add independent assertions to the product library. A syntax check
+is not a security review. A passing test is not a proof of complete coverage
+or authorization.
