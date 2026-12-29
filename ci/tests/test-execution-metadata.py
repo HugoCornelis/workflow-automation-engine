@@ -108,14 +108,16 @@ class ExecutionTests(unittest.TestCase):
                 with self.subTest(build=build, focused=focused):
                     selection = dict(fixture()['selection'], build=build, focused=focused)
                     plan = m.stage_plan(build, focused)
-                    self.assertEqual(len(plan), 37)
-                    self.assertEqual(len({s[0] for s in plan}), 37)
+                    self.assertEqual(len(plan), 38)
+                    self.assertEqual(len({s[0] for s in plan}), 38)
                     data = m.new_record(SHA, 'local', 'explicit', selection, plan)
                     names = []
                     while dispatch := m.next_stage(data, '/tmp/report with spaces', True):
                         group, name, *argv = dispatch
                         names.append(name)
                         self.assertIn(group, ('preliminary', 'gate', 'report'))
+                        if name == 'markdown-view-regression':
+                            self.assertEqual(argv, ['python3', 'ci/tests/test-markdown-view.py'])
                         if name == 'install':
                             self.assertEqual(argv, ['sudo', '-n', 'env', 'CPAN_INSTALL_STRICT_TESTS=1', 'make', 'install'])
                         if name == 'validate-report':
@@ -127,7 +129,7 @@ class ExecutionTests(unittest.TestCase):
                             m.next_stage(data, '/tmp/report')
                         m.finish(data, name, 0)
                     self.assertEqual(names, [s[0] for s in plan if s[1]])
-                    self.assertEqual(len(names), 10 + 5 * build + 22 * (not focused))
+                    self.assertEqual(len(names), 10 + 5 * build + 23 * (not focused))
                     m.finalize(data, 0)
                     with self.assertRaisesRegex(ValueError, 'already finalized'):
                         m.next_stage(data, '/tmp/report')
@@ -169,7 +171,7 @@ class ExecutionTests(unittest.TestCase):
                         self.assertIn({'stage': name, 'condition': 'passed'}, by_name['make-check'][3])
                     else:
                         self.assertEqual(native[3], [])
-                self.assertEqual(len(definitions), 37)
+                self.assertEqual(len(definitions), 38)
 
     def test_native_preliminary_failure_policy(self):
         for continuation in (False, True):

@@ -157,24 +157,144 @@ Note: This command converts the regression test specifications first to latex, t
 }
 
 
+# Only supplied layout options are forwarded: otherwise Pandoc retains its
+# normal defaults and document-level YAML metadata.
 sub markdown_view
 {
-    my $arguments = shift || [];
+    my $arguments = [ @{ shift || [] } ];
 
-    my $filename = $arguments->[0] || "Some-dummy-file";
+    my ($margin, $paper_size, $font_size, $line_spacing, $pdf_engine, $output);
+    my (@geometry, $toc, $number_sections, $no_view);
 
-    my $commands
-	= [
-	   "pandoc $filename --output /tmp/document.pdf && okular /tmp/document.pdf",
-	  ];
+    require Getopt::Long;
+    my $parser = Getopt::Long::Parser->new(config => [qw(default no_auto_abbrev no_ignore_case permute)]);
 
-    execute_shell_command_array($commands);
+    $parser->getoptionsfromarray
+        (
+         $arguments,
+         'margin=s' => \$margin,
+         'geometry=s@' => \@geometry,
+         'paper-size=s' => \$paper_size,
+         'font-size=s' => \$font_size,
+         'line-spacing=s' => \$line_spacing,
+         'pdf-engine=s' => \$pdf_engine,
+         'toc' => \$toc,
+         'number-sections' => \$number_sections,
+         'output|o=s' => \$output,
+         'no-view' => \$no_view,
+        ) or die "markdown view: Invalid options; see markdown view --help.\n";
+
+    die "markdown view: Exactly one Markdown filename is required.\n"
+        unless @$arguments == 1 && length $arguments->[0];
+
+    die "markdown view: --margin and --geometry cannot be combined.\n"
+        if defined $margin && @geometry;
+
+    die "markdown view: --margin requires a non-negative length with units (e.g. 1.5cm).\n"
+        if defined $margin && $margin !~ /\A(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:mm|cm|in|pt|bp|pc|dd|cc|sp|em|ex)\z/;
+
+    die "markdown view: --geometry requires a non-empty value.\n"
+        if grep { !length } @geometry;
+
+    die "markdown view: --paper-size requires a non-empty paper size.\n"
+        if defined $paper_size && !length $paper_size;
+
+    die "markdown view: --font-size requires a positive size in pt (e.g. 10pt).\n"
+        if defined $font_size && ($font_size !~ /\A([0-9]+(?:\.[0-9]+)?)pt\z/ || $1 <= 0);
+
+    die "markdown view: --line-spacing requires a positive number (e.g. 1.0).\n"
+        if defined $line_spacing && ($line_spacing !~ /\A(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)\z/ || $line_spacing <= 0);
+
+    die "markdown view: --pdf-engine must be pdflatex, xelatex or lualatex.\n"
+        if defined $pdf_engine && $pdf_engine !~ /\A(?:pdflatex|xelatex|lualatex)\z/;
+
+    die "markdown view: --output requires a PDF filename ending in .pdf.\n"
+        if defined $output && $output !~ /\.pdf\z/i;
+
+    die "markdown view: --no-view requires --output FILE.pdf.\n"
+        if $no_view && !defined $output;
+
+    my $filename = $arguments->[0];
+    # A literal path starting with '-' must not be interpreted as an option
+    # (or as Pandoc's special stdin filename '-').
+    $filename = "./$filename" if $filename =~ /^-/;
+
+    my @pandoc = ('pandoc');
+    push @geometry, "margin=$margin" if defined $margin;
+    push @pandoc, map { ('-V', "geometry:$_") } @geometry;
+    push @pandoc, '-V', "papersize:$paper_size" if defined $paper_size;
+    push @pandoc, '-V', "fontsize:$font_size" if defined $font_size;
+    push @pandoc, '-V', "linestretch:$line_spacing" if defined $line_spacing;
+    push @pandoc, "--pdf-engine=$pdf_engine" if defined $pdf_engine;
+    push @pandoc, '--toc' if $toc;
+    push @pandoc, '--number-sections' if $number_sections;
+
+    my $pandoc = join ' ', map { _shell_quote($_) } @pandoc;
+    my $input = _shell_quote($filename);
+    my $command;
+
+    if (defined $output)
+    {
+        $output = "./$output" if $output =~ /^-/;
+        my $pdf = _shell_quote($output);
+        $command = "$pandoc --output $pdf -- $input";
+        $command .= " && okular $pdf" unless $no_view;
+    }
+    else
+    {
+        # Allocate at execution time, not while planning or dry-running.
+        # Keep the PDF available after Okular returns (it may reuse a running
+        # viewer). Never share a predictable /tmp/document.pdf between runs.
+        $command = 'pdf_directory=$(mktemp -d "${TMPDIR:-/tmp}/workflow-markdown.XXXXXXXX")'
+            . ' && pdf="$pdf_directory/document.pdf"'
+            . " && $pandoc" . ' --output "$pdf" -- ' . $input
+            . ' && printf "PDF: %s\\n" "$pdf" && okular "$pdf"';
+    }
+
+    return execute_shell_command_array([ $command ]);
 }
 
 
 sub markdown_view_completions
 {
-    return _completor_filetype_markdown(@_);
+    my ($operation_name, $arguments, $analysis) = @_;
+    $arguments ||= [];
+    $analysis ||= {};
+    my @operation_path = split /\s+/, $operation_name;
+    my $index = $#$arguments;
+    my $partial = defined $analysis->{string_before_point}
+        ? $analysis->{string_before_point} !~ /\s\z/
+        : @$arguments > @operation_path;
+    if (defined $analysis->{bash}->{comp_cword} && $analysis->{bash}->{comp_cword} > 0)
+    {
+        $index = $analysis->{bash}->{comp_cword} - 1;
+        $partial = exists $arguments->[$index];
+    }
+    my $current_word = $partial ? ($arguments->[$index] // '') : '';
+    my $expander_analysis = { %$analysis };
+    $expander_analysis->{string_before_point} //= $partial ? 'x' : ' ';
+
+    return _completor_generic_expander
+        (
+         analysis => $expander_analysis,
+         complete_arguments_array => $arguments,
+         operation_path => \@operation_path,
+         option_descriptions => {
+             '--margin' => 'uniform page margin',
+             '--geometry' => 'LaTeX geometry option',
+             '--paper-size' => 'paper size',
+             '--font-size' => 'base font size',
+             '--line-spacing' => 'line spacing multiplier',
+             '--pdf-engine' => 'LaTeX PDF engine',
+             '--toc' => 'table of contents',
+             '--number-sections' => 'number headings',
+             '--output' => 'output PDF filename',
+             '--no-view' => 'do not open Okular',
+         },
+         positional_arguments => [
+             { completions => _completor_filename_extension_completions($current_word, '.md') },
+         ],
+        );
 }
 
 
@@ -182,15 +302,50 @@ sub markdown_view_help
 {
     my $command = shift;
 
-    return "$command: A pandoc based markdow viewer that comes with no complicated installation instructions.
+    return "$command: Convert a Markdown document to PDF using Pandoc and LaTeX, and optionally open it in Okular.
 
-This depends on the availability of 'pandoc' and 'Latex' which are available for all major Linux distributions.
+Synopsis:
+~~~~~~~~~
 
-Arguments:
-~~~~~~~~~~
+    $command FILE.md
+    $command FILE.md -- [OPTIONS]
+    $command -- [OPTIONS] FILE.md
 
-ARGV[0]: A markdown file.
+Options (after the workflow option separator --):
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+    --margin LENGTH        Uniform margin on all sides, e.g. 1.5cm or 0.6in.
+    --geometry OPTION      LaTeX geometry option, repeatable, e.g. top=1cm,
+                           bottom=2cm, left=1.5cm, right=1.5cm or landscape.
+                           Cannot be combined with --margin.
+    --paper-size SIZE      Paper size, e.g. a4, a5 or letter.
+    --font-size SIZE       Base font size, e.g. 10pt, 11pt or 12pt;
+                           supported sizes depend on the LaTeX document class.
+    --line-spacing FACTOR  Line spacing multiplier, e.g. 1.0 or 1.2.
+    --pdf-engine ENGINE    pdflatex, xelatex or lualatex (must be installed).
+    --toc                  Include a table of contents.
+    --number-sections      Number section headings.
+    --output FILE.pdf, -o FILE.pdf
+                           Write the PDF to this path (may replace an existing PDF).
+    --no-view              Do not open Okular; requires --output FILE.pdf.
+
+Examples:
+~~~~~~~~~
+
+    $command document.md -- --margin 1.5cm --paper-size a4 --font-size 10pt
+    $command document.md -- --geometry top=1cm --geometry bottom=2cm --geometry left=1.5cm --geometry right=1.5cm
+    $command document.md -- --pdf-engine xelatex --output document.pdf --no-view
+
+Notes:
+~~~~~~
+
+    Unspecified layout options retain Pandoc's defaults or the document's YAML
+    metadata. Explicit layout options override corresponding metadata. Without
+    --output, the PDF is retained in a private temporary directory and its path
+    is printed before opening Okular. Remove that directory when no longer needed.
+    Pandoc and the selected LaTeX engine are required; Okular is only needed
+    when viewing the PDF. Use the workflow's --dry-run before the separator
+    to inspect the scheduled operation without generating a PDF.
 ";
 }
 

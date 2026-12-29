@@ -14,6 +14,7 @@ From the checkout, with Python 3, Perl and Bash installed:
 ```bash
 git diff --check
 python3 ci/tests/test-documentation.py
+python3 ci/tests/test-markdown-view.py
 python3 ci/tests/test-document-workflows.py AdapterTests
 python3 ci/tests/test-technical-tutorials.py --validate-only
 python3 ci/check-documentation.py validate --source-only
@@ -22,7 +23,14 @@ python3 ci/check-documentation.py validate --source-only
 The check validates ordinary local inline Markdown links and headings,
 README reachability, explicit distribution coverage and Bash syntax of marked
 documents. It does not check external websites, reference-style or HTML
-links, rendering of arbitrary documents or runtime semantics.
+links, rendering of arbitrary documents or runtime semantics. The Markdown
+viewer test checks scheduled arguments and viewer behavior with test doubles.
+With Pandoc, LaTeX and Poppler installed, additionally verify actual pagination
+and paper size using:
+
+```bash
+WV_MARKDOWN_REAL_PDF=1 python3 ci/tests/test-markdown-view.py
+```
 
 Install the optional documentation tooling on Ubuntu/Debian if necessary:
 

@@ -40,6 +40,45 @@ a copyable shell command; use interactions for additional detail. A plugin
 must respect the execution mode; review unfamiliar project code first.
 With Bash completion installed, use Tab to discover targets and operations.
 
+### View and export Markdown documents
+
+The repository's `automation-workflow` configuration includes a Pandoc-based
+PDF viewer. After installing the [automation configuration](../installation.md#install-the-repository-automation-configuration),
+use `markdown view` for a local Markdown file:
+
+```bash
+automation-workflow markdown view document.md
+automation-workflow markdown view document.md -- \
+    --margin 1.5cm --paper-size a4 --font-size 10pt --line-spacing 1.0
+```
+
+The first invocation uses Pandoc's defaults or the document's YAML metadata.
+The second explicitly overrides the corresponding settings. To set individual
+margins, replace `--margin` with repeatable `--geometry` options:
+
+```bash
+automation-workflow markdown view document.md -- \
+    --geometry top=1cm --geometry bottom=2cm \
+    --geometry left=1.5cm --geometry right=1.5cm
+```
+
+For publication or automated generation, specify a PDF filename and optionally
+suppress the viewer. This example selects XeLaTeX, which is useful when the
+source contains Unicode characters:
+
+```bash
+automation-workflow markdown view document.md -- \
+    --pdf-engine xelatex --toc --number-sections \
+    --output document.pdf --no-view
+```
+
+Pandoc and a compatible LaTeX installation are required; Okular is only needed
+for viewing. Without `--output`, the workflow retains the PDF in a unique
+private temporary directory and prints its path. Delete the directory when it
+is no longer needed. With `--output`, an existing PDF may be replaced.
+See `automation-workflow markdown view --help` for the complete option list.
+Use `--dry-run` before the option separator to inspect the scheduled command.
+
 ## 2. Create and run your own local project
 
 Use a fresh directory and a project name not already installed in your account.
