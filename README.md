@@ -6,7 +6,7 @@
 `vigilia` captures **product knowledge** in executable test specifications that document and verify the expected behavior of software and hardware systems.
 Together, they provide executable engineering knowledge bases that can be shared as Git repositories, reviewed and evolved collaboratively, and developed, queried and extended with AI assistance without requiring AI for execution or verification.
 
-**New to the tools?** Start with the [documentation index](docs/README.md), the [Workflow user guide](docs/user-guide/workflow.md) or the [Vigilia user guide](docs/user-guide/vigilia.md).
+**New to the tools?** Start with the [recommended learning paths](docs/README.md#choose-a-learning-path), the [Workflow user guide](docs/user-guide/workflow.md) or the [Vigilia user guide](docs/user-guide/vigilia.md).
 
 ## Applications
 
