@@ -67,6 +67,34 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(target.read_text(), 'original')
 
 
+class ValidationTests(unittest.TestCase):
+    def test_syntax_is_nonexecuting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'marker'
+            code = ('use Neurospaces::KnowledgeAuthoring; my $a=decode_json(do {local $/; <STDIN>}); '
+                    'print encode_json(Neurospaces::KnowledgeAuthoring::syntax_check(@$a));')
+            env = dict(__import__('os').environ, PERL5LIB=str(ROOT / 'perl'))
+            for kind, text, expected in [('python', f'open({str(marker)!r}, "w")', None),
+                                        ('shell', f'touch {marker}', None),
+                                        ('perl', f'BEGIN {{open my $f, ">", "{marker}"}}', 'warning'),
+                                        ('python', 'def broken(', 'error'), ('shell', 'if true; then', 'error')]:
+                result = subprocess.run(['perl', '-MJSON::PP', '-e', code], input=json.dumps([kind, text]),
+                                        text=True, capture_output=True, check=True, env=env)
+                data = json.loads(result.stdout)
+                self.assertEqual(data['severity'] if data else None, expected)
+                self.assertFalse(marker.exists())
+
+    def test_declarative_structure_and_errors(self):
+        code = ('use lib "perl"; use Neurospaces::Tester::Authoring; '
+                'my $a=decode_json(do {local $/; <STDIN>}); my @issues; '
+                'Neurospaces::Tester::Authoring::validate_command($a, "spec", \@issues, 1); print encode_json(\@issues);')
+        valid = dict(command='false', description='Failure expected', command_tests=[dict(description='check', read={'exact': '---'}, exit_code=1, requirements=['REQ-1'])])
+        self.assertEqual(json.loads(perl(code, valid)), [])
+        valid['command_tests'][0].update(exit_code=256, expected_exit_code=1, requirements=['1-REQ', 'REQ-1', 'REQ-1'])
+        issues = json.loads(perl(code, valid))
+        self.assertEqual({i['path'].rsplit('/', 1)[-1] for i in issues}, {'exit_code', 'expected_exit_code', 'requirements'})
+
+
 YAML_AVAILABLE = subprocess.run(['perl', '-MYAML::PP', '-e', '1'], capture_output=True).returncode == 0
 
 

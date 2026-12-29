@@ -85,6 +85,35 @@ sub _write {
     die $error unless $ok;
 }
 
+# Static syntax checks use temporary source files and argument vectors. Perl
+# compile-time hooks can execute arbitrary code; only run them by explicit opt-in.
+sub syntax_check {
+    my ($type, $text, $trusted_perl) = @_;
+    return {severity => 'warning', message => 'Perl compile-time code not loaded; use --trusted-perl to enable'}
+        if $type eq 'perl' && !$trusted_perl;
+    my ($fh, $file) = tempfile('authoring-syntax-XXXXXX', TMPDIR => 1, UNLINK => 1);
+    binmode $fh, ':raw';
+    print {$fh} $text or die "Write syntax fixture: $!\n";
+    close $fh or die "Close syntax fixture: $!\n";
+    my @command = $type eq 'python' ? ('python3', '-I', '-S', '-c',
+        'import sys; compile(open(sys.argv[1], "rb").read(), "<workflow>", "exec")', $file) :
+        $type eq 'shell' ? ('bash', '--noprofile', '--norc', '-n', $file) :
+        $type eq 'perl' ? ($^X, '-c', $file) : die "Unknown source type: $type\n";
+    require IPC::Open3;
+    my ($log, $logfile) = tempfile('authoring-diagnostics-XXXXXX', TMPDIR => 1, UNLINK => 1);
+    my $fd = fileno($log);
+    local $ENV{BASH_ENV}; delete $ENV{BASH_ENV};
+    local $ENV{ENV}; delete $ENV{ENV};
+    my $pid = IPC::Open3::open3(undef, ">&$fd", ">&$fd", @command);
+    waitpid($pid, 0);
+    my $status = $?;
+    seek($log, 0, 0) or die "Read syntax diagnostics: $!\n";
+    local $/;
+    my $message = <$log> // '';
+    $message =~ s/\Q$file\E/<source>/g;
+    return $status ? {severity => 'error', message => $message || "Syntax check failed: $status"} : undef;
+}
+
 sub apply_plan {
     my ($plan) = @_;
     my %paths;

@@ -44,4 +44,5 @@ command_tests:
     - workflow builtin workflow_filenames_known
     - workflow builtin workflow_import
     - workflow builtin workflow_locate
+    - workflow builtin workflow_validate
 description: default builtin workflows

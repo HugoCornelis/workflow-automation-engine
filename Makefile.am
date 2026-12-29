@@ -61,6 +61,7 @@ endif
 # system colour directories. The native workflow engine reads project copies.
 EXTRA_DIST = \
 	ci/tests/test-knowledge-authoring.py \
+	docs/reference/vigilia-authoring.schema.json \
 	ci/preliminary-specifications/knowledge-authoring-regression.module.yml \
 	.gitattributes \
 	vigilia.config \

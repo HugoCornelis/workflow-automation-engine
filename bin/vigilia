@@ -1019,7 +1019,7 @@ return \$config;
     {
 	my $module_harness_command = "module-create";
 
-	my $module_arguments = [ $test_module_name, ];
+	my $module_arguments = [ $test_module_name, "Initial test module for $package_name", ];
 
 	$global_command_line_configuration->command_line_application_initialize($module_harness_command, $module_arguments);
 
@@ -1105,23 +1105,27 @@ my %authoring_description = (
     'command-update' => 'Propose or apply an explicit replacement of one read assertion.',
     'command-correct' => 'Propose an expected-output change from an existing error report.',
     'module-create' => 'Create a new module with the given name.',
+    'specification-validate' => 'Validate declarative YAML sources without executing tests.',
 );
 my %authoring_usage = (
     'command-add' => "Options:\n    --command COMMAND --description TEXT  Alternative to positional command and description.\n    --expect-text TEXT, --command-output TEXT  Literal output expectation.\n    --expect-exact TEXT  Complete remaining output.\n    --expect-regex REGEX  Pattern expectation.\n    --expect-from-file FILE  Independent exact reference.\n    --expect-file FILE --reference-file FILE  Artifact comparison.\n    --expect-exit-code N  Expected exit status (0..255).\n    --timeout N, --tag TAG, --requirement ID  Assertion metadata.\n    --capture --preview  Observe local stdout and propose a candidate (never write).\n    --test-prefix N, --command-comment TEXT, --test-comment TEXT  Source metadata.\n    --preview, --output-stdout  Print JSON change plan without writing.\n    --output-json  Print applied change plan.\n    --help  Show this help message.\n",
     'command-update' => "Options:\n    --assertion N  One-based assertion index (default 1).\n    --expect-text TEXT, --command-output TEXT, --expect-exact TEXT, --expect-regex REGEX  Replacement.\n    --apply  Apply the reviewed replacement (default preview).\n    --output-json  Print JSON change plan.\n    --help  Show this help message.\n",
     'command-correct' => "Options:\n    --apply  Apply the proposed literal/exact correction (default preview).\n    --convert-seen-0d-0a-to-0a-newlines  Normalize observed line endings (default on).\n    --output-json  Print JSON change plan.\n    --help  Show this help message.\n",
+    'specification-validate' => "Options:\n    --strict  Treat unsupported extension fields as errors.\n    --output-json  Print structured diagnostics (default).\n    --help  Show this help message.\n",
     'module-create' => "Options:\n    --file-structured  Create summary.yml and command_definitions (default standalone).\n    --comment TEXT  Module comment.\n    --preview, --output-json  Preview the source change plan (JSON).\n    --output-yaml  Preview the source change plan (YAML).\n    --help  Show this help message.\n",
 );
 my %authoring_synopsis = (
     'command-add' => "<module-name> <command-name> <'command-test-description'>",
     'command-update' => "<module-name> <command-name>",
     'command-correct' => '<error-report-directory>',
+    'specification-validate' => '<source.yml> [<source.yml> ...]',
     'module-create' => '<module-name> <module-description> [<explanation>] [<purpose>]',
 );
 my %authoring_options = (
     'command-add' => [qw(command=s description=s expect-text=s command-output=s expect-exact=s expect-regex=s expect-from-file=s expect-file=s reference-file=s expect-exit-code=i timeout=s tag=s@ requirement=s@ capture! test-prefix=s command-comment=s test-comment=s preview! output-stdout! output-json! output-yaml! convert-seen-0d-0a-to-0a-newlines! yaml-work-around! command-prefix=s)],
     'command-update' => [qw(assertion=i expect-text=s command-output=s expect-exact=s expect-regex=s apply! output-json! output-yaml! preview!)],
     'command-correct' => [qw(apply! output-json! output-stdout! preview! convert-seen-0d-0a-to-0a-newlines! yaml-work-around!)],
+    'specification-validate' => [qw(strict! output-json!)],
     'module-create' => [qw(file-structured! comment=s preview! output-json! output-yaml!)],
 );
 for my $name (sort keys %authoring_description) {
@@ -1132,7 +1136,7 @@ for my $name (sort keys %authoring_description) {
     }
     $global_command_line_configuration->{command_configuration}->{known_commands}->{$name} = {
         description => $authoring_description{$name}, executor => 'main::harness_knowledge_authoring',
-        authoring => 1, help => {synopsis => "$0 $name <options> $authoring_synopsis{$name}", usage => $authoring_usage{$name}},
+        authoring => 1, ($name eq 'specification-validate' ? (skip_configuration => 1) : ()), help => {synopsis => "$0 $name <options> $authoring_synopsis{$name}", usage => $authoring_usage{$name}},
         options => \%options,
     };
 }
@@ -1143,6 +1147,13 @@ sub harness_knowledge_authoring
     require Neurospaces::Tester::Authoring;
     require Neurospaces::KnowledgeAuthoring;
     my %o = map { my $key = $_; $key =~ s/[=].*|!\z//; ($key => ref $definition->{options}{$_} eq 'ARRAY' ? $definition->{options}{$_} : ${$definition->{options}{$_}}) } keys %{$definition->{options}};
+    if ($operation eq 'specification-validate') {
+        die "Supply one or more YAML source paths\n" unless @$args;
+        my @issues = map { @{Neurospaces::Tester::Authoring::validate_file($_, $o{strict})} } @$args;
+        print JSON::PP->new->canonical->ascii->pretty->encode({version => 1, diagnostics => \@issues});
+        die "Specification validation failed\n" if grep { $_->{severity} eq 'error' } @issues;
+        return '';
+    }
     my $root = $global_config->{tests_directory};
     my $plan;
     my $preview = $o{preview} || $o{'output-stdout'} || $o{'output-yaml'};

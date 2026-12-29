@@ -3,15 +3,15 @@ package Neurospaces::Tester::Authoring;
 use strict;
 use warnings;
 use Neurospaces::KnowledgeAuthoring ();
-use YAML::PP ();
 use File::Basename qw(dirname);
 use Encode qw(encode decode FB_CROAK);
 
 sub _read { Neurospaces::KnowledgeAuthoring::read_text($_[0]) }
 sub _path { Neurospaces::KnowledgeAuthoring::source_path(@_) }
-sub _yaml { encode('UTF-8', YAML::PP::Dump($_[0])) }
+sub _yaml { require YAML::PP; encode('UTF-8', YAML::PP::Dump($_[0])) }
 sub load_mapping {
     my ($path) = @_;
+    require YAML::PP;
     my $value = YAML::PP::Load(decode('UTF-8', _read($path), FB_CROAK));
     die "$path: expected a YAML mapping\n" unless ref $value eq 'HASH';
     return $value;
@@ -72,7 +72,7 @@ sub build_command {
     if ($o->{requirements} && @{$o->{requirements}}) {
         my %seen;
         for (@{$o->{requirements}}) {
-            die "Invalid or duplicate requirement: $_\n" unless /\A[A-Z0-9]+(?:[-._][A-Z0-9]+)+\z/ && !$seen{$_}++;
+            die "Invalid or duplicate requirement: $_\n" unless /\A[A-Z][A-Z0-9]*(?:[-._][A-Z0-9]+)+\z/ && !$seen{$_}++;
         }
         $test->{requirements} = $o->{requirements};
     }
@@ -135,4 +135,106 @@ sub update_plan {
     $test->{read} = $new_read;
     return [{path => $file, before => _read($file), after => _yaml($document)}];
 }
+# Native structural validation covers the declarative authoring profile.
+# Extension fields are warnings by default, errors in strict mode. No test
+# commands, converters, harnesses, Perl modules or references are executed.
+my %known = (
+    module => {map {$_ => 1} qw(name description documentation comment command_definitions tags harnessing numerical_compare disabled disable error parameters domains)},
+    command => {map {$_ => 1} qw(command arguments description comment command_tests tags command_user class numerical_compare harnessing disabled disable error parameters domains)},
+    test => {map {$_ => 1} qw(description read write wait timeout exit_code tester white_space tags disabled disable error requirements conversion figure comment numerical_compare)},
+);
+sub _issue {
+    my ($issues, $path, $message, $severity) = @_;
+    push @$issues, {path => $path, message => $message, severity => $severity || 'error'};
+}
+sub _fields {
+    my ($object, $kind, $path, $issues, $strict) = @_;
+    if (ref $object ne 'HASH') { _issue($issues, $path, 'Expected a mapping'); return 0; }
+    for my $field (sort keys %$object) {
+        _issue($issues, "$path/$field", "Unknown $kind field: $field", $strict ? 'error' : 'warning') unless $known{$kind}{$field};
+    }
+    for my $key (qw(description comment)) {
+        _issue($issues, "$path/$key", 'Expected text') if exists $object->{$key} && (!defined $object->{$key} || ref $object->{$key});
+    }
+    if (exists $object->{tags}) {
+        _issue($issues, "$path/tags", 'Expected an array of nonempty text tags') unless ref $object->{tags} eq 'ARRAY' && !grep { !defined $_ || ref $_ || !length $_ } @{$object->{tags}};
+    }
+    return 1;
+}
+sub _validate_test {
+    my ($test, $path, $issues, $strict, $last) = @_;
+    return unless _fields($test, 'test', $path, $issues, $strict);
+    if (!grep { exists $test->{$_} } qw(read write wait exit_code tester conversion disabled disable error)) {
+        _issue($issues, $path, 'No assertion or interaction declared');
+    }
+    if (exists $test->{exit_code}) {
+        my $n = $test->{exit_code};
+        _issue($issues, "$path/exit_code", 'Expected an integer from 0 to 255') unless defined $n && !ref $n && $n =~ /\A[0-9]+\z/ && $n <= 255;
+        _issue($issues, "$path/exit_code", 'Exit assertion should terminate the command lifecycle', 'warning') unless $last;
+    }
+    for my $field (qw(timeout wait)) {
+        next unless exists $test->{$field};
+        my $n = $test->{$field};
+        _issue($issues, "$path/$field", 'Expected a nonnegative number') unless defined $n && !ref $n && $n =~ /\A[0-9]+(?:\.[0-9]+)?\z/;
+    }
+    if (exists $test->{requirements}) {
+        my $ids = $test->{requirements}; my %seen;
+        _issue($issues, "$path/requirements", 'Expected unique valid requirement IDs') unless ref $ids eq 'ARRAY' && !grep { !defined $_ || ref $_ || !/\A[A-Z][A-Z0-9]*(?:[-._][A-Z0-9]+)+\z/ || $seen{$_}++ } @$ids;
+    }
+    if (exists $test->{read}) {
+        my $r = $test->{read};
+        if (!defined $r) { _issue($issues, "$path/read", 'Expected an output assertion'); }
+        elsif (ref $r eq 'ARRAY') {
+            if (@$r == 2 && defined $r->[0] && $r->[0] eq '-re' && defined $r->[1] && !ref $r->[1]) {
+                eval { qr/$r->[1]/ }; _issue($issues, "$path/read", "Invalid regex: $@") if $@;
+            } else { _issue($issues, "$path/read", 'Legacy Expect argument array outside authoring profile', $strict ? 'error' : 'warning'); }
+        } elsif (ref $r eq 'HASH') {
+            if (exists $r->{exact}) {
+                _issue($issues, "$path/read/exact", 'Exact output must be scalar text and the only read key') unless defined $r->{exact} && !ref $r->{exact} && keys(%$r) == 1;
+                _issue($issues, "$path/read/exact", 'Exact output should terminate the command lifecycle', 'warning') unless $last;
+            } elsif (exists $r->{application_output_file}) {
+                _issue($issues, "$path/read", 'File comparison requires an application file and one independent reference') unless defined $r->{application_output_file} && !ref $r->{application_output_file} && (exists $r->{expected_output_file} xor exists $r->{expected_output});
+            } else { _issue($issues, "$path/read", 'Read mapping outside authoring profile', $strict ? 'error' : 'warning'); }
+        } elsif (ref $r) { _issue($issues, "$path/read", 'Unsupported output assertion type'); }
+    }
+}
+sub validate_command {
+    my ($command, $path, $issues, $strict) = @_;
+    return unless _fields($command, 'command', $path, $issues, $strict);
+    _issue($issues, "$path/command", 'Expected nonempty command text') unless defined $command->{command} && !ref $command->{command} && length $command->{command};
+    if (exists $command->{arguments}) {
+        _issue($issues, "$path/arguments", 'Expected an array of scalar arguments') unless ref $command->{arguments} eq 'ARRAY' && !grep { !defined $_ || ref $_ } @{$command->{arguments}};
+    }
+    my $tests = $command->{command_tests};
+    if (ref $tests ne 'ARRAY' || !@$tests) { _issue($issues, "$path/command_tests", 'Expected a nonempty assertion array'); return; }
+    for my $i (0 .. $#$tests) { _validate_test($tests->[$i], "$path/command_tests/$i", $issues, $strict, $i == $#$tests); }
+}
+sub validate_file {
+    my ($file, $strict) = @_;
+    my @issues;
+    eval {
+        die "Only declarative .yml sources can be statically validated\n" unless $file =~ /\.yml\z/;
+        my $value = load_mapping($file);
+        if ($file =~ /(?:\.module\.yml|\/summary\.yml|\Asummary\.yml)\z/) {
+            _fields($value, 'module', $file, \@issues, $strict);
+            _issue(\@issues, "$file/name", 'Expected nonempty module identity') unless defined $value->{name} && !ref $value->{name} && length $value->{name};
+            if ($file =~ /\.module\.yml\z/) {
+                my $commands = $value->{command_definitions};
+                if (ref $commands ne 'ARRAY') { _issue(\@issues, "$file/command_definitions", 'Expected an array'); }
+                else { for my $i (0 .. $#$commands) { validate_command($commands->[$i], "$file/command_definitions/$i", \@issues, $strict); } }
+            } else {
+                my $directory = dirname($file) . '/command_definitions';
+                die "Missing or unsafe command_definitions directory\n" unless -d $directory && !-l $directory;
+                opendir my $dh, $directory or die "Read $directory: $!\n";
+                for my $name (sort grep { /\.yml\z/ } readdir $dh) {
+                    push @issues, @{validate_file("$directory/$name", $strict)};
+                }
+                closedir $dh;
+            }
+        } else { validate_command($value, $file, \@issues, $strict); }
+        1;
+    } or _issue(\@issues, $file, $@ || 'Validation failed');
+    return \@issues;
+}
+
 1;

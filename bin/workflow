@@ -10051,6 +10051,82 @@ Configured tmux sessions are:
 }
 
 
+sub builtin_workflow_validate
+{
+    my $arguments = shift || [];
+    return '' unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    my ($trusted_perl, $output_json);
+    Getopt::Long::GetOptionsFromArray($arguments, 'trusted-perl!' => \$trusted_perl, 'output-json!' => \$output_json)
+        or die "Invalid workflow_validate options\n";
+    require Neurospaces::KnowledgeAuthoring;
+    my $field = $global_field_project_configuration;
+    my $root = $field->{sources_configuration_directory} or die "A project configuration is required\n";
+    my $project = $field->{field_project_name};
+    my @diagnostics;
+    my @files = @$arguments;
+    if (!@files) {
+        eval {
+            my $registry = Neurospaces::KnowledgeAuthoring::source_path($root, "$project-configuration-data/workflow_filenames.yml");
+            $registry = Neurospaces::KnowledgeAuthoring::source_path($root, "$project-configuration-data/command_filenames.yml") unless -f $registry;
+            my $data = YAML::PP::LoadFile($registry);
+            die "Invalid workflow filename registry\n" unless ref $data eq 'HASH';
+            my $names = $data->{workflow_filenames} // $data->{command_filenames};
+            die "Invalid workflow filename array\n" unless ref $names eq 'ARRAY';
+            my %seen;
+            for my $name (@$names) {
+                Neurospaces::KnowledgeAuthoring::relative_name($name);
+                push @diagnostics, {path => $name, severity => 'error', message => 'Duplicate registry entry'} if $seen{$name}++;
+                push @files, $name;
+            }
+            my $shell = main::operation_hash_shell_generate();
+            for my $name (sort keys %$shell) {
+                my ($target, $operation) = split / /, $name, 2;
+                push @files, "$project-commands-data/$target/$operation.sh";
+                push @diagnostics, {path => $name, severity => 'error', message => 'Unknown shell target'} unless exists $global_technical_project_configuration->{targets}{$target};
+            }
+            1;
+        } or push @diagnostics, {path => $root, severity => 'error', message => $@};
+        my $operations = main::operation_hash_typed_generate();
+        my $help = main::operation_hash_typed_generate('with help subs');
+        my $completion = main::operation_hash_typed_generate('with completion subs');
+        for my $operation (sort keys %$operations) {
+            next if $operation =~ /\Abuiltin / || $operations->{$operation}{type} ne 'sub';
+            push @diagnostics, {path => $operation, severity => 'warning', message => 'Missing help handler'} unless exists $help->{"${operation}_help"};
+            push @diagnostics, {path => $operation, severity => 'warning', message => 'Missing completion handler'} unless exists $completion->{"${operation}_completor"} || exists $completion->{"${operation}_completions"};
+        }
+    }
+    for my $name (@files) {
+        eval {
+            my $path = Neurospaces::KnowledgeAuthoring::source_path($root, $name);
+            my $text = Neurospaces::KnowledgeAuthoring::read_text($path);
+            my $type = $name =~ /\.py\z/ ? 'python' : $name =~ /\.pl\z/ ? 'perl' : $name =~ /\.sh\z/ ? 'shell' : die "Unsupported source suffix\n";
+            my $diagnostic = Neurospaces::KnowledgeAuthoring::syntax_check($type, $text, $trusted_perl);
+            push @diagnostics, {path => $name, %$diagnostic} if $diagnostic;
+            1;
+        } or push @diagnostics, {path => $name, severity => 'error', message => $@};
+    }
+    require JSON::PP;
+    print JSON::PP->new->canonical->ascii->pretty->encode({version => 1, diagnostics => \@diagnostics});
+    die "Workflow validation failed\n" if grep { $_->{severity} eq 'error' } @diagnostics;
+    return '';
+}
+
+sub builtin_workflow_validate_help
+{
+    my $command = shift;
+    return "$command: Validate registered workflow sources and discover missing help/completion handlers.
+
+    \`\`ARGV\`\`: Optional source-relative .py, .pl or .sh filenames.
+
+    \`\`--trusted-perl\`\`: Run Perl compile checks (may execute compile-time code).
+
+    \`\`--output-json\`\`: Print structured diagnostics (default).
+
+    A configured project is loaded normally; this is not a sandbox.
+    Python and Bash syntax checks do not execute the generated procedure.
+";
+}
+
 sub builtin_workflow_add
 {
     my $arguments = shift || [];
@@ -10100,6 +10176,7 @@ sub builtin_workflow_add
 
     my $error = '';
 
+    die "workflow_add expects TARGET OPERATION\n" unless @$arguments == 2;
     my $target = $arguments->[0] || '';
 
     if (not $error)
@@ -10135,6 +10212,10 @@ sub builtin_workflow_add
         $script = <STDIN> // '';
     }
     if (defined $script && !$option_sh) {
+        die "Only Bash scripts may be converted to a native scheduled command; use --sh for other interpreters\n"
+            if $script =~ /\A#![^\n]*\z/ || ($script =~ /\A#!([^\n]*)/ && $1 !~ m{(?:^|[ /])(?:bash|sh)(?:\s|$)});
+        my $diagnostic = Neurospaces::KnowledgeAuthoring::syntax_check('shell', $script);
+        die $diagnostic->{message} if $diagnostic;
         # One invocation preserves shell variables, pipelines and control flow.
         my $quoted = Neurospaces::KnowledgeAuthoring::shell_quote($script);
         $shell_commands = ["bash -c $quoted"];
@@ -10234,10 +10315,20 @@ sub builtin_workflow_add
     my $pathname = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, $filename);
     if ($option_sh) {
         die "Shell source already exists: $pathname\n" if -e $pathname;
-        die "Use an existing target shell directory: $pathname\n" unless -d File::Basename::dirname($pathname);
+
         my $body = defined $script ? $script : join("\n", @$shell_commands) . "\n";
         $body = "#!/bin/bash\n" . $body unless $body =~ /\A#!/;
-        my $plan = [{path => $pathname, after => $body, mode => 0755}];
+        # Only Bash/sh files are statically checked as shell syntax.
+        if ($body =~ m{\A#![^\n]*(?:/|\s)(?:bash|sh)(?:\s|$)}) {
+            my $diagnostic = Neurospaces::KnowledgeAuthoring::syntax_check('shell', $body);
+            die $diagnostic->{message} if $diagnostic;
+        }
+        my @directories;
+        my $parent = File::Basename::dirname($pathname);
+        my $data = File::Basename::dirname($parent);
+        push @directories, {path => $data, kind => 'directory'} unless -d $data;
+        push @directories, {path => $parent, kind => 'directory'} unless -d $parent;
+        my $plan = [@directories, {path => $pathname, after => $body, mode => 0755}];
         if (!$option_preview) { Neurospaces::KnowledgeAuthoring::apply_plan($plan); }
         print Neurospaces::KnowledgeAuthoring::plan_json($plan);
         return '';
@@ -10265,12 +10356,19 @@ sub builtin_workflow_add
     }
     $implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target_sub, $operation_sub, $option_description, $option_role);
     die $$implementation if ref $implementation;
-    my $plan = [{path => $pathname, before => $before, after => (defined $before ? "$before\n" : '') . $implementation}];
+    require Encode;
+    $implementation = Encode::encode('UTF-8', $implementation) if utf8::is_utf8($implementation);
+    my $after = (defined $before ? "$before\n" : '') . $implementation;
+    # Python compile is non-executing; generated Perl can be checked without
+    # loading an existing trusted plugin's compile-time hooks.
+    my $diagnostic = Neurospaces::KnowledgeAuthoring::syntax_check($file_type, $after, $create_file_type && $file_type eq 'perl');
+    die $diagnostic->{message} if $diagnostic && $diagnostic->{severity} eq 'error';
+    my $plan = [{path => $pathname, before => $before, after => $after}];
     if ($create_file_type) {
         my %names = map { $_ => 1 } (@$files, $filename);
         delete $registry->{command_filenames};
         $registry->{workflow_filenames} = [sort keys %names];
-        push @$plan, {path => $registry_path, before => $registry_before, after => YAML::PP::Dump($registry)};
+        push @$plan, {path => $registry_path, before => $registry_before, after => Encode::encode('UTF-8', YAML::PP::Dump($registry))};
     }
     if ($option_preview) {
         print Neurospaces::KnowledgeAuthoring::plan_json($plan);
