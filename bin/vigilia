@@ -651,6 +651,12 @@ commands:
 ";
 
 	my $known_commands = $command_configuration->{known_commands};
+	my $command_width = 21;
+	foreach my $known_command (keys %$known_commands)
+	{
+	    my $width = length($known_command) + 1;
+	    $command_width = $width if $width > $command_width;
+	}
 
 	foreach my $known_command (sort keys %$known_commands)
 	{
@@ -661,7 +667,7 @@ commands:
 		$command_help = $command_help->{description};
 	    }
 
-	    my $command_description = sprintf("    %-21s%-20s\n", $known_command, $command_help);
+	    my $command_description = sprintf("    %-*s%s\n", $command_width, $known_command, $command_help);
 
 	    $command_descriptions .= $command_description;
 	}

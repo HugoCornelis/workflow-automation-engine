@@ -16,25 +16,25 @@ command_tests:
       The default command is 'run-tests'.
       
       commands:
-          author               Interactively propose a test specification.
-          command-add          Add a command with explicit expected behaviour.
-          command-correct      Propose an expected-output change from an existing error report.
-          command-edit         Edit and validate a declarative specification file.
-          command-update       Propose or apply an explicit replacement of one read assertion.
-          configuration-create Create an initial test configuration with instructions how to expand it to a full test suite.
-          derive               Run a specification's conversion chain to derive artifacts and reference benchmarks.
-          help                 Show the help page. 
-          images-build         Build selected Docker harness images without running tests or starting containers.
-          module-create        Create a new module with the given name.
-          module-renumber      Renumber the command_definitions of the given module.
-          module-update        Update the given module with the given arguments and directives.
-          report-summaries     Report the summary filenames of the previously generated vigilia report.
-          run-tests            Run the tests, possibly with an executor that converts the tests rather than running them.
-          specification-generatePropose a specification from independent requirements using AI.
-          specification-validateValidate declarative YAML sources without executing tests.
-          template-selftest    Self-test the declarative processing-chain string interpolation.
-          templates            List offline specification authoring templates.
-          timelines-document   Assemble expected and actual timeline HTML documents from the conversion cases.
+          author                 Interactively propose a test specification.
+          command-add            Add a command with explicit expected behaviour.
+          command-correct        Propose an expected-output change from an existing error report.
+          command-edit           Edit and validate a declarative specification file.
+          command-update         Propose or apply an explicit replacement of one read assertion.
+          configuration-create   Create an initial test configuration with instructions how to expand it to a full test suite.
+          derive                 Run a specification's conversion chain to derive artifacts and reference benchmarks.
+          help                   Show the help page.
+          images-build           Build selected Docker harness images without running tests or starting containers.
+          module-create          Create a new module with the given name.
+          module-renumber        Renumber the command_definitions of the given module.
+          module-update          Update the given module with the given arguments and directives.
+          report-summaries       Report the summary filenames of the previously generated vigilia report.
+          run-tests              Run the tests, possibly with an executor that converts the tests rather than running them.
+          specification-generate Propose a specification from independent requirements using AI.
+          specification-validate Validate declarative YAML sources without executing tests.
+          template-selftest      Self-test the declarative processing-chain string interpolation.
+          templates              List offline specification authoring templates.
+          timelines-document     Assemble expected and actual timeline HTML documents from the conversion cases.
       
       options:
           --config-filename            The name of the file with the configuration (default is: ./vigilia.config).
