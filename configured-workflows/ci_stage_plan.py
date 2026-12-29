@@ -32,6 +32,7 @@ PRELIMINARY = (
 # preliminary specification library, not in this process definition.
 NATIVE_PRELIMINARY = (
     'artifact-workflow',
+    'knowledge-authoring-regression',
     'workflow-python-cache-regression',
     'report-analysis-regression',
 )

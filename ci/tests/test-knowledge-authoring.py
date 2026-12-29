@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +38,33 @@ class GeneratorTests(unittest.TestCase):
                             'sub execute_shell_command_array {push @seen, @{$_[0]}} '
                             'demo_run([]); print JSON::PP::encode_json(\\@seen);', None))
                     self.assertEqual(seen, commands[:count])
+
+
+class PlanTests(unittest.TestCase):
+    def run_plan(self, plan):
+        return subprocess.run(['perl', '-Iperl', '-MNeurospaces::KnowledgeAuthoring', '-MJSON::PP',
+            '-e', 'my $p=decode_json(do {local $/; <STDIN>}); Neurospaces::KnowledgeAuthoring::apply_plan($p);'],
+            input=json.dumps(plan), text=True, capture_output=True, cwd=ROOT)
+
+    def test_preflight_and_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / 'old'; new = Path(tmp) / 'new'
+            old.write_text('old')
+            plan = [dict(path=str(new), after='created'), dict(path=str(old), before='stale', after='changed')]
+            self.assertNotEqual(self.run_plan(plan).returncode, 0)
+            self.assertFalse(new.exists())
+            plan[1]['before'] = 'old'
+            self.assertEqual(self.run_plan(plan).returncode, 0)
+            self.assertEqual(old.read_text(), 'changed')
+            self.assertEqual(new.read_text(), 'created')
+            self.assertNotEqual(self.run_plan(plan).returncode, 0)
+
+    def test_symlink_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'target'; target.write_text('original')
+            link = Path(tmp) / 'link'; link.symlink_to(target)
+            self.assertNotEqual(self.run_plan([dict(path=str(link), before='original', after='new')]).returncode, 0)
+            self.assertEqual(target.read_text(), 'original')
 
 
 if __name__ == '__main__':

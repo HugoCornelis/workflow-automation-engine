@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+package Neurospaces::KnowledgeAuthoring;
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+use File::Temp qw(tempfile);
+use Fcntl qw(:DEFAULT);
+use JSON::PP ();
+
+# Plans are data, never executable. A defined before value means replacement.
+# Callers must provide paths in their trusted project and serialize writers.
+sub read_text {
+    my ($path) = @_;
+    die "Not a regular source file: $path\n" unless -f $path && !-l $path;
+    open my $fh, '<:raw', $path or die "Read $path: $!\n";
+    local $/;
+    my $text = <$fh> // '';
+    close $fh or die "Close $path: $!\n";
+    return $text;
+}
+
+sub relative_name {
+    my ($name) = @_;
+    die "Unsafe relative source name\n" unless defined $name &&
+        $name =~ m{\A[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\z};
+    return $name;
+}
+
+sub source_path {
+    my ($root, $name) = @_;
+    relative_name($name);
+    my $path = $root;
+    for my $part (split m{/}, $name) {
+        $path .= "/$part";
+        die "Symbolic link in source path: $path\n" if -l $path;
+    }
+    return $path;
+}
+
+sub _check {
+    my ($change) = @_;
+    my $path = $change->{path};
+    die "Symbolic link: $path\n" if -l $path;
+    if (defined $change->{before}) {
+        die "Source changed since planning: $path\n" unless read_text($path) eq $change->{before};
+    } else {
+        die "Source already exists: $path\n" if -e $path;
+    }
+    die "Missing parent directory: $path\n" unless -d dirname($path);
+}
+
+sub plan_json {
+    my ($plan) = @_;
+    return JSON::PP->new->canonical->pretty->encode({version => 1, changes => $plan});
+}
+
+sub _write {
+    my ($path, $text, $replace, $mode) = @_;
+    my ($fh, $tmp) = tempfile('.authoring-XXXXXX', DIR => dirname($path), UNLINK => 0);
+    my $ok = eval {
+        binmode $fh, ':raw';
+        print {$fh} $text or die "Write $tmp: $!\n";
+        close $fh or die "Close $tmp: $!\n";
+        chmod($mode, $tmp) or die "chmod $tmp: $!\n";
+        if ($replace) { rename($tmp, $path) or die "Replace $path: $!\n"; }
+        else { link($tmp, $path) or die "Create $path: $!\n"; unlink $tmp; }
+        1;
+    };
+    my $error = $@;
+    unlink $tmp if -e $tmp;
+    die $error unless $ok;
+}
+
+sub apply_plan {
+    my ($plan) = @_;
+    my %paths;
+    for my $change (@$plan) {
+        die "Duplicate plan path: $change->{path}\n" if $paths{$change->{path}}++;
+        _check($change);
+    }
+    my @done;
+    my $ok = eval {
+        for my $change (@$plan) {
+            _check($change);
+            my $mode = defined $change->{before} ? (stat($change->{path}))[2] & 0777 : ($change->{mode} // 0644);
+            _write($change->{path}, $change->{after}, defined $change->{before}, $mode);
+            push @done, [$change, $mode];
+        }
+        1;
+    };
+    return 1 if $ok;
+    my $error = $@;
+    for my $entry (reverse @done) {
+        my ($change, $mode) = @$entry;
+        eval {
+            die "Source changed during rollback: $change->{path}\n"
+                unless read_text($change->{path}) eq $change->{after};
+            if (defined $change->{before}) { _write($change->{path}, $change->{before}, 1, $mode); }
+            else { unlink($change->{path}) or die "Remove $change->{path}: $!\n"; }
+        };
+        $error .= "Rollback failed: $@" if $@;
+    }
+    die $error;
+}
+1;

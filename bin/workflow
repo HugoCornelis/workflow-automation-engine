@@ -34,6 +34,16 @@ BEGIN
     $^P |= 0x10;
 }
 
+# Authoring helpers are installed as Perl modules; prefer the checkout copy.
+use FindBin ();
+BEGIN {
+    my $source_perl = "$FindBin::RealBin/../perl";
+    if (-f "$source_perl/Neurospaces/KnowledgeAuthoring.pm") {
+        require lib;
+        lib->import($source_perl);
+    }
+}
+
 use Data::Dumper;
 
 $Data::Dumper::Sortkeys = 'always';
@@ -10035,6 +10045,8 @@ sub builtin_workflow_add
     my $option_filename;
     my $option_pl;
     my $option_py;
+    my $option_preview;
+    my $option_output_json;
 
     our $install_options
 	= {
@@ -10044,6 +10056,8 @@ sub builtin_workflow_add
 	   "filename=s" => \$option_filename,
 	   "pl!" => \$option_pl,
 	   "py!" => \$option_py,
+           "preview!" => \$option_preview,
+           "output-json!" => \$option_output_json,
 	  };
 
     use Getopt::Long qw(GetOptionsFromArray);;
@@ -10144,73 +10158,59 @@ sub builtin_workflow_add
 	}
     }
 
+    die "$global_program_name: $error\n" if $error;
+    require Neurospaces::KnowledgeAuthoring;
     my $sources_configuration_directory = $global_field_project_configuration->{sources_configuration_directory};
-
-    my $pathname = defined $filename ? "$sources_configuration_directory/$filename" : undef;
-
-    if (not $error)
-    {
-	# either we create a new file ...
-
-	if ($create_file_type)
-	{
-	    if (-e $pathname)
-	    {
-		$error = "$pathname already exists.";
-	    }
-	    else
-	    {
-		$implementation = _workflow_commands_2_implementation($create_file_type, $option_add_templates, $shell_commands, $target, $operation);
-
-		if (ref $implementation)
-		{
-		    $error = $$implementation;
-		}
-
-		if (not $error)
-		{
-		    open my $file, ">", $pathname or die "$global_program_name: Cannot open $pathname: $!";
-
-		    print $file $implementation;
-
-		    close $file;
-
-		    $error = _builtin_add_workflow_filename($global_field_project_configuration, $create_file_type, $target, $filename);
-		}
-	    }
-	}
-
-	# ... or we append to an existing file
-
-	else
-	{
-	    if (!-e $pathname)
-	    {
-		$error = "$pathname does not exist.";
-	    }
-	    else
-	    {
-		die "$global_program_name: --filename must end in .py or .pl\n"
-                    unless $filename =~ /\.(?:py|pl)\z/;
-                my $file_type = $filename =~ /\.py\z/ ? 'python' : 'perl';
-
-		$implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target, $operation);
-
-		if (ref $implementation)
-		{
-		    $error = $$implementation;
-		}
-
-		if (not $error)
-		{
-		    open my $file, ">>", $pathname or die "$global_program_name: Cannot open $pathname: $!";
-
-		    print $file $implementation;
-
-		    close $file;
-		}
-	    }
-	}
+    my $project = $global_field_project_configuration->{field_project_name};
+    die "$global_program_name: unknown target '$target'\n"
+        unless exists $global_technical_project_configuration->{targets}->{$target};
+    die "$global_program_name: invalid target or operation name\n"
+        unless $target =~ /\A[A-Za-z_][A-Za-z0-9_-]*\z/ && $operation =~ /\A[A-Za-z_][A-Za-z0-9_-]*\z/;
+    my ($target_sub, $operation_sub) = ($target, $operation);
+    $target_sub =~ tr/-/_/;
+    $operation_sub =~ tr/-/_/;
+    my $operations = main::operation_hash_typed_generate();
+    die "$global_program_name: workflow already exists\n"
+        if exists $operations->{"$target_sub $operation_sub"} || exists $operations->{"$target $operation"};
+    my $pathname = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, $filename);
+    my $registry_path = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, "$project-configuration-data/workflow_filenames.yml");
+    my $legacy_path = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, "$project-configuration-data/command_filenames.yml");
+    my $registry_before = -e $registry_path ? Neurospaces::KnowledgeAuthoring::read_text($registry_path) : undef;
+    my $registry = defined $registry_before ? YAML::PP::LoadFile($registry_path) :
+        -e $legacy_path ? YAML::PP::LoadFile($legacy_path) : {workflow_filenames => []};
+    die "Invalid workflow filename registry\n" unless ref $registry eq 'HASH';
+    my $files = $registry->{workflow_filenames} // $registry->{command_filenames};
+    die "Invalid workflow filenames\n" unless ref $files eq 'ARRAY' && !grep { !defined $_ || ref $_ } @$files;
+    my $file_type = $create_file_type || ($filename =~ /\.py\z/ ? 'python' : 'perl');
+    die "--filename must end in .py or .pl\n" unless $filename =~ /\.(?:py|pl)\z/;
+    my $before;
+    if (!$create_file_type) {
+        die "File is not registered: $filename\n" unless grep { $_ eq $filename } @$files;
+        $before = Neurospaces::KnowledgeAuthoring::read_text($pathname);
+    } else {
+        die "File already exists: $pathname\n" if -e $pathname;
+    }
+    $implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target_sub, $operation_sub);
+    die $$implementation if ref $implementation;
+    my $plan = [{path => $pathname, before => $before, after => (defined $before ? "$before\n" : '') . $implementation}];
+    if ($create_file_type) {
+        my %names = map { $_ => 1 } (@$files, $filename);
+        delete $registry->{command_filenames};
+        $registry->{workflow_filenames} = [sort keys %names];
+        push @$plan, {path => $registry_path, before => $registry_before, after => YAML::PP::Dump($registry)};
+    }
+    if ($option_preview) {
+        print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
+    die "--output-json and --editor cannot be combined\n" if $option_output_json && $option_editor;
+    Neurospaces::KnowledgeAuthoring::apply_plan($plan);
+    if ($option_output_json) {
+        print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
+    if ($create_file_type) {
+        print "$global_program_name: registered the $file_type command file name $filename for target $target\n";
     }
 
     if (not $error)
@@ -10279,6 +10279,8 @@ sub builtin_workflow_add_completor
 				 '--filename' => 'use an existing workflow file',
 				 '--pl' => 'create the workflow in a Perl workflow file',
 				 '--py' => 'create the workflow in a Python workflow file',
+                                 '--preview' => 'show a source change plan without writing',
+                                 '--output-json' => 'report applied source changes in JSON',
 				},
 	 positional_arguments => [
 				{
@@ -10332,6 +10334,10 @@ options:
     ``--pl``: Create the workflow in a Perl workflow file, the filename is derived from the target and operation names.
 
     ``--py``: Create the workflow in a Python workflow file, the filename is derived from the target and operation names, this is the default.
+
+    ``--preview``: Print a JSON source-change plan without writing files or opening the editor.
+
+    ``--output-json``: Print the applied source-change plan as JSON.
 
 ";
 }

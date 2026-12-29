@@ -1,0 +1,11 @@
+---
+name: knowledge-authoring-regression.module.yml
+description: Executable knowledge authoring regression
+command_definitions:
+  - description: Check source generation and authoring safety
+    command: python3
+    arguments: [ci/tests/test-knowledge-authoring.py]
+    command_tests:
+      - description: Authoring regression suite succeeds
+        exit_code: 0
+        timeout: 180

@@ -60,6 +60,8 @@ endif
 # Project-local colour files are distributed as templates, not installed into
 # system colour directories. The native workflow engine reads project copies.
 EXTRA_DIST = \
+	ci/tests/test-knowledge-authoring.py \
+	ci/preliminary-specifications/knowledge-authoring-regression.module.yml \
 	.gitattributes \
 	vigilia.config \
 	bin/workflow-files/conf.neurospaces-configuration \
