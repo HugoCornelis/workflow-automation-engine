@@ -4,11 +4,12 @@
 # machine with the required Perl modules without provisioning test containers.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
-output=$(mktemp)
-errors=$(mktemp)
-trap 'rm -f -- "$output" "$errors"' EXIT
+root=$(mktemp -d)
+output="$root/output"
+errors="$root/errors"
+trap 'rm -rf -- "$root"' EXIT
 
-bin/vigilia --show-command-descriptions \
+bin/vigilia --reporting-directory "$root/report" --show-command-descriptions \
     --module 20_vigilia/10_help/summary.yml > "$output"
 grep -Fq '20_vigilia/10_help/summary.yml' "$output"
 if grep -Fq '40_workflow-automator/' "$output"; then
@@ -16,14 +17,14 @@ if grep -Fq '40_workflow-automator/' "$output"; then
     exit 1
 fi
 
-if bin/vigilia --show-command-descriptions \
+if bin/vigilia --reporting-directory "$root/report" --show-command-descriptions \
     --module 20_vigilia/__no_such_module__/summary.yml > "$output" 2> "$errors"; then
     echo 'Unknown module should have been rejected' >&2
     exit 1
 fi
 grep -Fq -- '--module does not exist' "$errors"
 
-if bin/vigilia --show-command-descriptions \
+if bin/vigilia --reporting-directory "$root/report" --show-command-descriptions \
     --module 20_vigilia/10_help/summary.yml \
     --regex-selector '^40_workflow' > "$output" 2> "$errors"; then
     echo 'Conflicting exact and regex selectors were accepted' >&2
@@ -37,7 +38,7 @@ first=20_vigilia/14_tag_selection.module.yml
 second=20_vigilia/10_help/summary.yml
 selection=$(bin/vigilia-modules --module "$first" --module "$second")
 [[ $selection == "$first"$'\n'"$second" ]]
-bin/vigilia --show-command-descriptions --module "$first" --module "$second" > "$output"
+bin/vigilia --reporting-directory "$root/report" --show-command-descriptions --module "$first" --module "$second" > "$output"
 grep -Fq "$first" "$output"
 grep -Fq "$second" "$output"
 if grep -Fq '40_workflow-automator/' "$output"; then
@@ -49,7 +50,7 @@ for bad in "$first" '../bad.t' '20_vigilia/__no_such_module__/summary.yml'; do
         echo 'Companion accepted or partially emitted an invalid selection' >&2
         exit 1
     fi
-    if bin/vigilia --show-command-descriptions --module "$first" --module "$bad" > "$output" 2> "$errors"; then
+    if bin/vigilia --reporting-directory "$root/report" --show-command-descriptions --module "$first" --module "$bad" > "$output" 2> "$errors"; then
         echo 'Native selector accepted an invalid selection' >&2
         exit 1
     fi

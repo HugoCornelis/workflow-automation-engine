@@ -564,7 +564,8 @@ use strict;
 use warnings;
 use IO::File;
 use IO::Handle;
-my ($dir, $option_console_type, $pause) = @ARGV;
+my ($dir, $option_console_type, $pause, $scenario) = @ARGV;
+$scenario //= "fixture";
 # Match the dispatcher default: no invocation-time parameter overrides.
 my $option_parameters = [];
 # Exercise default SIGINT handling even when the test launcher inherited
@@ -596,6 +597,9 @@ sub _report_error_add {
 package main;
 sub run_fixture {
     my ($definition, $command, $arguments, $reporter) = @_;
+    # Retain discovery output and captured stdout across the transition.
+    $reporter->report_message('message_info', 'Discovery sentinel') if $scenario eq 'run-tests';
+    print "Captured discovery sentinel\n" if $scenario eq 'run-tests';
     $global_console_window_configuration->{plain_output} = ! -t $global_fd_output;
     $reporter->configure_execution($global_console_window_configuration, 4);
     $reporter->start();
@@ -611,19 +615,70 @@ sub run_fixture {
     $reporter->report_test_completed();
     $reporter->report_message_end('message_command', 'End of fixture');
     if ($pause) { sleep 30; }
+    print "Captured execution sentinel\n" if $scenario eq 'run-tests';
     $reporter->report_run_summary(3, '2026-12-23 21:28:42', '2026-12-23 21:35:34');
     $reporter->end();
     Heterarch::Test::Reporting::ConsoleWindow::cw_leave_active();
 }
+sub reportless_fixture { print "Reportless command completed\n"; }
 my $help = 0;
 my $dispatcher = bless {command_configuration => {known_commands => {
     fixture => {executor => 'main::run_fixture', options => {'help!' => \$help}},
+    'run-tests' => {executor => 'main::run_fixture', options => {'help!' => \$help}},
+    'reportless' => {executor => 'main::reportless_fixture', options => {'help!' => \$help}, reportless => 1},
 }}}, 'CommandLineDispatcher';
-$dispatcher->command_line_dispatch('fixture', []);
+$dispatcher->command_line_dispatch($scenario, []);
 '''
 
 
 class TestConsoleLayoutTests(unittest.TestCase):
+    def test_transcript_single_owner_and_reportless_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / 'report'
+            report.mkdir()
+            transcript = report / 'linear_log.txt'
+            def invoke(scenario, pause='0'):
+                return PERL + ['-e', test_console_driver(), str(report),
+                               'multiplexer', pause, scenario]
+            # Sequential execution preserves discovery and runtime messages in order.
+            result = subprocess.run(invoke('run-tests'), capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = transcript.read_bytes()
+            markers = [b'Discovery sentinel', b'Captured discovery sentinel',
+                       b'Starting Docker build attempt 1', b'Captured execution sentinel']
+            self.assertEqual([data.count(marker) for marker in markers], [1] * len(markers))
+            self.assertEqual([data.index(marker) for marker in markers],
+                             sorted(data.index(marker) for marker in markers))
+            self.assertNotIn(b'\0', data)
+            inode = transcript.stat().st_ino
+            child = subprocess.run(invoke('reportless'), capture_output=True, timeout=10)
+            self.assertEqual(child.returncode, 0, child.stderr)
+            self.assertIn(b'Reportless command completed', child.stdout)
+            self.assertEqual(transcript.read_bytes(), data)
+            self.assertEqual(transcript.stat().st_ino, inode)
+            # A real competing dispatcher cannot reset an active report tree.
+            with (Path(directory) / 'out').open('wb') as out, (Path(directory) / 'err').open('wb') as err:
+                owner = subprocess.Popen(invoke('run-tests', '1'), stdout=out, stderr=err)
+                try:
+                    wait_for(lambda: b'End of fixture' in file_bytes(transcript)
+                             and b'Captured execution sentinel' not in file_bytes(transcript), owner)
+                    before = transcript.read_bytes()
+                    inode = transcript.stat().st_ino
+                    refused = subprocess.run(invoke('run-tests'), capture_output=True, timeout=10)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(b'reporting directory is already in use', refused.stderr)
+                    child = subprocess.run(invoke('reportless'), capture_output=True, timeout=10)
+                    self.assertEqual(child.returncode, 0, child.stderr)
+                    self.assertEqual(transcript.read_bytes(), before)
+                    self.assertEqual(transcript.stat().st_ino, inode)
+                finally:
+                    owner.terminate()
+                    owner.wait(timeout=10)
+            # Lock is released even after termination; sequential reuse still works.
+            result = subprocess.run(invoke('run-tests'), capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b'\0', transcript.read_bytes())
+
     def test_information_is_reserved_for_completed_tests_and_errors(self):
         for mode in ('status', 'multiplexer'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
@@ -976,6 +1031,72 @@ class VigiliaCliIntegrationTest(unittest.TestCase):
         return subprocess.run([str(ROOT / "bin/vigilia"), *args],
                               cwd=self.context, env=dict(self.env, FAKE_MODE=mode),
                               capture_output=True, text=True, timeout=90)
+
+    def test_nested_reportless_commands_preserve_active_transcript(self):
+        gate = self.root / 'transcript-gate'
+        probe = self.context / 'transcript-probe.py'
+        probe.write_text('import pathlib, sys, time\n'
+                         'print("nested-test-prefix", flush=True)\n'
+                         'deadline = time.monotonic() + 120\n'
+                         'while not pathlib.Path(sys.argv[1]).exists():\n'
+                         '    if time.monotonic() >= deadline: sys.exit(98)\n'
+                         '    time.sleep(0.05)\n'
+                         'print("nested-test-suffix", flush=True)\n')
+        module = '04_transcript.module.yml'
+        (self.context / 'vigilia/specifications' / module).write_text('---\n' + json.dumps({
+            'name': module, 'description': 'Transcript ownership fixture',
+            'command_definitions': [{'command': 'python3', 'arguments': [str(probe), str(gate)],
+                'description': 'Wait for competing report operations', 'command_tests': [
+                    {'description': 'Observe prefix', 'read': 'nested-test-prefix', 'timeout': 15},
+                    {'description': 'Observe suffix', 'read': 'nested-test-suffix', 'timeout': 135},
+                    {'description': 'Probe succeeds', 'exit_code': 0, 'timeout': 10}]}]}))
+        engine = str(ROOT / 'bin/vigilia')
+        args = [engine, '--console-type', 'multiplexer', '--reporting-directory', str(self.report)]
+        screen, errors = self.root / 'screen', self.root / 'errors'
+        transcript = self.report / 'linear_log.txt'
+        with screen.open('wb') as out, errors.open('wb') as err:
+            owner = subprocess.Popen(args + ['--module', module, '--output-xml-junit'],
+                cwd=self.context, env=dict(self.env, FAKE_MODE='success'), stdout=out, stderr=err)
+            try:
+                wait_for(lambda: b'nested-test-prefix' in file_bytes(transcript), owner, timeout=30)
+                before = transcript.read_bytes()
+                inode = transcript.stat().st_ino
+                for command in (['template-selftest'], ['report-summaries']):
+                    nested = subprocess.run(args + command, cwd=self.context,
+                        env=self.env, capture_output=True, timeout=25)
+                    self.assertEqual(nested.returncode, 0, nested.stderr)
+                    self.assertEqual(transcript.stat().st_ino, inode)
+                    self.assertTrue(transcript.read_bytes().startswith(before))
+                refused = subprocess.run(args + ['--show-command-tests', '--module', module],
+                    cwd=self.context, env=self.env, capture_output=True, timeout=25)
+                self.assertNotEqual(refused.returncode, 0, refused.stdout)
+                self.assertIn(b'reporting directory is already in use', refused.stderr)
+                self.assertEqual(transcript.stat().st_ino, inode)
+                self.assertTrue(transcript.read_bytes().startswith(before))
+                gate.touch()
+                self.assertEqual(owner.wait(timeout=30), 0, file_bytes(errors) + file_bytes(screen)[-4000:])
+            finally:
+                if owner.poll() is None:
+                    owner.kill()
+                    owner.wait(timeout=10)
+        data = transcript.read_bytes()
+        self.assertTrue(data.startswith(before))
+        self.assertNotIn(b'\0', data)
+        self.assertIn(b'nested-test-suffix', data)
+        for marker in (b'Live execution log:', b'Linear execution log:', b'Assertion results:',
+                       b'Run metadata:', b'JUnit results:'):
+            self.assertIn(marker, data)
+            self.assertIn(marker, screen.read_bytes())
+        metadata = json.loads((self.report / 'run.json').read_text())
+        self.assertEqual(metadata['exit_code'], 0)
+        # Ordinary linear runs advertise structured reports but no transcript or
+        # JUnit artifact unless produced by the invocation.
+        linear = self.run_vigilia('--console-type', 'linear', '--module', '03_local.module.yml',
+                                  '--reporting-directory', str(self.root / 'linear'), mode='success')
+        self.assertEqual(linear.returncode, 0, linear.stderr)
+        self.assertNotIn('Linear execution log:', linear.stdout)
+        self.assertNotIn('JUnit results:', linear.stdout)
+        self.assertIn('Run metadata:', linear.stdout)
 
     def test_module_and_command_failure_block_only_affected_assertions(self):
         result = self.run_vigilia("--console-type", "linear", "--output-xml-junit",

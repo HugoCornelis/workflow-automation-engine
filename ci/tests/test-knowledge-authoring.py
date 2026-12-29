@@ -39,6 +39,34 @@ class GeneratorTests(unittest.TestCase):
                             'demo_run([]); print JSON::PP::encode_json(\\@seen);', None))
                     self.assertEqual(seen, commands[:count])
 
+    def test_shell_script_presentation_and_argument_round_trip(self):
+        source = (ROOT / 'bin/workflow').read_text()
+        scheduler = source[source.index('sub schedule_operation_execute\n'):
+                           source.index('sub schedule_operation_execute_call\n')]
+        code = ('use lib "perl"; our $global_field_project_configuration; '
+                'my $a=decode_json(do {local $/; <STDIN>}); '
+                '$global_field_project_configuration={sources_configuration_data_directory=>$a->[0]}; '
+                + scheduler + '\npackage Command; sub execute_shell_command { print $_[0] } '
+                'package main; schedule_operation_execute({operation_implementation=>"Command::examples_sh_run",'
+                'operation_type=>"sh",command_line_arguments=>$a->[1],target=>"examples_sh"});')
+        self.assertEqual(perl(code, ['/home/user/project', []]),
+                         '/home/user/project/examples_sh/run.sh')
+        self.assertEqual(perl(code, ['/home/user/project', ['plain']]),
+                         "/home/user/project/examples_sh/run.sh 'plain'")
+        arguments = ['', 'with spaces', "apostrophe's", '$HOME', '; echo injected',
+                     'a\nb', 'back\\slash', '*']
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ('safe', "space and apostrophe's; dollar$"):
+                with self.subTest(name=name):
+                    root = Path(directory) / name
+                    script = root / 'examples_sh/run.sh'
+                    script.parent.mkdir(parents=True)
+                    script.write_text('#!/bin/sh\nprintf "%s\\0" "$@"\n')
+                    script.chmod(0o755)
+                    scheduled = perl(code, [str(root), arguments])
+                    seen = subprocess.check_output(['bash', '-c', scheduled])
+                    self.assertEqual(seen, b'\0'.join(x.encode() for x in arguments) + b'\0')
+
     def test_parameterized_template(self):
         code = ('use lib "perl"; use Neurospaces::KnowledgeAuthoring; '
                 'my $a=decode_json(do {local $/; <STDIN>}); '
