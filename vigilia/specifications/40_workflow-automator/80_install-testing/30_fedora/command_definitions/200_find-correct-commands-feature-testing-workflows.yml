@@ -45,6 +45,7 @@ command_tests:
     - feature-testing-workflow builtin workflow_file_remove
     - feature-testing-workflow builtin workflow_file_rename
     - feature-testing-workflow builtin workflow_filenames_known
+    - feature-testing-workflow builtin workflow_generate
     - feature-testing-workflow builtin workflow_import
     - feature-testing-workflow builtin workflow_locate
     - feature-testing-workflow builtin workflow_templates

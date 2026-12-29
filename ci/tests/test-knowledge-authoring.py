@@ -61,6 +61,33 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(result['command_tests'][1]['read'], {'exact': 'OK'})
 
 
+class AIProposalTests(unittest.TestCase):
+    def test_mock_response_validation(self):
+        code = (r'use lib "perl"; use Neurospaces::KnowledgeAuthoring; '
+                r'package Fake; sub response_create {my ($s,%o)=@_; die "not authoring" unless $o{authoring}; '
+                r'return {status=>"completed",output_text=>JSON::PP::encode_json($s->{proposal})};} '
+                r'sub response_extract_text {$_[1]{output_text}} package main; '
+                r'my $a=decode_json(do {local $/; <STDIN>}); '
+                r'my $p=Neurospaces::KnowledgeAuthoring::ai_proposal($a->[0],"request",[],{},bless({proposal=>$a->[1]},"Fake")); '
+                r'print encode_json($p);')
+        good = dict(description='Check', commands=['echo hello'], unresolved=[])
+        self.assertEqual(json.loads(perl(code, ['workflow', good])), good)
+        unresolved = dict(unresolved=['Missing acceptance threshold'])
+        self.assertEqual(json.loads(perl(code, ['specification', unresolved])), unresolved)
+        for bad in [dict(good, commands=[]), dict(good, unexpected='bad'), dict(good, unresolved=None)]:
+            with self.assertRaises(subprocess.CalledProcessError):
+                perl(code, ['workflow', bad])
+
+    def test_shared_client_payload(self):
+        code = (r'use lib "perl"; use AI::OpenAI; package FakeUA; '
+                r'sub request {my ($s,$r)=@_; my $p=JSON::PP::decode_json($r->content); '
+                r'die "incorrect payload" unless !$p->{stream} && !$p->{store} && $p->{text}{format}{type} eq "json_object"; '
+                r'require HTTP::Response; my $r=HTTP::Response->new(200); $r->content(q({"status":"completed"})); return $r;} '
+                r'package main; my $c=AI::OpenAI->new(api_key=>"mock",ua=>bless({},"FakeUA")); '
+                r'print encode_json($c->response_create(input=>"request",authoring=>1,instructions=>"JSON"));')
+        self.assertEqual(json.loads(perl(code, None)), {'status': 'completed'})
+
+
 class PlanTests(unittest.TestCase):
     def run_plan(self, plan):
         return subprocess.run(['perl', '-Iperl', '-MNeurospaces::KnowledgeAuthoring', '-MJSON::PP',

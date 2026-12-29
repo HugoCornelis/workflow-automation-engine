@@ -1101,6 +1101,7 @@ Note that more keywords have been defined, including for running C and perl code
 # its runtime environment nor construct a test report. The generated knowledge
 # remains ordinary Vigilia YAML.
 my %authoring_description = (
+    'specification-generate' => 'Propose a specification from independent requirements using AI.',
     'templates' => 'List offline specification authoring templates.',
     'author' => 'Interactively propose a test specification.',
     'command-add' => 'Add a command with explicit expected behaviour.',
@@ -1110,6 +1111,7 @@ my %authoring_description = (
     'specification-validate' => 'Validate declarative YAML sources without executing tests.',
 );
 my %authoring_usage = (
+    'specification-generate' => "Options: --prompt TEXT --requirements FILE [--context FILE ...] [--model MODEL]. Preview only. Selected files are sent to OpenAI; do not include secrets.\n",
     templates => "List available templates (JSON).\n",
     author => "Options: --apply writes the source (default preview).\n",
     'command-add' => "Options:\n    --command COMMAND --description TEXT  Alternative to positional command and description.\n    --template NAME  Select a specification template.\n    --expect-prompt TEXT --send TEXT  Optional readiness or interactive input.\n    --expect-text TEXT, --command-output TEXT  Literal output expectation.\n    --expect-exact TEXT  Complete remaining output.\n    --expect-regex REGEX  Pattern expectation.\n    --expect-from-file FILE  Independent exact reference.\n    --expect-file FILE --reference-file FILE  Artifact comparison.\n    --expect-exit-code N  Expected exit status (0..255).\n    --timeout N, --tag TAG, --requirement ID  Assertion metadata.\n    --capture --preview  Observe local stdout and propose a candidate (never write).\n    --test-prefix N, --command-comment TEXT, --test-comment TEXT  Source metadata.\n    --preview, --output-stdout  Print JSON change plan without writing.\n    --output-json  Print applied change plan.\n    --help  Show this help message.\n",
@@ -1119,6 +1121,7 @@ my %authoring_usage = (
     'module-create' => "Options:\n    --file-structured  Create summary.yml and command_definitions (default standalone).\n    --comment TEXT  Module comment.\n    --preview, --output-json  Preview the source change plan (JSON).\n    --output-yaml  Preview the source change plan (YAML).\n    --help  Show this help message.\n",
 );
 my %authoring_synopsis = (
+    'specification-generate' => "MODULE",
     templates => "", author => "",
     'command-add' => "<module-name> <command-name> <'command-test-description'>",
     'command-update' => "<module-name> <command-name>",
@@ -1127,6 +1130,7 @@ my %authoring_synopsis = (
     'module-create' => '<module-name> <module-description> [<explanation>] [<purpose>]',
 );
 my %authoring_options = (
+    'specification-generate' => [qw(prompt=s requirements=s context=s@ model=s)],
     templates => [], author => [qw(apply!)],
     'command-add' => [qw(template=s expect-prompt=s send=s command=s description=s expect-text=s command-output=s expect-exact=s expect-regex=s expect-from-file=s expect-file=s reference-file=s expect-exit-code=i timeout=s tag=s@ requirement=s@ capture! test-prefix=s command-comment=s test-comment=s preview! output-stdout! output-json! output-yaml! convert-seen-0d-0a-to-0a-newlines! yaml-work-around! command-prefix=s)],
     'command-update' => [qw(assertion=i expect-text=s command-output=s expect-exact=s expect-regex=s apply! output-json! output-yaml! preview!)],
@@ -1153,6 +1157,18 @@ sub harness_knowledge_authoring
     require Neurospaces::Tester::Authoring;
     require Neurospaces::KnowledgeAuthoring;
     my %o = map { my $key = $_; $key =~ s/[=].*|!\z//; ($key => ref $definition->{options}{$_} eq 'ARRAY' ? $definition->{options}{$_} : ${$definition->{options}{$_}}) } keys %{$definition->{options}};
+    if ($operation eq 'specification-generate') {
+        die "Specify MODULE --prompt TEXT --requirements FILE\n" unless @$args == 1 && defined $o{prompt} && defined $o{requirements};
+        Neurospaces::Tester::Authoring::module_path($global_config->{tests_directory}, $args->[0]);
+        require AI::OpenAI;
+        my $client = AI::OpenAI->new(defined $o{model} ? (model => $o{model}) : ());
+        my $proposal = Neurospaces::KnowledgeAuthoring::ai_proposal('specification', $o{prompt}, [$o{requirements}, @{$o{context} || []}], {module => $args->[0], requirements_file => $o{requirements}}, $client);
+        if (@{$proposal->{unresolved}}) { print JSON::PP->new->canonical->ascii->pretty->encode($proposal); return ''; }
+        my $spec = Neurospaces::Tester::Authoring::build_command($proposal->{command}, $proposal->{description}, {exact => $proposal->{expect_exact}, exit_code => $proposal->{exit_code}});
+        my $plan = Neurospaces::Tester::Authoring::command_plan($global_config->{tests_directory}, $args->[0], $spec);
+        print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
     if ($operation eq 'templates') {
         die "templates takes no arguments\n" if @$args;
         print JSON::PP->new->canonical->pretty->encode(Neurospaces::Tester::Authoring::templates());

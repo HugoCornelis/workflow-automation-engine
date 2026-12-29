@@ -43,6 +43,7 @@ command_tests:
     - workflow builtin workflow_file_remove
     - workflow builtin workflow_file_rename
     - workflow builtin workflow_filenames_known
+    - workflow builtin workflow_generate
     - workflow builtin workflow_import
     - workflow builtin workflow_locate
     - workflow builtin workflow_templates
