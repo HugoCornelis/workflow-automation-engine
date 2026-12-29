@@ -4754,7 +4754,7 @@ sub _workflow_commands_2_implementation
 
     # error if uninitialized values encountered ($shell_commands->[0]).
 
-    my $error = grep { !defined $_ } @$shell_commands ? 'undef values in the given shell commands' : 0;
+    my $error = (grep { !defined $_ } @$shell_commands) ? 'undef values in the given shell commands' : 0;
 
     if ($error)
     {
@@ -4764,6 +4764,14 @@ sub _workflow_commands_2_implementation
     my $template_options = $add_templates =~ m(all) || $add_templates =~ m(options);
     my $template_completions = $add_templates =~ m(all) || $add_templates =~ m(completions);
     my $template_help = $add_templates =~ m(all) || $add_templates =~ m(help);
+
+    # Render source-language literals, not shell-escaped strings.  The shell
+    # commands must reach the scheduler unchanged.
+    require JSON::PP;
+    my @python_literals = map { JSON::PP->new->allow_nonref->encode($_) } @$shell_commands;
+    my @perl_literals = map { my $v = $_; $v =~ s/([\\'])/\\$1/g; "'$v'" } @$shell_commands;
+    my $python_array = join ",\n        ", @python_literals;
+    my $perl_array = join ",\n\t   ", @perl_literals;
 
     if ($file_type eq 'python')
     {
@@ -4811,7 +4819,7 @@ def ${target}_${operation}(argv):
 
 
 def ${target}_${operation}(argv):
-    command = \"$shell_commands->[0]\"
+    command = $python_literals[0]
     execute_command(command)
 
 ";
@@ -4834,8 +4842,7 @@ def ${target}_${operation}(argv):
 
 def ${target}_${operation}(argv):
     command_array = [
-        \"$shell_commands->[0]\",
-        \"$shell_commands->[1]\"
+        $python_array
     ]
     execute_command_array(command_array)
 
@@ -4979,7 +4986,7 @@ sub ${target}_${operation}
 {
     my \$arguments = shift || [];
 
-    my \$command = '$shell_commands->[0]';
+    my \$command = $perl_literals[0];
 
     execute_shell_command(\$command);
 
@@ -4998,8 +5005,7 @@ sub ${target}_${operation}
 
     my \$commands
 	= [
-	   '$shell_commands->[0]',
-	   '$shell_commands->[1]',
+	   $perl_array,
 	  ];
 
     execute_shell_command_array(\$commands);
@@ -10077,7 +10083,7 @@ sub builtin_workflow_add
 
     if ($option_bash_history)
     {
-	my $line_numbers = [ split ',', $option_bash_history ];
+	my $line_numbers = [ split /,/, $option_bash_history, -1 ];
 
 	open my $bash_history, '<', "$ENV{HOME}/.bash_history" or die "$global_program_name: Cannot open bash history: $!";
 
@@ -10087,10 +10093,13 @@ sub builtin_workflow_add
 
 	foreach my $line_number (@$line_numbers)
 	{
-	    push @$shell_commands, map { chomp; $_ } $history->[$line_number - 1];
+	    die "$global_program_name: invalid Bash history line '$line_number'\n"
+                unless $line_number =~ /\A[1-9][0-9]*\z/ && $line_number <= @$history;
+            my $line = $history->[$line_number - 1];
+            chomp $line;
+            push @$shell_commands, $line;
 	}
 
-	$error = grep { !defined $_ } @$shell_commands ? 'undef values in the shell history' : 0;
     }
 
     my $filename;
@@ -10105,7 +10114,9 @@ sub builtin_workflow_add
 
 	# python is the default, and perl is allowed if it is explicitly enabled
 
-	$option_py ||= not ($option_py || $option_pl);
+	die "$global_program_name: choose only one of --py, --pl and --filename\n"
+            if ($option_py || 0) + ($option_pl || 0) + (defined $option_filename ? 1 : 0) > 1;
+        $option_py ||= not ($option_py || $option_pl || defined $option_filename);
 
 	if ($option_py)
 	{
@@ -10135,7 +10146,7 @@ sub builtin_workflow_add
 
     my $sources_configuration_directory = $global_field_project_configuration->{sources_configuration_directory};
 
-    my $pathname = "$sources_configuration_directory/$filename";
+    my $pathname = defined $filename ? "$sources_configuration_directory/$filename" : undef;
 
     if (not $error)
     {
@@ -10179,7 +10190,9 @@ sub builtin_workflow_add
 	    }
 	    else
 	    {
-		my $file_type = $filename =~ m(.py$) ? 'python' : 'perl';
+		die "$global_program_name: --filename must end in .py or .pl\n"
+                    unless $filename =~ /\.(?:py|pl)\z/;
+                my $file_type = $filename =~ /\.py\z/ ? 'python' : 'perl';
 
 		$implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target, $operation);
 

@@ -21,6 +21,6 @@ command_tests:
           --output-yaml      Output in yaml format.
           --test-comment     A comment to insert at the test definition level.
           --test-prefix      Use this prefix for the test filename, if none is given, a heuristic is used (that mostly guesses wrong in which case you have to rename the file).
-          --yaml-work-around Work around a yaml output problem with the Expect module, the default value of this option is true, use --no-yaml-work-around to disable.
+          --yaml-work-around Work around a yaml output problem with the Expect module, the default value of this option is false; enable only for legacy output.
       
 description: help message

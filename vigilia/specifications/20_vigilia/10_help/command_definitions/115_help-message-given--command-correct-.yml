@@ -12,6 +12,6 @@ command_tests:
     Options:
         --convert-seen-0d-0a-to-0a-newlines  Convert seen 0x0d 0x0a to 0x0a newlines.
         --help                               Show this help message.
-        --yaml-work-around                   Work around a yaml output problem with the Expect module, the default value of this option is true, use --no-yaml-work-around to disable.
+        --yaml-work-around                   Work around a yaml output problem with the Expect module, the default value of this option is false; enable only for legacy output.
 
 description: Is a help message given (command-correct)?

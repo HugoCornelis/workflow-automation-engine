@@ -1107,7 +1107,7 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
     --output-yaml      Output in yaml format.
     --test-comment     A comment to insert at the test definition level.
     --test-prefix      Use this prefix for the test filename, if none is given, a heuristic is used (that mostly guesses wrong in which case you have to rename the file).
-    --yaml-work-around Work around a yaml output problem with the Expect module, the default value of this option is true, use --no-yaml-work-around to disable.
+    --yaml-work-around Work around a yaml output problem with the Expect module, the default value of this option is false; enable only for legacy output.
 ",
 	       },
        options => {
@@ -1214,7 +1214,7 @@ sub harness_command_module_command_add
 
     my $option_yaml_work_around = $options->{"yaml-work-around!"};
 
-    my $yaml_work_around = 'yes';
+    my $yaml_work_around = 0;
 
     if (defined $$option_yaml_work_around)
     {
@@ -1391,7 +1391,7 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
 		usage => "Options:
     --convert-seen-0d-0a-to-0a-newlines  Convert seen 0x0d 0x0a to 0x0a newlines.
     --help                               Show this help message.
-    --yaml-work-around                   Work around a yaml output problem with the Expect module, the default value of this option is true, use --no-yaml-work-around to disable.
+    --yaml-work-around                   Work around a yaml output problem with the Expect module, the default value of this option is false; enable only for legacy output.
 ",
 	       },
        options => {
@@ -1449,7 +1449,7 @@ sub harness_command_module_command_correct
 
     my $option_yaml_work_around = $options->{"yaml-work-around!"};
 
-    my $yaml_work_around = 'yes';
+    my $yaml_work_around = 0;
 
     if (defined $$option_yaml_work_around)
     {
