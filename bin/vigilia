@@ -1120,7 +1120,7 @@ my %authoring_usage = (
     'command-update' => "Options:\n    --assertion N  One-based assertion index (default 1).\n    --expect-text TEXT, --command-output TEXT, --expect-exact TEXT, --expect-regex REGEX  Replacement.\n    --apply  Apply the reviewed replacement (default preview).\n    --output-json  Print JSON change plan.\n    --help  Show this help message.\n",
     'command-correct' => "Options:\n    --apply  Apply the proposed literal/exact correction (default preview).\n    --convert-seen-0d-0a-to-0a-newlines  Normalize observed line endings (default on).\n    --output-json  Print JSON change plan.\n    --help  Show this help message.\n",
     'specification-validate' => "Options:\n    --strict  Treat unsupported extension fields as errors.\n    --output-json  Print structured diagnostics (default).\n    --help  Show this help message.\n",
-    'module-create' => "Options:\n    --file-structured  Create summary.yml and command_definitions (default standalone).\n    --comment TEXT  Module comment.\n    --preview, --output-json  Preview the source change plan (JSON).\n    --output-yaml  Preview the source change plan (YAML).\n    --help  Show this help message.\n",
+    'module-create' => "Options:\n    --file-structured  Create summary.yml and command_definitions (default).\n    --standalone  Create a single NAME.module.yml instead.\n    --comment TEXT  Module comment.\n    --preview, --output-json  Preview the source change plan (JSON).\n    --output-yaml  Preview the source change plan (YAML).\n    --help  Show this help message.\n",
 );
 my %authoring_synopsis = (
     'command-edit' => "SOURCE.yml",
@@ -1140,7 +1140,7 @@ my %authoring_options = (
     'command-update' => [qw(assertion=i expect-text=s command-output=s expect-exact=s expect-regex=s apply! output-json! output-yaml! preview!)],
     'command-correct' => [qw(apply! output-json! output-stdout! preview! convert-seen-0d-0a-to-0a-newlines! yaml-work-around!)],
     'specification-validate' => [qw(strict! output-json!)],
-    'module-create' => [qw(file-structured! comment=s preview! output-json! output-yaml!)],
+    'module-create' => [qw(file-structured! standalone! comment=s preview! output-json! output-yaml!)],
 );
 for my $name (sort keys %authoring_description) {
     my %options;
@@ -1216,7 +1216,7 @@ sub harness_knowledge_authoring
         my ($name, $description, $explanation, $purpose) = @$args;
         my $documentation = { (defined $explanation ? (explanation => $explanation) : ()), (defined $purpose ? (purpose => $purpose) : ()) };
         $plan = Neurospaces::Tester::Authoring::module_plan($root, $name, $description, {
-            structured => $o{'file-structured'}, comment => $o{comment}, (keys %$documentation ? (documentation => $documentation) : ())});
+            structured => Neurospaces::Tester::Authoring::module_layout($o{'file-structured'}, $o{standalone}), comment => $o{comment}, (keys %$documentation ? (documentation => $documentation) : ())});
         $preview ||= $o{'output-json'};
     } elsif ($operation eq 'command-add') {
         die "command-add expects MODULE COMMAND DESCRIPTION (or --command and --description)\n"

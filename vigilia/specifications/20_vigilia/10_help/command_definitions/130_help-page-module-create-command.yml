@@ -4,7 +4,9 @@ command_tests:
   - description: Authoring help describes the current operation
     read: 'Create a new module with the given name.'
   - description: Authoring options are documented
-    read: '--file-structured'
+    read: '--file-structured  Create summary.yml and command_definitions (default).'
+  - description: Standalone YAML is explicitly selectable
+    read: '--standalone  Create a single NAME.module.yml instead.'
   - description: Safe authoring options are documented
     read: '--preview'
     exit_code: 0

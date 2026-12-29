@@ -51,6 +51,19 @@ class GeneratorTests(unittest.TestCase):
         actual = subprocess.check_output(['bash', '-c', seen[0]], text=True)
         self.assertEqual(actual, 'a; echo injected')
 
+    def test_module_layout_options(self):
+        code = ('use lib "perl"; use Neurospaces::Tester::Authoring; '
+                'my $a=decode_json(do {local $/; <STDIN>}); '
+                'print encode_json(Neurospaces::Tester::Authoring::module_layout(@$a));')
+        for options, expected in [([None, None], 1), ([True, None], 1),
+                                  ([False, None], 0), ([None, True], 0),
+                                  ([None, False], 1)]:
+            with self.subTest(options=options):
+                self.assertEqual(json.loads(perl(code, options)), expected)
+        for options in ([True, True], [False, False], [True, False]):
+            with self.subTest(options=options), self.assertRaises(subprocess.CalledProcessError):
+                perl(code, options)
+
     def test_interactive_template(self):
         code = ('use lib "perl"; use Neurospaces::Tester::Authoring; '
                 'my $a=decode_json(do {local $/; <STDIN>}); '
@@ -152,6 +165,67 @@ class SpecificationTests(unittest.TestCase):
         return subprocess.run(['perl', '-Iperl', '-MNeurospaces::Tester::Authoring', '-MJSON::PP', '-e',
             'my $a=decode_json(do {local $/; <STDIN>}); ' + code], input=json.dumps(payload),
             text=True, capture_output=True, check=True, cwd=ROOT).stdout
+
+    def test_module_plan_defaults_to_file_structured(self):
+        import yaml
+        for options in ({}, {'structured': None}, {'structured': True}, {'structured': False}):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                code = ('my $p=Neurospaces::Tester::Authoring::module_plan($a->[0], "demo", "Demo", $a->[1]); '
+                        'print Neurospaces::KnowledgeAuthoring::plan_json($p);')
+                plan = json.loads(self.call(code, [tmp, options]))['changes']
+                structured = options.get('structured') is not False
+                paths = ['demo', 'demo/command_definitions', 'demo/summary.yml'] if structured else ['demo.module.yml']
+                self.assertEqual([str(Path(c['path']).relative_to(root)) for c in plan], paths)
+                self.assertEqual(list(root.iterdir()), [])
+                self.call('my $p=Neurospaces::Tester::Authoring::module_plan($a->[0], "demo", "Demo", $a->[1]); '
+                          'Neurospaces::KnowledgeAuthoring::apply_plan($p);', [tmp, options])
+                data = yaml.safe_load((root / paths[-1]).read_text())
+                self.assertEqual(data['name'], paths[-1])
+                self.assertEqual('command_definitions' in data, not structured)
+                if structured:
+                    self.assertTrue((root / 'demo/command_definitions').is_dir())
+                self.assertEqual(json.loads(self.call('print encode_json(Neurospaces::Tester::Authoring::validate_file($a, 1));',
+                                                      str(root / paths[-1]))), [])
+
+    def test_native_module_create_layout_and_preview(self):
+        engine = str(ROOT / 'bin/vigilia')
+        check = subprocess.run([engine, 'module-create', '--help'], cwd=ROOT,
+                               text=True, capture_output=True)
+        if check.returncode and "Can't locate " in check.stderr and 'in @INC' in check.stderr:
+            self.skipTest('native Vigilia dependency not installed: ' + check.stderr.splitlines()[0])
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn('--standalone', check.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library = root / 'vigilia/specifications'
+            library.mkdir(parents=True)
+            (root / 'vigilia.config').write_text(
+                "return {core_directory => './', description => 'Authoring test', "
+                "package => {name => 'authoring-test', version => 'demo'}};\n")
+
+            def create(name, *options):
+                return subprocess.run([engine, 'module-create', name, 'Example', *options],
+                                      cwd=root, text=True, capture_output=True)
+
+            for name, options, structured in [('default', [], True),
+                                              ('explicit', ['--file-structured'], True),
+                                              ('standalone', ['--standalone'], False),
+                                              ('legacy', ['--no-file-structured'], False)]:
+                result = create(name, *options, '--preview')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((library / name).exists())
+                self.assertFalse((library / (name + '.module.yml')).exists())
+                result = create(name, *options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((library / name / 'summary.yml').is_file(), structured)
+                self.assertEqual((library / name / 'command_definitions').is_dir(), structured)
+                self.assertEqual((library / (name + '.module.yml')).is_file(), not structured)
+            result = create('conflict', '--file-structured', '--standalone')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Choose only one', result.stderr)
+            self.assertFalse((library / 'conflict').exists())
+            self.assertFalse((library / 'conflict.module.yml').exists())
 
     def test_create_add_and_update_both_formats(self):
         import yaml

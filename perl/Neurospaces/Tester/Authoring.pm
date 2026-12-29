@@ -28,17 +28,29 @@ sub module_path {
     return _path($root, $relative);
 }
 
+# Resolve the CLI selectors independently of YAML loading. Retain the
+# negated --no-file-structured spelling accepted by Getopt::Long.
+sub module_layout {
+    my ($file_structured, $standalone) = @_;
+    die "Choose only one of --file-structured and --standalone\n"
+        if defined $file_structured && defined $standalone;
+    return $standalone ? 0 : 1 if defined $standalone;
+    return $file_structured ? 1 : 0 if defined $file_structured;
+    return 1;
+}
+
 sub module_plan {
     my ($root, $name, $description, $options) = @_;
     $name =~ s/\.module\.yml\z//;
     Neurospaces::KnowledgeAuthoring::relative_name($name);
     die "Module already exists: $name\n" if -e _path($root, "$name.module.yml") || -e _path($root, $name);
-    my $relative = $options->{structured} ? "$name/summary.yml" : "$name.module.yml";
+    my $structured = $options->{structured} // 1;
+    my $relative = $structured ? "$name/summary.yml" : "$name.module.yml";
     my $definition = {name => $relative, description => $description};
     $definition->{comment} = $options->{comment} if defined $options->{comment};
     $definition->{documentation} = $options->{documentation} if $options->{documentation};
     my @plan;
-    if ($options->{structured}) {
+    if ($structured) {
         push @plan, {path => _path($root, $name), kind => 'directory'},
             {path => _path($root, "$name/command_definitions"), kind => 'directory'};
     } else { $definition->{command_definitions} = []; }
