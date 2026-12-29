@@ -39,6 +39,27 @@ class GeneratorTests(unittest.TestCase):
                             'demo_run([]); print JSON::PP::encode_json(\\@seen);', None))
                     self.assertEqual(seen, commands[:count])
 
+    def test_parameterized_template(self):
+        code = ('use lib "perl"; use Neurospaces::KnowledgeAuthoring; '
+                'my $a=decode_json(do {local $/; <STDIN>}); '
+                'print Neurospaces::KnowledgeAuthoring::parameterized_python(@$a);')
+        generated = perl(code, ['demo_run', ['printf "%s" "$value"'], ['value:string:default'], 'Demo', None])
+        seen = []
+        env = dict(execute_command_array=seen.extend)
+        exec(compile(generated, '<generated>', 'exec'), env)
+        env['demo_run'](['--value', 'a; echo injected'])
+        actual = subprocess.check_output(['bash', '-c', seen[0]], text=True)
+        self.assertEqual(actual, 'a; echo injected')
+
+    def test_interactive_template(self):
+        code = ('use lib "perl"; use Neurospaces::Tester::Authoring; '
+                'my $a=decode_json(do {local $/; <STDIN>}); '
+                'print encode_json(Neurospaces::Tester::Authoring::build_command(@$a));')
+        result = json.loads(perl(code, ['dialog', 'Check reply', dict(template='interactive', prompt='Ready?', send='yes', exact='OK', exit_code=0)]))
+        self.assertEqual(result['command_tests'][0]['read'], 'Ready?')
+        self.assertEqual(result['command_tests'][1]['write'], 'yes')
+        self.assertEqual(result['command_tests'][1]['read'], {'exact': 'OK'})
+
 
 class PlanTests(unittest.TestCase):
     def run_plan(self, plan):
@@ -87,7 +108,7 @@ class ValidationTests(unittest.TestCase):
     def test_declarative_structure_and_errors(self):
         code = ('use lib "perl"; use Neurospaces::Tester::Authoring; '
                 'my $a=decode_json(do {local $/; <STDIN>}); my @issues; '
-                'Neurospaces::Tester::Authoring::validate_command($a, "spec", \@issues, 1); print encode_json(\@issues);')
+                r'Neurospaces::Tester::Authoring::validate_command($a, "spec", \@issues, 1); print encode_json(\@issues);')
         valid = dict(command='false', description='Failure expected', command_tests=[dict(description='check', read={'exact': '---'}, exit_code=1, requirements=['REQ-1'])])
         self.assertEqual(json.loads(perl(code, valid)), [])
         valid['command_tests'][0].update(exit_code=256, expected_exit_code=1, requirements=['1-REQ', 'REQ-1', 'REQ-1'])

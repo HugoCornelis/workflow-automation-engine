@@ -249,6 +249,7 @@ my $global_builtin_operations
        workflow_filenames_known => 1,
        workflow_import => 1,
        workflow_report => 1,
+       workflow_templates => 1,
       };
 
 my $global_known_operation_packages_builtin
@@ -10127,6 +10128,39 @@ sub builtin_workflow_validate_help
 ";
 }
 
+sub builtin_workflow_templates
+{
+    require Neurospaces::KnowledgeAuthoring;
+    print JSON::PP->new->canonical->pretty->encode(Neurospaces::KnowledgeAuthoring::workflow_templates());
+    return '';
+}
+
+sub builtin_workflow_templates_help
+{
+    my $command = shift;
+    return "$command: List offline workflow authoring templates.\n";
+}
+
+sub builtin_workflow_author
+{
+    my $args = shift || [];
+    require Neurospaces::KnowledgeAuthoring;
+    die "Use workflow_author [--apply]\n" if @$args > 1 || (@$args && $args->[0] ne '--apply');
+    my $target = Neurospaces::KnowledgeAuthoring::ask('Existing target');
+    my $operation = Neurospaces::KnowledgeAuthoring::ask('New operation');
+    my $description = Neurospaces::KnowledgeAuthoring::ask('Description');
+    my @commands;
+    while (length(my $command = Neurospaces::KnowledgeAuthoring::ask('Command (empty to finish)'))) { push @commands, '--command', $command; }
+    die "No commands supplied\n" unless @commands;
+    return builtin_workflow_add([$target, $operation, '--description', $description, @commands, (@$args ? () : '--preview')]);
+}
+
+sub builtin_workflow_author_help
+{
+    my $command = shift;
+    return "$command: Interactively propose a workflow; use --apply to write source.\n";
+}
+
 sub builtin_workflow_add
 {
     my $arguments = shift || [];
@@ -10146,6 +10180,8 @@ sub builtin_workflow_add
     my ($option_from_file, $option_from_stdin, $option_sh, $option_description, $option_role);
     my $option_preview;
     my $option_output_json;
+    my ($option_template, $option_document, $option_workflow_id);
+    my @option_parameters;
 
     our $install_options
 	= {
@@ -10156,6 +10192,10 @@ sub builtin_workflow_add
 	   "pl!" => \$option_pl,
 	   "py!" => \$option_py,
            "command=s@" => \@option_commands,
+           "template=s" => \$option_template,
+           "parameter=s@" => \@option_parameters,
+           "from-document=s" => \$option_document,
+           "workflow-id=s" => \$option_workflow_id,
            "from-file=s" => \$option_from_file,
            "from-stdin!" => \$option_from_stdin,
            "sh!" => \$option_sh,
@@ -10200,12 +10240,27 @@ sub builtin_workflow_add
     # construct the list of shell commands in the new workflow
 
     require Neurospaces::KnowledgeAuthoring;
+    if (defined $option_template) {
+        my $templates = Neurospaces::KnowledgeAuthoring::workflow_templates();
+        die "Unknown workflow template: $option_template\n" unless exists $templates->{$option_template};
+        $option_sh = 1 if $option_template eq 'shell';
+        die "Select an existing --role for this template\n" if $option_template =~ /\A(?:remote|docker|tmux)\z/ && !defined $option_role;
+    }
+    die "--parameter requires --template parameterized\n" if @option_parameters && ($option_template // '') ne 'parameterized';
+    die "--from-document requires --workflow-id (and vice versa)\n" if defined($option_document) != defined($option_workflow_id);
     die "Choose just one command input source\n" if
         (@option_commands ? 1 : 0) + (defined $option_from_file ? 1 : 0) +
-        ($option_from_stdin || 0) + (defined $option_bash_history ? 1 : 0) > 1;
+        ($option_from_stdin || 0) + (defined $option_bash_history ? 1 : 0) + (defined $option_document ? 1 : 0) > 1;
     my $shell_commands = [@option_commands];
     my $script;
-    if (defined $option_from_file) {
+    if (defined $option_document) {
+        my ($processor) = grep { -f $_ } ("$FindBin::RealBin/../configured-workflows/document-workflows.py", "$FindBin::RealBin/../share/workflow-automation/document-workflows.py");
+        die "Document workflow extractor unavailable\n" unless $processor;
+        open my $reader, '-|', 'python3', $processor, 'extract', $option_document, '--id', $option_workflow_id or die "Start extractor: $!\n";
+        { local $/; $script = <$reader> // ''; }
+        close $reader or die "Document extraction failed\n";
+        die "Document selection empty\n" unless length $script;
+    } elsif (defined $option_from_file) {
         $script = Neurospaces::KnowledgeAuthoring::read_text($option_from_file);
     } elsif ($option_from_stdin) {
         local $/;
@@ -10314,6 +10369,7 @@ sub builtin_workflow_add
         if exists $operations->{"$target_sub $operation_sub"} || exists $operations->{"$target $operation"};
     my $pathname = Neurospaces::KnowledgeAuthoring::source_path($sources_configuration_directory, $filename);
     if ($option_sh) {
+        die "Parameterized template requires Python\n" if ($option_template // '') eq 'parameterized';
         die "Shell source already exists: $pathname\n" if -e $pathname;
 
         my $body = defined $script ? $script : join("\n", @$shell_commands) . "\n";
@@ -10354,7 +10410,12 @@ sub builtin_workflow_add
     } else {
         die "File already exists: $pathname\n" if -e $pathname;
     }
+    if (($option_template // '') eq 'parameterized') {
+        die "Parameterized template requires Python\n" unless $file_type eq 'python';
+        $implementation = Neurospaces::KnowledgeAuthoring::parameterized_python("${target_sub}_${operation_sub}", $shell_commands, \@option_parameters, $option_description, $option_role);
+    } else {
     $implementation = _workflow_commands_2_implementation($file_type, $option_add_templates, $shell_commands, $target_sub, $operation_sub, $option_description, $option_role);
+    }
     die $$implementation if ref $implementation;
     require Encode;
     $implementation = Encode::encode('UTF-8', $implementation) if utf8::is_utf8($implementation);
@@ -10453,6 +10514,10 @@ sub builtin_workflow_add_completor
 				 '--pl' => 'create the workflow in a Perl workflow file',
 				 '--py' => 'create the workflow in a Python workflow file',
                                  '--command' => 'append a literal command (repeatable)',
+                                 '--template' => 'select an offline authoring template',
+                                 '--parameter' => 'NAME:integer|string:DEFAULT (repeatable)',
+                                 '--from-document' => 'extract a marked document workflow',
+                                 '--workflow-id' => 'select a marked workflow ID',
                                  '--from-file' => 'read a complete Bash procedure',
                                  '--from-stdin' => 'read a complete Bash procedure from STDIN',
                                  '--sh' => 'create a native shell file',
@@ -10501,6 +10566,12 @@ arguments:
 
 options:
 ~~~~~~~~
+
+    ``--template``: Select a template from workflow_templates.
+
+    ``--parameter``: Declare NAME:integer|string:DEFAULT for the Python parameterized template; use shell variables in commands.
+
+    ``--from-document`` and ``--workflow-id``: Import one marked document workflow without executing it.
 
     ``--add-templates``: Add templates and explanatory comments to the created implementation ('all', or 'options', 'completions', 'help', or a combination of those).
 

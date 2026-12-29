@@ -16,6 +16,7 @@ command_tests:
       The default command is 'run-tests'.
       
       commands:
+          author               Interactively propose a test specification.
           command-add          Add a command with explicit expected behaviour.
           command-correct      Propose an expected-output change from an existing error report.
           command-update       Propose or apply an explicit replacement of one read assertion.
@@ -29,6 +30,7 @@ command_tests:
           report-summaries     Report the summary filenames of the previously generated vigilia report.
           run-tests            Run the tests, possibly with an executor that converts the tests rather than running them.
           specification-validateValidate declarative YAML sources without executing tests.
+          templates            List offline specification authoring templates.
           template-selftest    Self-test the declarative processing-chain string interpolation.
           timelines-document   Assemble expected and actual timeline HTML documents from the conversion cases.
       

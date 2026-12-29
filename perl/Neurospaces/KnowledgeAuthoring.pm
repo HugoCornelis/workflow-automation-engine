@@ -156,4 +156,47 @@ sub apply_plan {
     }
     die $error;
 }
+# Shared, offline authoring frontend helpers. No procedure is run here.
+sub ask {
+    my ($label) = @_;
+    print STDERR "$label: ";
+    my $value = <STDIN>;
+    die "Authoring cancelled (end of input)\n" unless defined $value;
+    chomp $value;
+    return $value;
+}
+sub workflow_templates {
+    return {
+        simple => 'One explicit command', sequence => 'Explicit command sequence',
+        shell => 'Preserve a shell procedure', parameterized => 'Python argument parser and shell environment parameters',
+        remote => 'Commands on an existing role', docker => 'Commands on an existing Docker role',
+        tmux => 'Commands on an existing tmux role', composition => 'Explicit workflow invocations',
+        build => 'Explicit build commands', verification => 'Explicit verification commands', publication => 'Explicit publication commands',
+    };
+}
+sub parameterized_python {
+    my ($name, $commands, $parameters, $description, $role) = @_;
+    require JSON::PP;
+    my $literal = sub { JSON::PP->new->allow_nonref->encode($_[0]) };
+    die "Parameterized template needs commands and parameters\n" unless @$commands && @$parameters;
+    my (%seen, @args, @exports, @completion);
+    for my $p (@$parameters) {
+        my ($key, $type, $default) = split /:/, $p, 3;
+        die "Parameter must be NAME:integer| string:DEFAULT\n" unless defined $default && $key =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/ && $type =~ /\A(?:integer|string)\z/ && !$seen{$key}++ && $key ne 'help';
+        die "Invalid integer default\n" if $type eq 'integer' && $default !~ /\A-?[0-9]+\z/;
+        my $value = $type eq 'integer' ? 0 + $default : $literal->($default);
+        my $pytype = $type eq 'integer' ? 'int' : 'str';
+        push @args, '    parser.add_argument(' . $literal->("--$key") . ", type=$pytype, default=$value)";
+        push @exports, $literal->("export $key=") . " + shlex.quote(str(args.$key)) + \"; \"";
+        push @completion, $literal->("--$key") . ': ' . $literal->($type);
+    }
+    my $body = "import argparse\nimport shlex\n\ndef $name(argv):\n    parser = argparse.ArgumentParser(description=" . $literal->($description // $name) . ")\n";
+    $body .= join("\n", @args) . "\n    args = parser.parse_args(argv)\n    prefix = " . join(' + ', @exports) . "\n";
+    $body .= '    commands = [' . join(', ', map { $literal->($_) } @$commands) . "]\n";
+    $body .= '    execute_command_array([prefix + command for command in commands]' . (defined $role ? ', {"role": ' . $literal->($role) . '}' : '') . ")\n\n";
+    $body .= "def ${name}_help(command, argv):\n    return command + " . $literal->(": " . ($description // $name) . " Options: " . join(", ", @$parameters)) . "\n\n";
+    $body .= "def ${name}_completor(command, argv, analysis):\n    return {" . join(', ', @completion) . "}\n";
+    return $body;
+}
+
 1;

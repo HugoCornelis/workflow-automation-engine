@@ -1101,6 +1101,8 @@ Note that more keywords have been defined, including for running C and perl code
 # its runtime environment nor construct a test report. The generated knowledge
 # remains ordinary Vigilia YAML.
 my %authoring_description = (
+    'templates' => 'List offline specification authoring templates.',
+    'author' => 'Interactively propose a test specification.',
     'command-add' => 'Add a command with explicit expected behaviour.',
     'command-update' => 'Propose or apply an explicit replacement of one read assertion.',
     'command-correct' => 'Propose an expected-output change from an existing error report.',
@@ -1108,13 +1110,16 @@ my %authoring_description = (
     'specification-validate' => 'Validate declarative YAML sources without executing tests.',
 );
 my %authoring_usage = (
-    'command-add' => "Options:\n    --command COMMAND --description TEXT  Alternative to positional command and description.\n    --expect-text TEXT, --command-output TEXT  Literal output expectation.\n    --expect-exact TEXT  Complete remaining output.\n    --expect-regex REGEX  Pattern expectation.\n    --expect-from-file FILE  Independent exact reference.\n    --expect-file FILE --reference-file FILE  Artifact comparison.\n    --expect-exit-code N  Expected exit status (0..255).\n    --timeout N, --tag TAG, --requirement ID  Assertion metadata.\n    --capture --preview  Observe local stdout and propose a candidate (never write).\n    --test-prefix N, --command-comment TEXT, --test-comment TEXT  Source metadata.\n    --preview, --output-stdout  Print JSON change plan without writing.\n    --output-json  Print applied change plan.\n    --help  Show this help message.\n",
+    templates => "List available templates (JSON).\n",
+    author => "Options: --apply writes the source (default preview).\n",
+    'command-add' => "Options:\n    --command COMMAND --description TEXT  Alternative to positional command and description.\n    --template NAME  Select a specification template.\n    --expect-prompt TEXT --send TEXT  Optional readiness or interactive input.\n    --expect-text TEXT, --command-output TEXT  Literal output expectation.\n    --expect-exact TEXT  Complete remaining output.\n    --expect-regex REGEX  Pattern expectation.\n    --expect-from-file FILE  Independent exact reference.\n    --expect-file FILE --reference-file FILE  Artifact comparison.\n    --expect-exit-code N  Expected exit status (0..255).\n    --timeout N, --tag TAG, --requirement ID  Assertion metadata.\n    --capture --preview  Observe local stdout and propose a candidate (never write).\n    --test-prefix N, --command-comment TEXT, --test-comment TEXT  Source metadata.\n    --preview, --output-stdout  Print JSON change plan without writing.\n    --output-json  Print applied change plan.\n    --help  Show this help message.\n",
     'command-update' => "Options:\n    --assertion N  One-based assertion index (default 1).\n    --expect-text TEXT, --command-output TEXT, --expect-exact TEXT, --expect-regex REGEX  Replacement.\n    --apply  Apply the reviewed replacement (default preview).\n    --output-json  Print JSON change plan.\n    --help  Show this help message.\n",
     'command-correct' => "Options:\n    --apply  Apply the proposed literal/exact correction (default preview).\n    --convert-seen-0d-0a-to-0a-newlines  Normalize observed line endings (default on).\n    --output-json  Print JSON change plan.\n    --help  Show this help message.\n",
     'specification-validate' => "Options:\n    --strict  Treat unsupported extension fields as errors.\n    --output-json  Print structured diagnostics (default).\n    --help  Show this help message.\n",
     'module-create' => "Options:\n    --file-structured  Create summary.yml and command_definitions (default standalone).\n    --comment TEXT  Module comment.\n    --preview, --output-json  Preview the source change plan (JSON).\n    --output-yaml  Preview the source change plan (YAML).\n    --help  Show this help message.\n",
 );
 my %authoring_synopsis = (
+    templates => "", author => "",
     'command-add' => "<module-name> <command-name> <'command-test-description'>",
     'command-update' => "<module-name> <command-name>",
     'command-correct' => '<error-report-directory>',
@@ -1122,7 +1127,8 @@ my %authoring_synopsis = (
     'module-create' => '<module-name> <module-description> [<explanation>] [<purpose>]',
 );
 my %authoring_options = (
-    'command-add' => [qw(command=s description=s expect-text=s command-output=s expect-exact=s expect-regex=s expect-from-file=s expect-file=s reference-file=s expect-exit-code=i timeout=s tag=s@ requirement=s@ capture! test-prefix=s command-comment=s test-comment=s preview! output-stdout! output-json! output-yaml! convert-seen-0d-0a-to-0a-newlines! yaml-work-around! command-prefix=s)],
+    templates => [], author => [qw(apply!)],
+    'command-add' => [qw(template=s expect-prompt=s send=s command=s description=s expect-text=s command-output=s expect-exact=s expect-regex=s expect-from-file=s expect-file=s reference-file=s expect-exit-code=i timeout=s tag=s@ requirement=s@ capture! test-prefix=s command-comment=s test-comment=s preview! output-stdout! output-json! output-yaml! convert-seen-0d-0a-to-0a-newlines! yaml-work-around! command-prefix=s)],
     'command-update' => [qw(assertion=i expect-text=s command-output=s expect-exact=s expect-regex=s apply! output-json! output-yaml! preview!)],
     'command-correct' => [qw(apply! output-json! output-stdout! preview! convert-seen-0d-0a-to-0a-newlines! yaml-work-around!)],
     'specification-validate' => [qw(strict! output-json!)],
@@ -1136,7 +1142,7 @@ for my $name (sort keys %authoring_description) {
     }
     $global_command_line_configuration->{command_configuration}->{known_commands}->{$name} = {
         description => $authoring_description{$name}, executor => 'main::harness_knowledge_authoring',
-        authoring => 1, ($name eq 'specification-validate' ? (skip_configuration => 1) : ()), help => {synopsis => "$0 $name <options> $authoring_synopsis{$name}", usage => $authoring_usage{$name}},
+        authoring => 1, ($name =~ /\A(?:specification-validate|templates)\z/ ? (skip_configuration => 1) : ()), help => {synopsis => "$0 $name <options> $authoring_synopsis{$name}", usage => $authoring_usage{$name}},
         options => \%options,
     };
 }
@@ -1147,6 +1153,26 @@ sub harness_knowledge_authoring
     require Neurospaces::Tester::Authoring;
     require Neurospaces::KnowledgeAuthoring;
     my %o = map { my $key = $_; $key =~ s/[=].*|!\z//; ($key => ref $definition->{options}{$_} eq 'ARRAY' ? $definition->{options}{$_} : ${$definition->{options}{$_}}) } keys %{$definition->{options}};
+    if ($operation eq 'templates') {
+        die "templates takes no arguments\n" if @$args;
+        print JSON::PP->new->canonical->pretty->encode(Neurospaces::Tester::Authoring::templates());
+        return '';
+    }
+    if ($operation eq 'author') {
+        die "author takes no positional arguments\n" if @$args;
+        my $name = Neurospaces::KnowledgeAuthoring::ask('Module');
+        my $command = Neurospaces::KnowledgeAuthoring::ask('Command');
+        my $description = Neurospaces::KnowledgeAuthoring::ask('Requirement description');
+        my $kind = Neurospaces::KnowledgeAuthoring::ask('Expectation (exit-code, exact, text, regex)');
+        my %kinds = ('exit-code' => 'exit_code', exact => 'exact', text => 'text', regex => 'regex');
+        die "Unknown expectation type\n" unless exists $kinds{$kind};
+        my $value = Neurospaces::KnowledgeAuthoring::ask('Independent expected value');
+        my $spec = Neurospaces::Tester::Authoring::build_command($command, $description, {$kinds{$kind} => $value});
+        my $plan = Neurospaces::Tester::Authoring::command_plan($global_config->{tests_directory}, $name, $spec);
+        Neurospaces::KnowledgeAuthoring::apply_plan($plan) if $o{apply};
+        print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
     if ($operation eq 'specification-validate') {
         die "Supply one or more YAML source paths\n" unless @$args;
         my @issues = map { @{Neurospaces::Tester::Authoring::validate_file($_, $o{strict})} } @$args;
@@ -1172,7 +1198,7 @@ sub harness_knowledge_authoring
         die "--command-prefix is no longer supported; specify the command explicitly\n" if defined $o{'command-prefix'};
         die "Use literal output; --yaml-work-around is obsolete\n" if $o{'yaml-work-around'};
         die "Choose one of --expect-text and --command-output\n" if defined $o{'expect-text'} && defined $o{'command-output'};
-        my %expect = (text => $o{'expect-text'} // $o{'command-output'}, exact => $o{'expect-exact'}, regex => $o{'expect-regex'},
+        my %expect = (template => $o{template}, prompt => $o{'expect-prompt'}, send => $o{send}, text => $o{'expect-text'} // $o{'command-output'}, exact => $o{'expect-exact'}, regex => $o{'expect-regex'},
             from_file => $o{'expect-from-file'}, output_file => $o{'expect-file'}, reference_file => $o{'reference-file'},
             exit_code => $o{'expect-exit-code'}, timeout => $o{timeout}, requirements => $o{requirement}, tags => $o{tag},
             command_comment => $o{'command-comment'}, test_comment => $o{'test-comment'}, normalize => $o{'convert-seen-0d-0a-to-0a-newlines'});

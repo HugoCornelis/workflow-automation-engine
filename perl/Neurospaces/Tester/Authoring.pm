@@ -46,9 +46,33 @@ sub module_plan {
     return \@plan;
 }
 
+sub templates {
+    return { 'exit-code' => 'Expected exit status', 'exact-output' => 'Exact output',
+        'pattern-output' => 'Regular expression', interactive => 'Read a prompt and send a reply',
+        'file-comparison' => 'Compare an artifact with a reference after a readiness message',
+        'reference-comparison' => 'Independent reference output', requirement => 'Traceable requirement',
+        'numerical-comparison' => 'Exit status of an independently reviewed numerical comparator',
+        statistical => 'Exit status of an independently reviewed statistical comparator',
+        'parameter-sweep' => 'Exit status of an independently reviewed sweep driver',
+        docker => 'Explicit expectation for a command using existing module Docker harness' };
+}
+sub check_template {
+    my ($name, $o) = @_;
+    return unless defined $name;
+    die "Unknown specification template: $name\n" unless exists templates()->{$name};
+    my %required = ('exit-code' => 'exit_code', 'exact-output' => 'exact', 'pattern-output' => 'regex',
+        interactive => 'prompt', 'file-comparison' => 'output_file', 'reference-comparison' => 'from_file',
+        'numerical-comparison' => 'exit_code', statistical => 'exit_code', 'parameter-sweep' => 'exit_code');
+    die "Template $name needs $required{$name}\n" if exists $required{$name} && !defined $o->{$required{$name}};
+    die "Requirement template needs --requirement\n" if $name eq 'requirement' && !@{$o->{requirements} || []};
+    die "File comparison template needs --expect-prompt for artifact readiness\n" if $name eq 'file-comparison' && !defined $o->{prompt};
+}
+
 sub build_command {
     my ($command, $description, $o) = @_;
     die "Command and description are required\n" unless defined $command && length $command && defined $description && length $description;
+    check_template($o->{template}, $o);
+    die "--send requires --expect-prompt\n" if defined $o->{send} && !defined $o->{prompt};
     my @reads = grep { defined $o->{$_} } qw(text exact regex from_file output_file);
     die "Choose one output expectation\n" if @reads > 1;
     my $test = {description => $description};
@@ -79,7 +103,13 @@ sub build_command {
     $test->{tags} = $o->{tags} if $o->{tags} && @{$o->{tags}};
     $test->{comment} = $o->{test_comment} if defined $o->{test_comment};
     $test->{white_space} = 'convert seen 0a to 0d 0a newlines' if $o->{normalize};
-    my $definition = {command => $command, description => $description, command_tests => [$test]};
+    my @tests;
+    if (defined $o->{prompt}) {
+        push @tests, {description => 'Wait for readiness or prompt', read => $o->{prompt}, (defined $o->{timeout} ? (timeout => $test->{timeout}) : ())};
+        $test->{write} = $o->{send} if defined $o->{send};
+    }
+    push @tests, $test;
+    my $definition = {command => $command, description => $description, command_tests => \@tests};
     $definition->{comment} = $o->{command_comment} if defined $o->{command_comment};
     return $definition;
 }

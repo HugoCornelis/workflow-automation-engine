@@ -40,7 +40,7 @@ dist_bin_SCRIPTS = \
 
 # Bootstrap-compatible local stage execution API for shell workflow plugins.
 workflowruntimedir = $(datadir)/workflow-automation
-dist_workflowruntime_DATA = bin/workflow-files/local-stage-execution.bash
+dist_workflowruntime_DATA = bin/workflow-files/local-stage-execution.bash configured-workflows/document-workflows.py
 
 workflowautomationtestdir=$(prefix)/neurospaces/workflow-automation
 nobase_dist_workflowautomationtest_DATA=@TEST_SPECIFICATION_FILES@
