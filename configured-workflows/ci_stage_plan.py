@@ -14,6 +14,7 @@ PRELIMINARY = (
     ('execution-metadata-regression', ('python3', 'ci/tests/test-execution-metadata.py')),
     ('artifact-regression', ('python3', 'ci/tests/test-download-artifacts.py')),
     ('workflow-native-colour-regression', ('python3', 'ci/tests/test-workflow-native-colour.py')),
+    ('markdown-view-regression', ('python3', 'ci/tests/test-markdown-view.py')),
     ('docker-build-regression', ('python3', 'ci/tests/test-docker-build.py')),
     ('docker-network-regression', ('python3', 'ci/tests/test-docker-network.py')),
     ('docker-suite-regression', ('python3', 'ci/tests/test-docker-suite.py')),

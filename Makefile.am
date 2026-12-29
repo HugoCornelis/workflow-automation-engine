@@ -101,6 +101,7 @@ EXTRA_DIST = \
 	ci/install-dependencies.sh \
 	ci/test.sh \
 	ci/tests/test-documentation.py \
+	ci/tests/test-markdown-view.py \
 	ci/validate-report.pl \
 	configure.ac \
 	docs/README.md \
