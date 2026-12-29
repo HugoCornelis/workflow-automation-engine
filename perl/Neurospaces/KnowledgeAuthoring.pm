@@ -26,6 +26,17 @@ sub shell_quote {
     return "'$text'";
 }
 
+# Preserve the historical presentation of ordinary script paths.  Arguments
+# remain individually quoted, including empty strings and shell metacharacters.
+sub shell_script_command {
+    my ($script, @arguments) = @_;
+    # Only absolute or explicitly relative pathnames can be emitted bare;
+    # everything else is quoted (and a leading option is not a script path).
+    my $word = $script =~ m{\A(?:/|\./|\.\./)[A-Za-z0-9_./-]+\z}
+        ? $script : shell_quote($script);
+    return join ' ', $word, map { shell_quote($_) } @arguments;
+}
+
 sub relative_name {
     my ($name) = @_;
     die "Unsafe relative source name\n" unless defined $name &&

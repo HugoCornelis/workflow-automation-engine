@@ -16965,7 +16965,7 @@ sub schedule_operation_execute
 	my $shell_script = "$commands_data_directory/$target/$operator";
 
         require Neurospaces::KnowledgeAuthoring;
-        Command::execute_shell_command(join ' ', map { Neurospaces::KnowledgeAuthoring::shell_quote($_) } ("$shell_script.sh", @$arguments));
+        Command::execute_shell_command(Neurospaces::KnowledgeAuthoring::shell_script_command("$shell_script.sh", @$arguments));
     }
 
     # ... or as a yaml script ...
