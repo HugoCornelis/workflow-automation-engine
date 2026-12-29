@@ -88,5 +88,5 @@ past results.
 expected behavior without executing it. [Retained publications](reference/vigilia-publication.md)
 show validated observations, comparisons and figures; viewing does not execute
 an application. For an end-to-end introduction see
-[using both tools](user-guide/using-workflow-and-vigilia.md), then the
+[native knowledge authoring tutorial](tutorials/knowledge-authoring.md), then the
 [integrated engineering tutorial](tutorials/integrated-engineering-example.md).

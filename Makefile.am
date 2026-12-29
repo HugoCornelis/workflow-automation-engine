@@ -149,6 +149,7 @@ EXTRA_DIST = \
 	docs/demos/signal-parameter-sweep.md \
 	docs/demos/retained-collection.md \
 	docs/tutorials/README.md \
+	docs/tutorials/knowledge-authoring.md \
 	docs/tutorials/workflow-extension-programming.md \
 	docs/tutorials/workflow-execution-and-composition.md \
 	docs/tutorials/vigilia-specification-development.md \

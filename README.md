@@ -52,7 +52,8 @@ No Docker daemon, remote host or AI account is needed for the following local tu
 
 ## Start with native authoring
 
-After installation, follow the [executable knowledge authoring guide](docs/user-guide/knowledge-authoring.md)
+After installation, start with the [executable authoring tutorial](docs/tutorials/knowledge-authoring.md),
+then follow the [executable knowledge authoring guide](docs/user-guide/knowledge-authoring.md)
 for template discovery, source previews and validation. Native authoring
 creates ordinary Python, Perl, shell and YAML sources that you can inspect
 and share; AI is optional. The [knowledge lifecycle](docs/executable-knowledge-lifecycle.md)
