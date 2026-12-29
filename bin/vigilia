@@ -490,22 +490,27 @@ sub command_line_dispatch
 
     my $reporting_directory = $global_config->{reporting_directory};
 
+    # Keep the lock alive through cleanup, execution and report finalization.
+    # The lock lives beside the directory, not inside the tree we may remove.
+    my $report_lock = Heterarch::Test::Reporting::_lock_report_directory($reporting_directory);
+
     if ($harness_command eq 'run-tests' && !@$option_parameters)
     {
-	`rm -fr '$reporting_directory'`;
+        Heterarch::Test::Reporting::_reset_report_directory($reporting_directory);
     }
 
     my $error = Heterarch::Test::Reporting::_reporting_directory_create($reporting_directory);
 
     if ($error)
     {
-	die "*** Error: cannot create directory $reporting_directory for error reporting ($error).\n";
+        die "*** Error: cannot create directory $reporting_directory for error reporting ($error).\n";
     }
 
     # instantiate the reporter
 
     my $reporter_type = (exists $harness_command_definition->{capture_stdout}
-        && !$harness_command_definition->{capture_stdout}) ? 'linear' : $option_console_type;
+        && !$harness_command_definition->{capture_stdout}) || $harness_command eq 'module-update'
+        ? 'linear' : $option_console_type;
     my $reporter_class = $global_reporter_classes->{$reporter_type}->{class};
 
     my $reporter_options = {
@@ -522,6 +527,11 @@ sub command_line_dispatch
         $reporter_options->{image_preparation} = 1;
         $default_reporter = Heterarch::Test::Reporting->new_with_transcript(
             $option_console_type, $reporter_options);
+    }
+    elsif ($reporter_type eq 'multiplexer')
+    {
+        $default_reporter = Heterarch::Test::Reporting->new_with_transcript(
+            $reporter_type, $reporter_options);
     }
     else
     {
@@ -1478,7 +1488,7 @@ sub harness_command_module_update
 
     # create an execution context for running the tests
 
-    my $execution_context = Heterarch::Test::ExecutionContext->new($model_library_shas, 0, );
+    my $execution_context = Heterarch::Test::ExecutionContext->new($model_library_shas, 0, $reporter);
 
     # create a test executor for running and updating the tests
 
@@ -1970,7 +1980,7 @@ sub harness_command_run_tests
 
     # create an execution context for running the tests
 
-    my $execution_context = Heterarch::Test::ExecutionContext->new($model_library_shas, $expected_test_total, );
+    my $execution_context = Heterarch::Test::ExecutionContext->new($model_library_shas, $expected_test_total, $reporter);
 
     # create a test executor for running the tests following the requested type of output
 
@@ -7038,21 +7048,10 @@ sub new
 
     my $expected_test_total = shift;
 
-    $global_console_window_configuration->{progress_bar}->{formatter_options}->{total} = $expected_test_total;
-
-    # for an unknown total testing of the progress bar
-    # $global_console_window_configuration->{progress_bar}->{formatter_options}->{total} = 0;
-
-    my $reporter_class = $global_reporter_classes->{$option_console_type}->{class};
-
-    my $reporter
-	= $reporter_class->new(
-			       {
-				configuration => $global_console_window_configuration,
-				expected_total => $expected_test_total,
-				fd_output => $global_fd_output,
-			       },
-			      );
+    # Discovery and execution share one reporter and one transcript sink.
+    # Switch the display configuration, not the underlying filehandle.
+    my $reporter = shift or die "$0: execution context requires its owning reporter\n";
+    $reporter->configure_execution($global_console_window_configuration, $expected_test_total);
 
     my $self
 	= {
@@ -14874,6 +14873,44 @@ sub run_with_stdout_captured
 }
 
 
+# A stable sibling lock survives removal/recreation of the report directory.
+# Never unlink the lockfile on release: another process could already hold
+# its inode.  The kernel releases the advisory lock when the owner exits.
+sub _lock_report_directory
+{
+    my ($directory) = @_;
+    require Cwd;
+    require Fcntl;
+    die "$0: reporting directory must not be a symbolic link: $directory\n"
+        if -l $directory;
+    my $canonical = Cwd::abs_path($directory);
+    die "$0: cannot resolve reporting directory $directory: $!\n"
+        unless defined $canonical && -d $canonical;
+    my $path = "$canonical.vigilia.lock";
+    sysopen(my $lock, $path, Fcntl::O_RDWR() | Fcntl::O_CREAT() | Fcntl::O_NOFOLLOW(), 0600)
+        or die "$0: cannot open report lock $path: $!\n";
+    die "$0: report lock is not a regular file: $path\n" unless -f $lock;
+    flock($lock, Fcntl::LOCK_EX() | Fcntl::LOCK_NB())
+        or die "$0: reporting directory is already in use (or cannot be locked): $directory ($!)\n";
+    return $lock;
+}
+
+
+sub _reset_report_directory
+{
+    my ($directory) = @_;
+    require Cwd;
+    require File::Path;
+    my $canonical = Cwd::abs_path($directory);
+    my $cwd = Cwd::abs_path('.');
+    die "$0: refusing to remove the working directory or an ancestor: $directory\n"
+        unless defined($canonical) && $canonical ne '/' && $cwd ne $canonical
+            && index($cwd, "$canonical/") != 0;
+    File::Path::remove_tree($directory, {error => \my $errors});
+    die "$0: cannot clear reporting directory $directory\n" if @$errors || -e $directory;
+}
+
+
 # Transcript creation is independent of the chosen console presentation.
 # The same linear sink is used by the legacy test multiplexer and by
 # commands that require a transcript in every console mode.
@@ -14881,8 +14918,9 @@ sub _open_transcript
 {
     my ($directory) = @_;
     my $path = "$directory/linear_log.txt";
-    my $fd = IO::File->new(">$path")
-        or die "$0: cannot create transcript $path: $!";
+    require Fcntl;
+    sysopen(my $fd, $path, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0666)
+        or die "$0: cannot create new transcript $path: $!";
     $fd->autoflush(1);
     return $fd;
 }
@@ -14895,6 +14933,7 @@ sub new_with_transcript
         %$options,
         presentation_type => $console_type eq 'linear' ? 'linear' : 'status',
         transcript_fd => _open_transcript($global_config->{reporting_directory}),
+        transcript_path => "$global_config->{reporting_directory}/linear_log.txt",
     });
 }
 
@@ -14926,6 +14965,16 @@ sub set_progress_total
 {
     my ($self, $total) = @_;
     $self->{configuration}->{progress_bar}->{formatter_options}->{total} = $total;
+}
+
+
+# Preserve counters collected during library discovery while changing display.
+sub configure_execution
+{
+    my ($self, $configuration, $total) = @_;
+    $self->{configuration} = $configuration;
+    $self->{expected_total} = $total;
+    $self->set_progress_total($total);
 }
 
 
@@ -15967,7 +16016,7 @@ sub new
     my $reporter_class_1 = $global_reporter_classes->{$reporter_type_1}->{class};
 
     my $fd_output_linear = $options->{transcript_fd}
-        // Heterarch::Test::Reporting::_open_transcript($global_config->{reporting_directory});
+        or die "$0: multiplexer requires an explicitly owned transcript\n";
 
     my $reporter1
 	= $reporter_class_1->new
@@ -15999,6 +16048,7 @@ sub new
 	   # be mirrored into linear_log.txt.
 
 	   fd_output => $fd_output_linear,
+           transcript_path => $options->{transcript_path},
 	   capture_stdout => 1,
 	  };
 
@@ -16172,6 +16222,13 @@ sub set_progress_total
 {
     my ($self, $total) = @_;
     $_->set_progress_total($total) for @{$self->{reporters}};
+}
+
+
+sub configure_execution
+{
+    my ($self, $configuration, $total) = @_;
+    $_->configure_execution($configuration, $total) for @{$self->{reporters}};
 }
 
 

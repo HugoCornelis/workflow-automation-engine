@@ -595,11 +595,9 @@ sub _report_error_add {
 ''' + section("sub start\n{\n    my $self = shift;\n}", "package Heterarch::Test::Reporting::ConsoleWindow;\n") + section("package Heterarch::Test::Reporting::ConsoleWindow;\n", "package Utilities;\n") + r'''
 package main;
 sub run_fixture {
-    my $class = $global_reporter_classes->{$option_console_type}->{class};
+    my ($definition, $command, $arguments, $reporter) = @_;
     $global_console_window_configuration->{plain_output} = ! -t $global_fd_output;
-    $global_console_window_configuration->{progress_bar}->{formatter_options}->{total} = 4;
-    my $reporter = $class->new({configuration => $global_console_window_configuration,
-                               fd_output => $global_fd_output});
+    $reporter->configure_execution($global_console_window_configuration, 4);
     $reporter->start();
     $reporter->report_message('message_info', 'Starting Docker build attempt 1');
     $reporter->report_progress('progress_bar', 1); # blocked/processed, not executed
