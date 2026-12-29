@@ -475,7 +475,7 @@ sub command_line_dispatch
 
     my $harness_command_executor = $harness_command_definition->{executor};
 
-    if ($harness_command_definition->{authoring}) {
+    if ($harness_command_definition->{authoring} || $harness_command_definition->{reportless}) {
         no strict 'refs';
         return &$harness_command_executor($harness_command_definition, $harness_command, $arguments);
     }
@@ -504,7 +504,9 @@ sub command_line_dispatch
 
     # instantiate the reporter
 
-    my $reporter_class = $global_reporter_classes->{$option_console_type}->{class};
+    my $reporter_type = (exists $harness_command_definition->{capture_stdout}
+        && !$harness_command_definition->{capture_stdout}) ? 'linear' : $option_console_type;
+    my $reporter_class = $global_reporter_classes->{$reporter_type}->{class};
 
     my $reporter_options = {
         configuration => $global_console_window_library_configuration,
@@ -892,6 +894,7 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
     = {
        description => "Create an initial test configuration with instructions how to expand it to a full test suite.",
        executor => "main::harness_command_configuration_create",
+       reportless => 1,
        help => {
 		synopsis => "$0 configuration-create <options> <package-name> <package-version> [ <test-module-name> ]",
 		usage => "Options:
@@ -1287,6 +1290,7 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
     = {
        description => "Renumber the command_definitions of the given module.",
        executor => "main::harness_command_module_renumber",
+       reportless => 1,
        help => {
 		synopsis => "$0 module-renumber <options> <module-name>",
 		usage => "This command reads the command definitions of the given test module and renumbers them according to the given options.  The test module must be file-structured yaml.
@@ -2027,6 +2031,7 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
     = {
        description => "Report the summary filenames of the previously generated vigilia report.",
        executor => "main::harness_command_report_summaries",
+       reportless => 1,
        help => {
 		synopsis => "$0 report-summaries <options> [ <module-name> [ <command-name> ] ]",
 		usage => "Options:
@@ -2207,7 +2212,8 @@ sub application_initialize_configuration_and_environment
     }
 
     initialize_config($harness_command);
-    return if $command_line_configuration->{command_configuration}{known_commands}{$harness_command}{authoring};
+    return if $command_line_configuration->{command_configuration}{known_commands}{$harness_command}{authoring}
+        || $command_line_configuration->{command_configuration}{known_commands}{$harness_command}{reportless};
 
     initialize_config_environment();
 
@@ -2436,7 +2442,8 @@ sub initialize_config
         $global_config->{reporting_directory} .= '-images-build';
     }
 
-    return if $global_command_line_configuration->{command_configuration}{known_commands}{$harness_command // ''}{authoring};
+    return if $global_command_line_configuration->{command_configuration}{known_commands}{$harness_command // ''}{authoring}
+        || $global_command_line_configuration->{command_configuration}{known_commands}{$harness_command // ''}{reportless};
     my $reporting_directory = "$global_config->{reporting_directory}";
 
     # Reserve override-run output atomically; never reuse or remove a
@@ -16630,6 +16637,8 @@ $global_command_line_configuration->{command_configuration}->{known_commands}->{
     = {
        description => "Self-test the declarative processing-chain string interpolation.",
        executor => "main::harness_command_template_selftest",
+       reportless => 1,
+       skip_configuration => 1,
        capture_stdout => 0,
        help => {
 		synopsis => "$0 template-selftest",
