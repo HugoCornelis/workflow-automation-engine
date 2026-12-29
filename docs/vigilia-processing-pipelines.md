@@ -1218,7 +1218,9 @@ A typical retained sweep has this layout:
 sweep-results/
   plan.json                  canonical retained source plan
   inspection/<point>/        native parameter inspection reports
+  inspection/<point>.vigilia.lock  optional native coordination sidecar
   runs/<point>/              independent native verification reports
+  runs/<point>.vigilia.lock        optional native coordination sidecar
   logs/<point>.inspect.log   inspection console transcript
   logs/<point>.run.log       verification console transcript
   sweep.json                 aggregate plan/identity/outcome reconciliation
@@ -1229,8 +1231,10 @@ Native reports with a validated invocation and completed evidence are sealed
 using `vigilia-evidence`; partial/refused reports that cannot be sealed remain
 retained only as diagnostics. `sweep-manifest.json` uses the native evidence
 inventory, hashing and atomic-write utilities to cover every retained regular
-file (including each nested native evidence manifest). Symlinks and special
-files are refused. The independently callable `validate` recomputes the outer
+file (including each nested native evidence manifest). Empty native report
+lock sidecars are allowed only for attempted points, remain covered by the
+outer inventory, and do not count as report directories. Older sweeps without
+sidecars remain valid. Symlinks and special files are refused. The independently callable `validate` recomputes the outer
 inventory, re-expands the retained plan, rechecks inspections, inner native
 seals, application/processing identities, JUnit and point outcomes, and
 reconciles ordering and stop/continue gates. It does not consult the project or

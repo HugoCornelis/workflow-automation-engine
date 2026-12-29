@@ -2265,6 +2265,46 @@ class SweepTests(unittest.TestCase):
                 row, = self.sweep['validate'](out)['points']
                 self.assertEqual((row['inspection_status'], row['status']), states)
 
+    def test_native_report_lock_sidecars_are_bounded_and_sealed(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixtures = {'case-1': self.fixture(root / 'fixture', '4')}
+            runner = self.runner(fixtures, [])
+
+            def locked_runner(argv, workspace, log, timeout):
+                code = runner(argv, workspace, log, timeout)
+                report = Path(argv[argv.index('--reporting-directory') + 1])
+                report.with_name(report.name + '.vigilia.lock').touch()
+                return code
+
+            out = root / 'sweep'
+            self.assertEqual(self.sweep['execute'](self.plan('4'), root, out, locked_runner), 0)
+            self.assertEqual(self.sweep['validate'](out)['counts']['passed'], 1)
+            paths = {entry['path'] for entry in self.sweep['manifest'](out)['files']}
+            self.assertIn('inspection/case-1.vigilia.lock', paths)
+            self.assertIn('runs/case-1.vigilia.lock', paths)
+
+            def reseal():
+                self.sweep['write_json'](out / 'sweep-manifest.json', self.sweep['manifest'](out))
+
+            for folder in ('inspection', 'runs'):
+                unknown = out / folder / 'unplanned.vigilia.lock'
+                unknown.touch(); reseal()
+                with self.assertRaisesRegex(ValueError, 'invalid .* entries'):
+                    self.sweep['validate'](out)
+                unknown.unlink()
+                lock = out / folder / 'case-1.vigilia.lock'
+                lock.write_text('unexpected data'); reseal()
+                with self.assertRaisesRegex(ValueError, 'invalid .* report lock'):
+                    self.sweep['validate'](out)
+                lock.write_bytes(b'')
+                reseal()
+                self.assertEqual(self.sweep['validate'](out)['counts']['passed'], 1)
+                lock.unlink()
+                with self.assertRaisesRegex(ValueError, 'inventory/digests'):
+                    self.sweep['validate'](out)
+                lock.touch(); reseal()
+
     def test_literal_transport_success_and_outer_inventory(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
