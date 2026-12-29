@@ -10,6 +10,7 @@ not learn the other engine or the advanced processing system first.
 
 - [Workflow user guide](user-guide/workflow.md): use existing procedures or create a shell-only project.
 - [Vigilia user guide](user-guide/vigilia.md): specify and verify basic product behavior.
+- [Executable knowledge authoring](user-guide/knowledge-authoring.md): create, preview, validate, edit and propose process and product knowledge.
 - [Using both tools together](user-guide/using-workflow-and-vigilia.md): build, verify and diagnose a regression.
 - [Original introductory examples](../README.md#getting-started-with-workflow): a small greeting exercise.
 

@@ -9436,6 +9436,24 @@ sub builtin_workflow_validate_help
 ";
 }
 
+sub builtin_workflow_edit
+{
+    my $args = shift || [];
+    return '' unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
+    die "workflow_edit expects one source-relative filename\n" unless @$args == 1 && $args->[0] =~ /\.(?:py|pl|sh)\z/;
+    require Neurospaces::KnowledgeAuthoring;
+    my $root = $global_field_project_configuration->{sources_configuration_directory} or die "Project required\n";
+    my $path = Neurospaces::KnowledgeAuthoring::source_path($root, $args->[0]);
+    Neurospaces::KnowledgeAuthoring::edit_source($path);
+    return builtin_workflow_validate([@$args]);
+}
+
+sub builtin_workflow_edit_help
+{
+    my $command = shift;
+    return "$command: Edit a source-relative Python, Perl or shell file and validate it.\nUses WORKFLOW_EDITOR, VISUAL, EDITOR or vi. Edits are not automatically reverted.\n";
+}
+
 sub builtin_workflow_generate
 {
     my $args = shift || [];
@@ -9479,6 +9497,7 @@ sub builtin_workflow_templates_help
 sub builtin_workflow_author
 {
     my $args = shift || [];
+    return '' unless $global_execution_context->{variables}->{global_execute_scheduled_commands};
     require Neurospaces::KnowledgeAuthoring;
     die "Use workflow_author [--apply]\n" if @$args > 1 || (@$args && $args->[0] ne '--apply');
     my $target = Neurospaces::KnowledgeAuthoring::ask('Existing target');
@@ -9720,7 +9739,11 @@ sub builtin_workflow_add
         push @directories, {path => $data, kind => 'directory'} unless -d $data;
         push @directories, {path => $parent, kind => 'directory'} unless -d $parent;
         my $plan = [@directories, {path => $pathname, after => $body, mode => 0755}];
-        if (!$option_preview) { Neurospaces::KnowledgeAuthoring::apply_plan($plan); }
+        die "--output-json and --editor cannot be combined\n" if $option_output_json && $option_editor;
+        if (!$option_preview) {
+            Neurospaces::KnowledgeAuthoring::apply_plan($plan);
+            Neurospaces::KnowledgeAuthoring::edit_source($pathname) if $option_editor;
+        }
         print Neurospaces::KnowledgeAuthoring::plan_json($plan);
         return '';
     }
@@ -16941,7 +16964,8 @@ sub schedule_operation_execute
 
 	my $shell_script = "$commands_data_directory/$target/$operator";
 
-	Command::execute_shell_command(join ' ', "$shell_script.sh", map { "'$_'" } @$arguments );
+        require Neurospaces::KnowledgeAuthoring;
+        Command::execute_shell_command(join ' ', map { Neurospaces::KnowledgeAuthoring::shell_quote($_) } ("$shell_script.sh", @$arguments));
     }
 
     # ... or as a yaml script ...

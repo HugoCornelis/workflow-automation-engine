@@ -242,4 +242,15 @@ sub ai_proposal {
     return $proposal;
 }
 
+sub edit_source {
+    my ($path) = @_;
+    read_text($path);
+    require Text::ParseWords;
+    require File::Spec;
+    my @editor = Text::ParseWords::shellwords($ENV{WORKFLOW_EDITOR} || $ENV{VISUAL} || $ENV{EDITOR} || 'vi');
+    die "Empty editor command\n" unless @editor;
+    system(@editor, File::Spec->rel2abs($path)) == 0 or die "Editor failed: $path\n";
+    read_text($path);
+}
+
 1;

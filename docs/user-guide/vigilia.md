@@ -129,16 +129,16 @@ diff artifacts in the report directory. See
 
 ## 6. Maintain a specification, not just a snapshot of behavior
 
-These native operations are useful when maintaining a file-structured
-library. Consult the current help before using them on reviewed files.
+These native operations are useful when maintaining a declarative
+library. See [knowledge authoring](knowledge-authoring.md). Consult the current help before using them on reviewed files.
 
 | Command | Purpose and cautions |
 | --- | --- |
 | `vigilia configuration-create --help` | Create the initial configuration and module template |
 | `vigilia module-create --help` | Add a named module, description and documentation |
-| `vigilia command-add --help` | Add a command and expected output; may run that command |
-| `vigilia command-update --help` | Replace expected command output; may run that command |
-| `vigilia command-correct --help` | Correct expected output using a specific existing error report |
+| `vigilia command-add --help` | Add explicit expectations; observation requires `--capture --preview` |
+| `vigilia command-update --help` | Propose replacement of one read assertion; `--apply` writes |
+| `vigilia command-correct --help` | Propose a replacement from an existing error report; `--apply` writes |
 | `vigilia module-update --help` | Reproduce an existing module in file-structured YAML (or requested format) |
 | `vigilia module-renumber --help` | Renumber module definitions; review paths and links first |
 | `vigilia report-summaries --help` | Locate earlier report summary files |
@@ -146,8 +146,7 @@ library. Consult the current help before using them on reviewed files.
 For example, in a different reviewed scaffolded library:
 `vigilia module-create basics 'Basic expected behavior'`. To inspect output
 for a proposed new command, see the `command-add --output-stdout` option.
-Even previewing a captured output may execute the external command; prefer
-an explicitly supplied `--command-output` when appropriate. Keep a clean Git
+Only explicit capture executes the external command, and capture always previews. Prefer independently specified `--expect-text`, `--expect-exact` or `--expect-exit-code`. Keep a clean Git
 working tree, review diffs, independently establish the requirement and
 re-run verification. Never correct a failed specification solely to make
 a test pass. Restore the product when the requirement has not changed.

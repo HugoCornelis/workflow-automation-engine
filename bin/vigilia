@@ -1101,6 +1101,7 @@ Note that more keywords have been defined, including for running C and perl code
 # its runtime environment nor construct a test report. The generated knowledge
 # remains ordinary Vigilia YAML.
 my %authoring_description = (
+    'command-edit' => 'Edit and validate a declarative specification file.',
     'specification-generate' => 'Propose a specification from independent requirements using AI.',
     'templates' => 'List offline specification authoring templates.',
     'author' => 'Interactively propose a test specification.',
@@ -1111,6 +1112,7 @@ my %authoring_description = (
     'specification-validate' => 'Validate declarative YAML sources without executing tests.',
 );
 my %authoring_usage = (
+    'command-edit' => "Edit a YAML file with WORKFLOW_EDITOR, VISUAL, EDITOR or vi, then validate. Edits are not automatically reverted.\n",
     'specification-generate' => "Options: --prompt TEXT --requirements FILE [--context FILE ...] [--model MODEL]. Preview only. Selected files are sent to OpenAI; do not include secrets.\n",
     templates => "List available templates (JSON).\n",
     author => "Options: --apply writes the source (default preview).\n",
@@ -1121,6 +1123,7 @@ my %authoring_usage = (
     'module-create' => "Options:\n    --file-structured  Create summary.yml and command_definitions (default standalone).\n    --comment TEXT  Module comment.\n    --preview, --output-json  Preview the source change plan (JSON).\n    --output-yaml  Preview the source change plan (YAML).\n    --help  Show this help message.\n",
 );
 my %authoring_synopsis = (
+    'command-edit' => "SOURCE.yml",
     'specification-generate' => "MODULE",
     templates => "", author => "",
     'command-add' => "<module-name> <command-name> <'command-test-description'>",
@@ -1130,6 +1133,7 @@ my %authoring_synopsis = (
     'module-create' => '<module-name> <module-description> [<explanation>] [<purpose>]',
 );
 my %authoring_options = (
+    'command-edit' => [qw(strict!)],
     'specification-generate' => [qw(prompt=s requirements=s context=s@ model=s)],
     templates => [], author => [qw(apply!)],
     'command-add' => [qw(template=s expect-prompt=s send=s command=s description=s expect-text=s command-output=s expect-exact=s expect-regex=s expect-from-file=s expect-file=s reference-file=s expect-exit-code=i timeout=s tag=s@ requirement=s@ capture! test-prefix=s command-comment=s test-comment=s preview! output-stdout! output-json! output-yaml! convert-seen-0d-0a-to-0a-newlines! yaml-work-around! command-prefix=s)],
@@ -1146,7 +1150,7 @@ for my $name (sort keys %authoring_description) {
     }
     $global_command_line_configuration->{command_configuration}->{known_commands}->{$name} = {
         description => $authoring_description{$name}, executor => 'main::harness_knowledge_authoring',
-        authoring => 1, ($name =~ /\A(?:specification-validate|templates)\z/ ? (skip_configuration => 1) : ()), help => {synopsis => "$0 $name <options> $authoring_synopsis{$name}", usage => $authoring_usage{$name}},
+        authoring => 1, ($name =~ /\A(?:specification-validate|templates|command-edit)\z/ ? (skip_configuration => 1) : ()), help => {synopsis => "$0 $name <options> $authoring_synopsis{$name}", usage => $authoring_usage{$name}},
         options => \%options,
     };
 }
@@ -1187,6 +1191,14 @@ sub harness_knowledge_authoring
         my $plan = Neurospaces::Tester::Authoring::command_plan($global_config->{tests_directory}, $name, $spec);
         Neurospaces::KnowledgeAuthoring::apply_plan($plan) if $o{apply};
         print Neurospaces::KnowledgeAuthoring::plan_json($plan);
+        return '';
+    }
+    if ($operation eq 'command-edit') {
+        die "command-edit expects a YAML source path\n" unless @$args == 1 && $args->[0] =~ /\.ya?ml\z/;
+        Neurospaces::KnowledgeAuthoring::edit_source($args->[0]);
+        my $issues = Neurospaces::Tester::Authoring::validate_file($args->[0], $o{strict});
+        print JSON::PP->new->canonical->ascii->pretty->encode({version => 1, diagnostics => $issues});
+        die "Edited specification validation failed\n" if grep { $_->{severity} eq 'error' } @$issues;
         return '';
     }
     if ($operation eq 'specification-validate') {

@@ -14,7 +14,7 @@ The Buildroot package-list/dependency implementations are incomplete.
 
 Content SHA-256::
 
-    12c9191c6491d3e177d2371f2e9f064efa56337d4665d11f641655decfb5f7ba
+    2a95537e42304c1939e5e49db206b171db7e0969fd26cad5d943ee9bcb66f19e
 
 Getting started
 ---------------
@@ -684,12 +684,20 @@ Operation: workflow_add
     options:
     ~~~~~~~~
 
+        ``--template``: Select a template from workflow_templates.
+
+        ``--parameter``: Declare NAME:integer|string:DEFAULT for the Python
+            parameterized template; use shell variables in commands.
+
+        ``--from-document`` and ``--workflow-id``: Import one marked document workflow
+            without executing it.
+
         ``--add-templates``: Add templates and explanatory comments to the created
             implementation ('all', or 'options', 'completions', 'help', or a combination
             of those).
 
-        ``--bash-history``: A list of comma seperated items in the bash history that are
-            added to the workflow.
+        ``--bash-history``: A list of comma-separated physical lines or ranges in the
+            Bash history that are added to the workflow.
 
         ``--editor``: Invoke the editor in $WORKFLOW_EDITOR to inspect and edit the
             workflow after it has been created.
@@ -702,6 +710,39 @@ Operation: workflow_add
 
         ``--py``: Create the workflow in a Python workflow file, the filename is derived
             from the target and operation names, this is the default.
+
+        ``--command``: Append a shell command; repeat to preserve order.
+
+        ``--from-file`` / ``--from-stdin``: Import one complete Bash procedure.
+
+        ``--sh``: Preserve the procedure as a native shell file in an existing target
+            shell directory.
+
+        ``--description``: Set generated operation help.
+
+        ``--role``: Schedule native Python/Perl commands on a configured role.
+
+        ``--preview``: Print a JSON source-change plan without writing files or opening
+            the editor.
+
+        ``--output-json``: Print the applied source-change plan as JSON.
+
+Operation: workflow_author
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+::
+
+    workflow builtin workflow_author: Interactively propose a workflow; use --apply to
+        write source.
+
+Operation: workflow_edit
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+::
+
+    workflow builtin workflow_edit: Edit a source-relative Python, Perl or shell file
+        and validate it.
+    Uses WORKFLOW_EDITOR, VISUAL, EDITOR or vi. Edits are not automatically reverted.
 
 Operation: workflow_file_remove
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -762,6 +803,20 @@ Operation: workflow_filenames_known
     ~~~~~~~~~~
 
         ``ARGV[0]``: '``full-paths``' or '``relative-paths``'.
+
+Operation: workflow_generate
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+::
+
+    workflow builtin workflow_generate: Propose a workflow using AI (never writes or
+        executes).
+
+    workflow builtin workflow_generate TARGET OPERATION -- --prompt TEXT [--context FILE
+        ...] [--model MODEL] [--role ROLE]
+
+    Selected files and target/role names are sent to the configured OpenAI service. Do
+        not include secrets.
 
 Operation: workflow_import
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -853,6 +908,30 @@ Operation: workflow_locate
         The report is most precise for Perl subs compiled after the program starts.
         Shell and YAML workflows are not Perl subroutines.  Python/Inline workflows
         may report the generated Perl wrapper rather than the original Python line.
+
+Operation: workflow_templates
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+::
+
+    workflow builtin workflow_templates: List offline workflow authoring templates.
+
+Operation: workflow_validate
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+::
+
+    workflow builtin workflow_validate: Validate registered workflow sources and
+        discover missing help/completion handlers.
+
+        ``ARGV``: Optional source-relative .py, .pl or .sh filenames.
+
+        ``--trusted-perl``: Run Perl compile checks (may execute compile-time code).
+
+        ``--output-json``: Print structured diagnostics (default).
+
+        A configured project is loaded normally; this is not a sandbox.
+        Python and Bash syntax checks do not execute the generated procedure.
 
 Package: Command::Buildroot
 ---------------------------

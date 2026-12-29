@@ -119,6 +119,7 @@ EXTRA_DIST = \
 	docs/tag-query.md \
 	docs/test-specification-prerequisites.md \
 	docs/user-guide/vigilia.md \
+	docs/user-guide/knowledge-authoring.md \
 	docs/user-guide/workflow.md \
 	docs/vigilia-assurance-policy.md \
 	docs/vigilia-exit-code-exact-output-design.md \

@@ -42,6 +42,7 @@ command_tests:
     - feature-testing-workflow builtin tmux_sessions_kill
     - feature-testing-workflow builtin workflow_add
     - feature-testing-workflow builtin workflow_author
+    - feature-testing-workflow builtin workflow_edit
     - feature-testing-workflow builtin workflow_file_remove
     - feature-testing-workflow builtin workflow_file_rename
     - feature-testing-workflow builtin workflow_filenames_known
