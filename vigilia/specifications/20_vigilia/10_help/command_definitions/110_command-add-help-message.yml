@@ -1,26 +1,11 @@
 ---
 command: bin/vigilia command-add --help
 command_tests:
-  - description: Is a help message given (command-add) ?
+  - description: Authoring help describes the current operation
+    read: 'Add a command with explicit expected behaviour.'
+  - description: Authoring options are documented
+    read: '--expect-exact'
+  - description: Safe authoring options are documented
+    read: '--capture --preview'
     exit_code: 0
-    read: |2
-      
-      bin/vigilia command-add <options> <module-name> <command-name> <'command-test-description'>
-      
-      Add a new command with the given name under the given module and insert its current output as the expected output.
-      
-      Options:
-          --command-comment  A comment to insert at the command definition level, '0' to insert a comment with instructions.
-          --command-output   The correct output, if no command-output is given the tested command is used to produce it.
-          --command-prefix   Use this prefix to the execute the command, eg. for a Docker container with name FOO, you may need a prefix of 'docker exec -it FOO bash -ic', please observe quoting in this case.
-          --comment          The comment to insert.  The comment is inserted both at command definition level and at command test level.  If this is '0', a default explanatory comment is used.
-          --description      The description to insert.  The description is inserted both at command definition level and at command test level.
-          --help             Show this help message.
-          --output-json      Output in json format.
-          --output-stdout    Print output to stdout and do not create a test specification (this is useful to first inspect the output before adding the test).
-          --output-yaml      Output in yaml format.
-          --test-comment     A comment to insert at the test definition level.
-          --test-prefix      Use this prefix for the test filename, if none is given, a heuristic is used (that mostly guesses wrong in which case you have to rename the file).
-          --yaml-work-around Work around a yaml output problem with the Expect module, the default value of this option is false; enable only for legacy output.
-      
-description: help message
+description: Current authoring help

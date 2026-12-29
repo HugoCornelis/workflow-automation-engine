@@ -6,6 +6,7 @@ use File::Basename qw(dirname);
 use File::Temp qw(tempfile);
 use Fcntl qw(:DEFAULT);
 use JSON::PP ();
+use Encode qw(decode FB_CROAK);
 
 # Plans are data, never executable. A defined before value means replacement.
 # Callers must provide paths in their trusted project and serialize writers.
@@ -44,7 +45,7 @@ sub source_path {
 }
 
 sub _check {
-    my ($change) = @_;
+    my ($change, $planned) = @_;
     my $path = $change->{path};
     die "Symbolic link: $path\n" if -l $path;
     if (defined $change->{before}) {
@@ -52,12 +53,19 @@ sub _check {
     } else {
         die "Source already exists: $path\n" if -e $path;
     }
-    die "Missing parent directory: $path\n" unless -d dirname($path);
+    die "Missing parent directory: $path\n" unless -d dirname($path) || ($planned && $planned->{dirname($path)});
 }
 
 sub plan_json {
     my ($plan) = @_;
-    return JSON::PP->new->canonical->pretty->encode({version => 1, changes => $plan});
+    my @changes = map {
+        my %copy = %$_;
+        for my $key (qw(before after)) {
+            $copy{$key} = decode('UTF-8', $copy{$key}, FB_CROAK) if defined $copy{$key} && !utf8::is_utf8($copy{$key});
+        }
+        \%copy;
+    } @$plan;
+    return JSON::PP->new->canonical->ascii->pretty->encode({version => 1, changes => \@changes});
 }
 
 sub _write {
@@ -80,14 +88,21 @@ sub _write {
 sub apply_plan {
     my ($plan) = @_;
     my %paths;
+    my %directories;
     for my $change (@$plan) {
         die "Duplicate plan path: $change->{path}\n" if $paths{$change->{path}}++;
-        _check($change);
+        _check($change, \%directories);
+        $directories{$change->{path}} = 1 if ($change->{kind} // '') eq 'directory';
     }
     my @done;
     my $ok = eval {
         for my $change (@$plan) {
             _check($change);
+            if (($change->{kind} // '') eq 'directory') {
+                mkdir($change->{path}) or die "Create directory $change->{path}: $!\n";
+                push @done, [$change, undef];
+                next;
+            }
             my $mode = defined $change->{before} ? (stat($change->{path}))[2] & 0777 : ($change->{mode} // 0644);
             _write($change->{path}, $change->{after}, defined $change->{before}, $mode);
             push @done, [$change, $mode];
@@ -99,6 +114,10 @@ sub apply_plan {
     for my $entry (reverse @done) {
         my ($change, $mode) = @$entry;
         eval {
+            if (($change->{kind} // '') eq 'directory') {
+                rmdir($change->{path}) or die "Remove directory $change->{path}: $!\n";
+                next;
+            }
             die "Source changed during rollback: $change->{path}\n"
                 unless read_text($change->{path}) eq $change->{after};
             if (defined $change->{before}) { _write($change->{path}, $change->{before}, 1, $mode); }

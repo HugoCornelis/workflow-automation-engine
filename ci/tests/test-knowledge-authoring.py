@@ -67,5 +67,38 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(target.read_text(), 'original')
 
 
+YAML_AVAILABLE = subprocess.run(['perl', '-MYAML::PP', '-e', '1'], capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(YAML_AVAILABLE, 'native YAML::PP dependency not installed')
+class SpecificationTests(unittest.TestCase):
+    def call(self, code, payload):
+        return subprocess.run(['perl', '-Iperl', '-MNeurospaces::Tester::Authoring', '-MJSON::PP', '-e',
+            'my $a=decode_json(do {local $/; <STDIN>}); ' + code], input=json.dumps(payload),
+            text=True, capture_output=True, check=True, cwd=ROOT).stdout
+
+    def test_create_add_and_update_both_formats(self):
+        import yaml
+        for structured in (False, True):
+            with self.subTest(structured=structured), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.call('my $p=Neurospaces::Tester::Authoring::module_plan($a->[0], "demo", "Demo", {structured=>$a->[1]}); '
+                          'Neurospaces::KnowledgeAuthoring::apply_plan($p);', [tmp, structured])
+                self.call('my $s=Neurospaces::Tester::Authoring::build_command("false", "demo", {exact=>"---hello", exit_code=>1, requirements=>["REQ-1"]}); '
+                          'my $p=Neurospaces::Tester::Authoring::command_plan($a, "demo", $s); Neurospaces::KnowledgeAuthoring::apply_plan($p);', tmp)
+                file = next((root / 'demo/command_definitions').glob('*.yml')) if structured else root / 'demo.module.yml'
+                data = yaml.safe_load(file.read_text())
+                test = data['command_tests'][0] if structured else data['command_definitions'][0]['command_tests'][0]
+                self.assertEqual(test['read'], {'exact': '---hello'})
+                self.assertEqual(test['exit_code'], 1)
+                self.call('my $p=Neurospaces::Tester::Authoring::update_plan($a, "demo", "false", 1, {exact=>"--new"}); '
+                          'Neurospaces::KnowledgeAuthoring::apply_plan($p);', tmp)
+                data = yaml.safe_load(file.read_text())
+                test = data['command_tests'][0] if structured else data['command_definitions'][0]['command_tests'][0]
+                self.assertEqual(test['read'], {'exact': '--new'})
+                self.assertEqual(test['requirements'], ['REQ-1'])
+                self.assertEqual(test['exit_code'], 1)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

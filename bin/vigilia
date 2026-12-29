@@ -437,7 +437,9 @@ sub command_line_dispatch
 
     my $options = $known_commands->{$harness_command}->{options};
 
-    my $option_result = GetOptionsFromArray($arguments, %$options);
+    my $option_result = $known_commands->{$harness_command}->{authoring}
+        ? Getopt::Long::Parser->new(config => [qw(permute no_auto_abbrev no_ignore_case)])->getoptionsfromarray($arguments, %$options)
+        : GetOptionsFromArray($arguments, %$options);
 
     if (! $option_result)
     {
@@ -472,6 +474,11 @@ sub command_line_dispatch
     my $harness_command_definition = $command_configuration->{known_commands}->{$harness_command};
 
     my $harness_command_executor = $harness_command_definition->{executor};
+
+    if ($harness_command_definition->{authoring}) {
+        no strict 'refs';
+        return &$harness_command_executor($harness_command_definition, $harness_command, $arguments);
+    }
 
     # obtain a copy of stdout for the reporters
 
@@ -573,6 +580,7 @@ sub command_line_application_initialize
     my $requires_configuration = (!exists $harness_command_definition->{skip_configuration}
 				  || !$harness_command_definition->{skip_configuration});
 
+    return if $harness_command_definition->{authoring} && grep { $_ eq '--help' } @$arguments;
     if ($requires_configuration)
     {
 	my $application_initialize_configuration_and_environment = $command_line_configuration->{application}->{initialize_configuration_and_environment};
@@ -1089,870 +1097,126 @@ Note that more keywords have been defined, including for running C and perl code
       };
 
 
-$global_command_line_configuration->{command_configuration}->{known_commands}->{"command-add"}
-    = {
-       description => "Add a new command with the given name under the given module and insert its current output as the expected output.",
-       executor => "main::harness_command_module_command_add",
-       help => {
-		synopsis => "$0 command-add <options> <module-name> <command-name> <'command-test-description'>",
-		usage => "Options:
-    --command-comment  A comment to insert at the command definition level, '0' to insert a comment with instructions.
-    --command-output   The correct output, if no command-output is given the tested command is used to produce it.
-    --command-prefix   Use this prefix to the execute the command, eg. for a Docker container with name FOO, you may need a prefix of 'docker exec -it FOO bash -ic', please observe quoting in this case.
-    --comment          The comment to insert.  The comment is inserted both at command definition level and at command test level.  If this is '0', a default explanatory comment is used.
-    --description      The description to insert.  The description is inserted both at command definition level and at command test level.
-    --help             Show this help message.
-    --output-json      Output in json format.
-    --output-stdout    Print output to stdout and do not create a test specification (this is useful to first inspect the output before adding the test).
-    --output-yaml      Output in yaml format.
-    --test-comment     A comment to insert at the test definition level.
-    --test-prefix      Use this prefix for the test filename, if none is given, a heuristic is used (that mostly guesses wrong in which case you have to rename the file).
-    --yaml-work-around Work around a yaml output problem with the Expect module, the default value of this option is false; enable only for legacy output.
-",
-	       },
-       options => {
-		   "command-comment=s" => do { my $option_command_comment; \$option_command_comment; },
-		   "command-output=s" => do { my $option_command_output; \$option_command_output; },
-		   "command-prefix=s" => do { my $option_command_prefix; \$option_command_prefix; },
-		   "convert-seen-0d-0a-to-0a-newlines!" => do { my $option_convert_seen_0d_0a_to_0a_newlines; \$option_convert_seen_0d_0a_to_0a_newlines; },
-		   "help!" => do { my $option_help; \$option_help; },
-		   "output-json!" => do { my $option_output_json; \$option_output_json; },
-		   "output-stdout!" => do { my $option_output_stdout; \$option_output_stdout; },
-		   "output-yaml!" => do { my $option_output_yaml; \$option_output_yaml; },
-		   "test-comment=s" => do { my $option_test_comment; \$option_test_comment; },
-		   "test-prefix=s" => do { my $option_test_prefix; \$option_test_prefix; },
-		   "yaml-work-around!" => do { my $option_yaml_work_around; \$option_yaml_work_around; },
-		  },
-      };
-
-sub harness_command_module_command_add
-{
-    my $harness_command_definition = shift;
-
-    my $command = shift;
-
-    my $arguments = shift || [];
-
-    my $reporter = shift;
-
-    my $module_name = shift || shift @$arguments;
-
-    my $command_to_be_tested = shift || shift @$arguments;
-
-    my $description = shift || shift @$arguments;
-
-    if (! defined $module_name)
-    {
-	die "$0: *** Error: $command expects an argument for the name of the existing module to which the command to be tested should be added.";
+# Authoring operations use trusted project configuration but neither initialize
+# its runtime environment nor construct a test report. The generated knowledge
+# remains ordinary Vigilia YAML.
+my %authoring_description = (
+    'command-add' => 'Add a command with explicit expected behaviour.',
+    'command-update' => 'Propose or apply an explicit replacement of one read assertion.',
+    'command-correct' => 'Propose an expected-output change from an existing error report.',
+    'module-create' => 'Create a new module with the given name.',
+);
+my %authoring_usage = (
+    'command-add' => "Options:\n    --command COMMAND --description TEXT  Alternative to positional command and description.\n    --expect-text TEXT, --command-output TEXT  Literal output expectation.\n    --expect-exact TEXT  Complete remaining output.\n    --expect-regex REGEX  Pattern expectation.\n    --expect-from-file FILE  Independent exact reference.\n    --expect-file FILE --reference-file FILE  Artifact comparison.\n    --expect-exit-code N  Expected exit status (0..255).\n    --timeout N, --tag TAG, --requirement ID  Assertion metadata.\n    --capture --preview  Observe local stdout and propose a candidate (never write).\n    --test-prefix N, --command-comment TEXT, --test-comment TEXT  Source metadata.\n    --preview, --output-stdout  Print JSON change plan without writing.\n    --output-json  Print applied change plan.\n    --help  Show this help message.\n",
+    'command-update' => "Options:\n    --assertion N  One-based assertion index (default 1).\n    --expect-text TEXT, --command-output TEXT, --expect-exact TEXT, --expect-regex REGEX  Replacement.\n    --apply  Apply the reviewed replacement (default preview).\n    --output-json  Print JSON change plan.\n    --help  Show this help message.\n",
+    'command-correct' => "Options:\n    --apply  Apply the proposed literal/exact correction (default preview).\n    --convert-seen-0d-0a-to-0a-newlines  Normalize observed line endings (default on).\n    --output-json  Print JSON change plan.\n    --help  Show this help message.\n",
+    'module-create' => "Options:\n    --file-structured  Create summary.yml and command_definitions (default standalone).\n    --comment TEXT  Module comment.\n    --preview, --output-json  Preview the source change plan (JSON).\n    --output-yaml  Preview the source change plan (YAML).\n    --help  Show this help message.\n",
+);
+my %authoring_synopsis = (
+    'command-add' => "<module-name> <command-name> <'command-test-description'>",
+    'command-update' => "<module-name> <command-name>",
+    'command-correct' => '<error-report-directory>',
+    'module-create' => '<module-name> <module-description> [<explanation>] [<purpose>]',
+);
+my %authoring_options = (
+    'command-add' => [qw(command=s description=s expect-text=s command-output=s expect-exact=s expect-regex=s expect-from-file=s expect-file=s reference-file=s expect-exit-code=i timeout=s tag=s@ requirement=s@ capture! test-prefix=s command-comment=s test-comment=s preview! output-stdout! output-json! output-yaml! convert-seen-0d-0a-to-0a-newlines! yaml-work-around! command-prefix=s)],
+    'command-update' => [qw(assertion=i expect-text=s command-output=s expect-exact=s expect-regex=s apply! output-json! output-yaml! preview!)],
+    'command-correct' => [qw(apply! output-json! output-stdout! preview! convert-seen-0d-0a-to-0a-newlines! yaml-work-around!)],
+    'module-create' => [qw(file-structured! comment=s preview! output-json! output-yaml!)],
+);
+for my $name (sort keys %authoring_description) {
+    my %options;
+    for my $key ('help!', @{$authoring_options{$name}}) {
+        my $value = $key =~ /\@\z/ ? [] : undef;
+        $options{$key} = $key =~ /\@\z/ ? $value : \$value;
     }
-
-    if (! defined $command_to_be_tested)
-    {
-	die "$0: *** Error: $command expects an argument for the command to be tested.";
-    }
-
-    if (! defined $description)
-    {
-	die "$0: *** Error: $command expects an argument for the description of the command to be tested.";
-    }
-
-    my $options = $harness_command_definition->{options};
-
-    my $option_command_prefix = $options->{"command-prefix=s"};
-
-    my $command_prefix = '';
-
-    if (defined $$option_command_prefix)
-    {
-	$command_prefix = $$option_command_prefix;
-    }
-
-    my $option_command_comment = $options->{"command-comment=s"};
-
-    my $command_comment;
-
-    if (defined $$option_command_comment)
-    {
-	$command_comment = $$option_command_comment;
-    }
-
-    my $option_test_comment = $options->{"test-comment=s"};
-
-    my $test_comment;
-
-    if (defined $$option_test_comment)
-    {
-	$test_comment = $$option_test_comment;
-    }
-
-    my $option_convert_seen_0d_0a_to_0a_newlines = $options->{"convert-seen-0d-0a-to-0a-newlines!"};
-
-    my $convert_seen_0d_0a_to_0a_newlines = "yes";
-
-    if (defined $$option_convert_seen_0d_0a_to_0a_newlines)
-    {
-	$convert_seen_0d_0a_to_0a_newlines = $$option_convert_seen_0d_0a_to_0a_newlines;
-    }
-
-    my $option_output_stdout = $options->{"output-stdout!"};
-
-    my $output_stdout;
-
-    if (defined $$option_output_stdout)
-    {
-	$output_stdout = $$option_output_stdout;
-    }
-
-    my $option_test_prefix = $options->{"test-prefix=s"};
-
-    my $test_prefix = '';
-
-    if (defined $$option_test_prefix)
-    {
-	$test_prefix = $$option_test_prefix;
-    }
-
-    my $option_yaml_work_around = $options->{"yaml-work-around!"};
-
-    my $yaml_work_around = 0;
-
-    if (defined $$option_yaml_work_around)
-    {
-	$yaml_work_around = $$option_yaml_work_around;
-    }
-
-    use Clone 'clone';
-
-    my $tests_directory = $global_config->{tests_directory};
-
-    my $module_path_name = "$tests_directory/$module_name";
-
-    if (-r $module_path_name)
-    {
-    }
-    else
-    {
-	die "$0: *** Error: $module_path_name not found.";
-    }
-
-    my $module_definition = Heterarch::Test::Library::tl_module_read($reporter, "$module_path_name/summary.yml");
-
-    if (!$module_definition)
-    {
-	die "$0: *** Error: $module_path_name does not have a valid test module definition.";
-    }
-
-    my $command_definition = clone($global_command_definition_template);
-
-    if (not defined $command_comment)
-    {
-	delete $command_definition->{comment};
-    }
-    elsif ($command_comment eq '0')
-    {
-	# leave the comment with instructions intact
-    }
-    else
-    {
-	$command_definition->{comment} = $command_comment;
-    }
-
-    $command_definition->{command} = $command_to_be_tested;
-
-    $command_definition->{description} = $description;
-
-    my $option_output = $options->{"command-output=s"};
-
-    my $output;
-
-    if (defined $$option_output)
-    {
-	$output = $$option_output;
-    }
-    else
-    {
-	if ($command_prefix)
-	{
-	    if ($command_to_be_tested =~ /'/)
-	    {
-		$command_to_be_tested = "$command_prefix \"$command_to_be_tested\"";
-	    }
-	    else
-	    {
-		$command_to_be_tested = "$command_prefix '$command_to_be_tested'";
-	    }
-	}
-
-	$output = `$command_to_be_tested`;
-
-	# correct yaml output to work around a problem with Expect
-
-	if ($yaml_work_around)
-	{
-	    if ($output =~ /^---/)
-	    {
-		$output = substr($output, 3);
-	    }
-
-	    if ($output =~ /^--/)
-	    {
-		$output = substr($output, 2);
-	    }
-	}
-
-	if ($convert_seen_0d_0a_to_0a_newlines)
-	{
-	    $output =~ s(\x0d\x0a)(\x0a)g;
-	}
-    }
-
-    $command_definition->{command_tests} = [];
-
-    my $command_tests = $command_definition->{command_tests};
-
-    my $command_test
-	= {
-	   $test_comment ? (comment => $test_comment) : (),
-	   description => $description,
-	   read => $output,
-	   ($convert_seen_0d_0a_to_0a_newlines
-	    ? (white_space => "convert seen 0a to 0d 0a newlines")
-	    : ()),
-	  };
-
-    push @$command_tests, $command_test;
-
-    # my $command_definitions = $module_definition->{command_definitions};
-
-    # push @$command_definitions, $command_definition;
-
-    my $directory = "$module_path_name/command_definitions";
-
-    my $prefix = $test_prefix || Heterarch::Test::Library::directory_next_filename_prefix($directory);
-
-    my $error;
-
-    my $command_definition_filename;
-
-    if (defined $prefix)
-    {
-	my $file_type = 'yaml';
-
-	$command_definition_filename = $prefix . "_" . Heterarch::Test::Library::sentence_summarize($description, 80) . ($file_type eq 'yaml' ? ".yml" : ".json");
-
-	if ($output_stdout)
-	{
-	    my $output_yaml
-		= {
-		   command_definition_filename => $command_definition_filename,
-		   command_to_be_tested => $command_to_be_tested,
-		   output => $output,
-		  };
-
-	    Utilities::yaml_dump_stdout($output_yaml);
-	}
-	else
-	{
-	    my $result = Heterarch::Test::Library::command_definition_dump_file_structured_yaml_or_json($command_definition, "$directory/$command_definition_filename", $file_type);
-
-	    if (defined $result
-		&& $result =~ /error/i)
-	    {
-		$error = "Error adding the command to the test module $module_name ($result).";
-	    }
-	}
-    }
-    else
-    {
-	$error = "Error: directory_next_filename_prefix does not return a prefix (does the directory $directory exist?).";
-    }
-
-    if ($error)
-    {
-	print "$0: *** Error: $error\n";
-    }
-    else
-    {
-	print "$0: Added a test with filename $command_definition_filename for this command to the test module $module_name.\n";
-    }
-
-    # return the error if there is one
-
-    return $error;
-}
-
-
-$global_command_line_configuration->{command_configuration}->{known_commands}->{"command-correct"}
-    = {
-       description => "Correct an existing command's expected output based on the information in the given error report directory.",
-       executor => "main::harness_command_module_command_correct",
-       help => {
-		synopsis => "$0 command-correct <options> <error-report-directory>",
-		usage => "Options:
-    --convert-seen-0d-0a-to-0a-newlines  Convert seen 0x0d 0x0a to 0x0a newlines.
-    --help                               Show this help message.
-    --yaml-work-around                   Work around a yaml output problem with the Expect module, the default value of this option is false; enable only for legacy output.
-",
-	       },
-       options => {
-		   "convert-seen-0d-0a-to-0a-newlines!" => do { my $option_convert_seen_0d_0a_to_0a_newlines; \$option_convert_seen_0d_0a_to_0a_newlines; },
-		   "help!" => do { my $option_help; \$option_help; },
-		   "yaml-work-around!" => do { my $option_yaml_work_around; \$option_yaml_work_around; },
-		  },
-      };
-
-sub harness_command_module_command_correct
-{
-    my $harness_command_definition = shift;
-
-    my $command = shift;
-
-    my $arguments = shift || [];
-
-    my $reporter = shift;
-
-    my $error_report_directory = shift || shift @$arguments;
-
-    if (! defined $error_report_directory)
-    {
-	die "$0: *** Error: $command expects the error_report_directory as an argument.";
-    }
-
-    my $options = $harness_command_definition->{options};
-
-    my $option_convert_seen_0d_0a_to_0a_newlines = $options->{"convert-seen-0d-0a-to-0a-newlines!"};
-
-    my $convert_seen_0d_0a_to_0a_newlines = "yes";
-
-    if (defined $$option_convert_seen_0d_0a_to_0a_newlines)
-    {
-	$convert_seen_0d_0a_to_0a_newlines = $$option_convert_seen_0d_0a_to_0a_newlines;
-    }
-
-    my $option_help = $options->{"help!"};
-
-    my $help;
-
-    if (defined $$option_help)
-    {
-	$help = $$option_help;
-    }
-
-    my $option_output_stdout = $options->{"output-stdout!"};
-
-    my $output_stdout;
-
-    if (defined $$option_output_stdout)
-    {
-	$output_stdout = $$option_output_stdout;
-    }
-
-    my $option_yaml_work_around = $options->{"yaml-work-around!"};
-
-    my $yaml_work_around = 0;
-
-    if (defined $$option_yaml_work_around)
-    {
-	$yaml_work_around = $$option_yaml_work_around;
-    }
-
-    if (! -d $error_report_directory)
-    {
-	$error_report_directory = "$global_config->{reporting_directory}/$error_report_directory";
-    }
-
-    if (! -d $error_report_directory)
-    {
-	die "$0: *** Error: '$error_report_directory' not found.";
-    }
-
-    my $summary = eval
-    {
-	YAML::PP::LoadFile("$error_report_directory/000_summary.yml");
+    $global_command_line_configuration->{command_configuration}->{known_commands}->{$name} = {
+        description => $authoring_description{$name}, executor => 'main::harness_knowledge_authoring',
+        authoring => 1, help => {synopsis => "$0 $name <options> $authoring_synopsis{$name}", usage => $authoring_usage{$name}},
+        options => \%options,
     };
-
-    if ($@)
-    {
-	die "$0: *** Error: '$error_report_directory/000_summary.yml' not found.";
-    }
-
-    my $tests_directory = $global_config->{tests_directory};
-
-    my $module_path_name = "$tests_directory/$summary->{path}->{'010_module_name'}";
-
-    if (! -f $module_path_name)
-    {
-	die "$0: *** Error: '$module_path_name' not found.";
-    }
-
-    my $module_definition = Heterarch::Test::Library::tl_module_read($reporter, $module_path_name);
-
-    if (!$module_definition)
-    {
-	die "$0: *** Error: $module_path_name does not have a valid test module definition.";
-    }
-
-    my $command_definition_relative_path_name = $summary->{path}->{'020_command_definition_path'};
-
-    my $command_definition_directory = $module_path_name;
-
-    $command_definition_directory =~ s(/summary.yml$)();
-
-    my $command_definition_filename = "$command_definition_directory/$command_definition_relative_path_name";
-
-    if (! -f $command_definition_filename)
-    {
-	die "$0: *** Error: '$command_definition_filename' not found.";
-    }
-
-    my $command_definition = eval
-    {
-	YAML::PP::LoadFile($command_definition_filename);
-    };
-
-    if (!$command_definition)
-    {
-	die "$0: *** Error: $command_definition_directory/$command_definition_filename does not have a valid command_definition.";
-    }
-
-    # some sanity check because this command_correct needs more thought
-
-    my $command_tests = $command_definition->{command_tests};
-
-    if (scalar @$command_tests != 1)
-    {
-	die "$0: *** Error: $command_definition_directory/$command_definition_filename has more than one command_tests.";
-    }
-
-    my $command_test_to_correct = $command_tests->[0];
-
-    if (not exists $command_test_to_correct->{read})
-    {
-	die "$0: *** Error: The specified command_test_to_correct in $command_definition_filename does not have a read clause that can be updated.";
-    }
-
-    my $seen_file = IO::File->new("<$error_report_directory/020_seen.txt");
-
-    if (!$seen_file)
-    {
-	die "$0: *** Error: '$error_report_directory/020_seen.txt' not found.";
-    }
-
-    my $seen;
-
-    {
-	local $/; # enable 'slurp' mode
-
-	$seen = <$seen_file>;
-
-	$seen_file->close();
-    }
-
-    my $output = $seen;
-
-    # correct yaml output to work around a problem with Expect
-
-    if ($yaml_work_around)
-    {
-	if ($output =~ /^---/)
-	{
-	    $output = substr($output, 3);
-	}
-
-	if ($output =~ /^--/)
-	{
-	    $output = substr($output, 2);
-	}
-    }
-
-    if ($convert_seen_0d_0a_to_0a_newlines)
-    {
-	$output =~ s(\x0d\x0a)(\x0a)g;
-    }
-
-    $command_test_to_correct->{read} = $output;
-
-    my $error;
-
-    my $file_type = 'yaml';
-
-    if ($output_stdout)
-    {
-	my $output_yaml
-	    = {
-	       command_definition_filename => $command_definition_filename,
-	       command_definition => $command_definition,
-	       output => $output,
-	      };
-
-	Utilities::yaml_dump_stdout($output_yaml);
-    }
-    else
-    {
-	my $result = Heterarch::Test::Library::command_definition_dump_file_structured_yaml_or_json($command_definition, $command_definition_filename, $file_type, 'overwrite');
-
-	if (defined $result
-	    && $result =~ /error/i)
-	{
-	    $error = "Error updating the expected output for the first test of $command_definition_filename of the test module $module_path_name ($result).";
-	}
-    }
-
-    if ($error)
-    {
-	print "$0: *** Error: $error\n";
-    }
-    else
-    {
-	print "$0: Update the expected output for the first test of $command_definition_filename the test module $module_path_name.\n";
-    }
-
-    # return the error if there is one
-
-    return $error;
 }
 
-
-$global_command_line_configuration->{command_configuration}->{known_commands}->{"command-update"}
-    = {
-       description => "Update the given command under the given module by inserting its current output as the expected output.",
-       executor => "main::harness_command_module_command_update",
-       help => {
-		synopsis => "$0 command-update <options> <module-name> <command-name> <'command-test-description'>",
-		usage => "Options:
-    --command-comment  A comment to insert at the command definition level, '0' to insert a comment with instructions.
-    --command-output   The correct output, if no command-output is given the tested command is used to produce it.
-    --command-prefix   Use this prefix as the command identifier.
-    --description      The description to insert.  The description is inserted both at command definition level and at command test level.
-    --help             Show this help message.
-    --output-json      Output in json format.
-    --output-yaml      Output in yaml format.
-    --test-comment     A comment to insert at the test definition level.
-",
-	       },
-       options => {
-		   "command-comment=s" => do { my $option_command_comment; \$option_command_comment; },
-		   "command-output=s" => do { my $option_command_output; \$option_command_output; },
-		   "command-prefix=s" => do { my $option_command_prefix; \$option_command_prefix; },
-		   "convert-seen-0d-0a-to-0a-newlines!" => do { my $option_convert_seen_0d_0a_to_0a_newlines; \$option_convert_seen_0d_0a_to_0a_newlines; },
-		   "help!" => do { my $option_help; \$option_help; },
-		   "output-json!" => do { my $option_output_json; \$option_output_json; },
-		   "output-yaml!" => do { my $option_output_yaml; \$option_output_yaml; },
-		   "test-comment=s" => do { my $option_test_comment; \$option_test_comment; },
-		  },
-      };
-
-sub harness_command_module_command_update
+sub harness_knowledge_authoring
 {
-    my $harness_command_definition = shift;
-
-    my $command = shift;
-
-    my $arguments = shift || [];
-
-    my $reporter = shift;
-
-    my $module_name = shift || shift @$arguments;
-
-    my $command_to_be_tested = shift || shift @$arguments;
-
-    my $description = shift || shift @$arguments;
-
-    die "$0: *** Error: This is not yet implemented.";
-
-    if (! defined $module_name)
-    {
-	die "$0: *** Error: $command expects an argument for the name of the existing module to which the command to be tested should be added.";
+    my ($definition, $operation, $args) = @_;
+    require Neurospaces::Tester::Authoring;
+    require Neurospaces::KnowledgeAuthoring;
+    my %o = map { my $key = $_; $key =~ s/[=].*|!\z//; ($key => ref $definition->{options}{$_} eq 'ARRAY' ? $definition->{options}{$_} : ${$definition->{options}{$_}}) } keys %{$definition->{options}};
+    my $root = $global_config->{tests_directory};
+    my $plan;
+    my $preview = $o{preview} || $o{'output-stdout'} || $o{'output-yaml'};
+    if ($operation eq 'module-create') {
+        die "module-create expects NAME DESCRIPTION [EXPLANATION] [PURPOSE]\n" unless @$args >= 2 && @$args <= 4;
+        my ($name, $description, $explanation, $purpose) = @$args;
+        my $documentation = { (defined $explanation ? (explanation => $explanation) : ()), (defined $purpose ? (purpose => $purpose) : ()) };
+        $plan = Neurospaces::Tester::Authoring::module_plan($root, $name, $description, {
+            structured => $o{'file-structured'}, comment => $o{comment}, (keys %$documentation ? (documentation => $documentation) : ())});
+        $preview ||= $o{'output-json'};
+    } elsif ($operation eq 'command-add') {
+        die "command-add expects MODULE COMMAND DESCRIPTION (or --command and --description)\n"
+            unless (@$args == 3 && !defined $o{command} && !defined $o{description}) ||
+                   (@$args == 1 && defined $o{command} && defined $o{description});
+        my ($name, $command, $description) = @$args == 3 ? @$args : ($args->[0], $o{command}, $o{description});
+        die "--command-prefix is no longer supported; specify the command explicitly\n" if defined $o{'command-prefix'};
+        die "Use literal output; --yaml-work-around is obsolete\n" if $o{'yaml-work-around'};
+        die "Choose one of --expect-text and --command-output\n" if defined $o{'expect-text'} && defined $o{'command-output'};
+        my %expect = (text => $o{'expect-text'} // $o{'command-output'}, exact => $o{'expect-exact'}, regex => $o{'expect-regex'},
+            from_file => $o{'expect-from-file'}, output_file => $o{'expect-file'}, reference_file => $o{'reference-file'},
+            exit_code => $o{'expect-exit-code'}, timeout => $o{timeout}, requirements => $o{requirement}, tags => $o{tag},
+            command_comment => $o{'command-comment'}, test_comment => $o{'test-comment'}, normalize => $o{'convert-seen-0d-0a-to-0a-newlines'});
+        if ($o{capture}) {
+            die "Capture requires --preview and no supplied expectations\n" unless $preview && !grep { defined $expect{$_} } qw(text exact regex from_file output_file reference_file exit_code);
+            # Resolve the requested module before any observation; never run it
+            # implicitly, and do not silently accept the result as a requirement.
+            Neurospaces::Tester::Authoring::module_path($root, $name);
+            my $observed = execute_internal_command(['timeout', '--kill-after=2s', '10', 'sh', '-c', $command], {allow_fail_silent => 1});
+            die "Observation terminated or timed out\n" if $observed->{signal} || $observed->{exit_code} == 124 || $observed->{exit_code} == 137;
+            require Encode;
+            $expect{exact} = Encode::decode('UTF-8', $observed->{stdout}, Encode::FB_CROAK());
+            $expect{exit_code} = $observed->{exit_code};
+            print STDERR "Observed local stdout; candidate only, review PTY/harness differences before accepting.\n";
+        }
+        my $spec = Neurospaces::Tester::Authoring::build_command($command, $description, \%expect);
+        $plan = Neurospaces::Tester::Authoring::command_plan($root, $name, $spec, $o{'test-prefix'});
+    } elsif ($operation eq 'command-update') {
+        die "command-update expects MODULE COMMAND\n" unless @$args == 2;
+        my @expect = grep { defined $o{$_} } qw(expect-text command-output expect-exact expect-regex);
+        die "Supply exactly one replacement read expectation\n" unless @expect == 1;
+        my $value = $o{$expect[0]};
+        $value = {exact => $value} if $expect[0] eq 'expect-exact';
+        $value = ['-re', $value] if $expect[0] eq 'expect-regex';
+        $plan = Neurospaces::Tester::Authoring::update_plan($root, $args->[0], $args->[1], $o{assertion} // 1, $value);
+        $preview ||= !$o{apply};
+    } else {
+        die "Use literal output; --yaml-work-around is obsolete\n" if $o{'yaml-work-around'};
+        die "command-correct expects one error-report directory\n" unless @$args == 1;
+        my $directory = -d $args->[0] ? $args->[0] : "$global_config->{reporting_directory}/$args->[0]";
+        my $report = Neurospaces::Tester::Authoring::load_mapping("$directory/000_summary.yml");
+        my $module = $report->{path}{'010_module_name'};
+        my $relative = $report->{path}{'020_command_definition_path'};
+        my $module_path = Neurospaces::Tester::Authoring::module_path($root, $module);
+        die "Report correction requires a file-structured module\n" unless $module_path =~ /\/summary\.yml\z/;
+        require File::Basename;
+        my $file = Neurospaces::KnowledgeAuthoring::source_path(File::Basename::dirname($module_path), $relative);
+        die "Invalid report command path\n" unless $relative =~ m{\Acommand_definitions/[^/]+\.yml\z};
+        my $spec = Neurospaces::Tester::Authoring::load_mapping($file);
+        my $tests = $spec->{command_tests};
+        die "Ambiguous or unsupported report correction; use command-update --assertion\n" unless ref $tests eq 'ARRAY' && @$tests == 1 && exists $tests->[0]{read} && (!ref $tests->[0]{read} || (ref $tests->[0]{read} eq 'HASH' && exists $tests->[0]{read}{exact}));
+        my $seen = Neurospaces::KnowledgeAuthoring::read_text("$directory/020_seen.txt");
+        $seen =~ s/\r\n/\n/g if $o{'convert-seen-0d-0a-to-0a-newlines'} // 1;
+        require Encode;
+        $seen = Encode::decode('UTF-8', $seen, Encode::FB_CROAK());
+        my $value = ref $tests->[0]{read} ? {exact => $seen} : $seen;
+        $plan = Neurospaces::Tester::Authoring::update_plan($root, $module, $spec->{command}, 1, $value);
+        $preview ||= !$o{apply};
     }
-
-    if (! defined $command_to_be_tested)
-    {
-	die "$0: *** Error: $command expects an argument for the command to be tested.";
-    }
-
-    if (! defined $description)
-    {
-	die "$0: *** Error: $command expects an argument for the description of the command to be tested.";
-    }
-
-    my $options = $harness_command_definition->{options};
-
-    my $option_comment = $options->{"comment=s"};
-
-    my $comment;
-
-    if (defined $$option_comment)
-    {
-	$comment = $$option_comment;
-    }
-
-    use Clone 'clone';
-
-    my $tests_directory = $global_config->{tests_directory};
-
-    my $module_path_name = "$tests_directory/$module_name";
-
-    if (-r $module_path_name)
-    {
-    }
-    else
-    {
-	die "$0: *** Error: $module_path_name not found.";
-    }
-
-    my $module_definition = Heterarch::Test::Library::tl_module_read($reporter, "$module_path_name/summary.yml");
-
-    if (!$module_definition)
-    {
-	die "$0: *** Error: $module_path_name does not have a valid test module definition.";
-    }
-
-    my $command_definition = clone($global_command_definition_template);
-
-    $command_definition->{command} = $command_to_be_tested;
-
-    $command_definition->{description} = $description;
-
-    my $option_output = $options->{"command-output=s"};
-
-    my $output;
-
-    if (defined $$option_output)
-    {
-	$output = $$option_output;
-    }
-    else
-    {
-	$output = `$command_to_be_tested`;
-    }
-
-    $command_definition->{command_tests} = [];
-
-    my $command_tests = $command_definition->{command_tests};
-
-    my $command_test
-	= {
-	   defined $comment ? (comment => $comment) : (),
-	   description => $description,
-	   read => $output,
-	  };
-
-    push @$command_tests, $command_test;
-
-    # my $command_definitions = $module_definition->{command_definitions};
-
-    # push @$command_definitions, $command_definition;
-
-    my $directory = "$module_path_name/command_definitions";
-
-    my $prefix = Heterarch::Test::Library::directory_next_filename_prefix($directory);
-
-    my $error;
-
-    my $command_definition_filename;
-
-    if (defined $prefix)
-    {
-	my $file_type = 'yaml';
-
-	$command_definition_filename = $prefix . "_" . Heterarch::Test::Library::sentence_summarize($description, 80) . ($file_type eq 'yaml' ? ".yml" : ".json");
-
-	my $result = Heterarch::Test::Library::command_definition_dump_file_structured_yaml_or_json($command_definition, "$directory/$command_definition_filename", $file_type);
-
-	if (defined $result
-	    && $result =~ /error/i)
-	{
-	    $error = "Error adding the command to the test module $module_name ($result).";
-	}
-    }
-    else
-    {
-	$error = "Error: directory_next_filename_prefix does not return a prefix (does the directory $directory exist?).";
-    }
-
-    if ($error)
-    {
-	print "$0: *** Error: $error\n";
-    }
-    else
-    {
-	print "$0: Added a test with filename $command_definition_filename for this command to the test module $module_name.\n";
-    }
-
-    # return the error if there is one
-
-    return $error;
+    Neurospaces::KnowledgeAuthoring::apply_plan($plan) unless $preview;
+    if ($o{'output-yaml'}) {
+        print YAML::PP::Dump(JSON::PP::decode_json(Neurospaces::KnowledgeAuthoring::plan_json($plan)));
+    } else { print Neurospaces::KnowledgeAuthoring::plan_json($plan); }
+    return '';
 }
-
-
-$global_command_line_configuration->{command_configuration}->{known_commands}->{"module-create"}
-    = {
-       description => "Create a new module with the given name.",
-       executor => "main::harness_command_module_create",
-       help => {
-		synopsis => "$0 module-create <options> <module-name> <module-description> [<describe what function the commands have>] [<describe what these tests are for>]",
-		usage => "Options:
-    --comment      A comment for this module to insert in the module definition.
-    --help         Show this help message.
-    --output-json  Output the new module in json format.
-    --output-yaml  Output the new module in yaml format.
-",
-	       },
-       options => {
-		   "comment=s" => do { my $option_comment; \$option_comment; },
-		   "help!" => do { my $option_help; \$option_help; },
-		   "output-json!" => do { my $option_output_json; \$option_output_json; },
-		   "output-yaml!" => do { my $option_output_yaml; \$option_output_yaml; },
-		  },
-      };
-
-sub harness_command_module_create
-{
-    my $harness_command_definition = shift;
-
-    my $command = shift;
-
-    my $arguments = shift || [];
-
-    my $reporter = shift;
-
-    my $module_name = shift || shift @$arguments;
-
-    if (! defined $module_name)
-    {
-	die "$0: *** Error: $command expects an argument for the name of the new module";
-    }
-
-    my $module_description = shift || shift @$arguments;
-
-    if (! defined $module_description)
-    {
-	die "$0: *** Error: $command expects an argument for the description of the new module";
-    }
-
-    my $module_documentation = shift || shift @$arguments;
-
-    if (! defined $module_documentation)
-    {
-	$module_documentation = "<a few sentences that explain the purpose of the program being tested>";
-    }
-
-    my $module_purpose = shift || shift @$arguments;
-
-    if (! defined $module_purpose)
-    {
-	$module_purpose = "<a single line description of the purpose of this test module>";
-    }
-
-    my $options = $harness_command_definition->{options};
-
-    my $option_comment = $options->{"comment=s"};
-
-    my $comment;
-
-    if (defined $$option_comment)
-    {
-	$comment = $$option_comment;
-    }
-    else
-    {
-	$comment
-	    = "This type of comment element can be inserted at any level in the YAML files that define tests.
-
-The top level summary file of a test module gives general information about the module without specifying any tests.
-
-Recognized key words are (in alphabetical order):
-
-description: Gives a general description of the test module.
-disable: Gives the reason why this test module is disabled.
-documentation: Has keywords with information for inclusion in documents.  They are not considered during tests.
-error: Gives the reason why this test module will always fail.
-harnessing: A harnessing key word defines the container that is used to run the commands to be tested.
-
-In most cases the harnessing keyword has one subkeyword 'class' that defines:
-
-    docker: Properties of the Docker image and container.
-    identifier: An internal Docker container identifier.
-    type: The internal type of the code that is used to manage the container, most commonly 'Heterarch::Test::ExecutionContext::Harness::Docker'.
-
-The 'docker' keyword defines:
-
-    default_user: The name of the user inside the container running the tests.
-    dockerfile: A relative pathname to the Dockerfile that defines the docker image.
-    name_container: The public name of the Docker container.
-    name_image: The public name of the Docker image that is used to instantiate the container.
-
-name: The name of the module, this must match with the pathname of the module.  It is used for error reporting.
-numerical_compare: Allow small arithmetic differences during the comparison of the expected result with the produced result.
-tags: An array of tags associated with this test module.  These are matched with the tags given on the command line.
-
-";
-    }
-
-    my $summary
-	= {
-	   comment => $comment,
-	   description => $module_description,,
-	   documentation => {
-			     explanation => $module_documentation,
-			     purpose => $module_purpose,
-			    },
-	   name => "<the full pathname of this test module, relative to the test specifications directory>",
-	  };
-
-    use Clone 'clone';
-
-    my $command_definition1 = clone($global_command_definition_template);
-
-    $command_definition1->{disabled} = 'This is only a template';
-
-    my $command_definition2
-	= {
-	   command => "# <the command with its single space seperated arguments to be tested>",
-	   command_tests => [
-			     {
-			      description => "<a single line description of the specific test, it can be a question that asks what is tested>",
-			      read => "<the output that is expected from running the test>",
-			     },
-			     {
-			      description => "<a single line description of the specific test, it can be a question that asks what is tested>",
-			      read => "<a string that is expected from running the test after writing to STDOUT what is specified with the 'write' keyword>",
-			      timeout => "<the number of seconds to wait before failing the test>",
-			      wait => "<the number of seconds to wait before attempting to read from STDIN>",
-			      write => "<a string that must be written to STDIN>",
-			     },
-			    ],
-	   description => "<a single line description of the command being tested>",
-	   disabled => 'This is only a template',
-	  };
-
-    $summary->{command_definitions} = [ $command_definition1, $command_definition2, ];
-
-    my $path_prefix = $global_config->{tests_directory};
-
-    my $result = Heterarch::Test::Library::module_definition_dump_file_structured_yaml_or_json($module_name, $summary, $path_prefix, $reporter, 'yaml');
-
-    my $error;
-
-    if ($result =~ /error/i)
-    {
-	$error = "Error creating test module $module_name in $path_prefix ($result).";
-    }
-
-    if ($error)
-    {
-	print "$0: *** Error: $error\n";
-    }
-    else
-    {
-	print "$0: Created test module $module_name in $path_prefix.\n";
-    }
-
-    # return the error if there is one
-
-    return $error;
-}
-
 
 $global_command_line_configuration->{command_configuration}->{known_commands}->{"module-renumber"}
     = {
@@ -2878,6 +2142,7 @@ sub application_initialize_configuration_and_environment
     }
 
     initialize_config($harness_command);
+    return if $command_line_configuration->{command_configuration}{known_commands}{$harness_command}{authoring};
 
     initialize_config_environment();
 
@@ -3106,6 +2371,7 @@ sub initialize_config
         $global_config->{reporting_directory} .= '-images-build';
     }
 
+    return if $global_command_line_configuration->{command_configuration}{known_commands}{$harness_command // ''}{authoring};
     my $reporting_directory = "$global_config->{reporting_directory}";
 
     # Reserve override-run output atomically; never reuse or remove a
