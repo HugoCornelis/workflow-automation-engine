@@ -140,6 +140,7 @@ EXTRA_DIST = \
 	docs/design/documentation-release-checklist.md \
 	docs/engineering/README.md \
 	docs/reference/README.md \
+	docs/reference/knowledge-authoring.md \
 	docs/reference/vigilia-processing.md \
 	docs/reference/vigilia-publication.md \
 	docs/user-guide/using-workflow-and-vigilia.md \

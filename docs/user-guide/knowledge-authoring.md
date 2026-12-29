@@ -8,6 +8,9 @@ or verify it. Use a disposable trusted project for experimentation.
 For a complete exercise starting from an empty directory, follow the
 [executable authoring tutorial](../tutorials/knowledge-authoring.md).
 
+For a compact matrix of write, execution and API boundaries, see the
+[authoring reference](../reference/knowledge-authoring.md).
+
 ## Workflow
 
 Start with an existing installed project launcher (called `demo-workflow` here)
