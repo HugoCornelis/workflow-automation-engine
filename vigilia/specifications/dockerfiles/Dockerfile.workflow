@@ -60,6 +60,11 @@ RUN sh /usr/local/bin/vigilia-apt-install install \
     libfile-chdir-perl \
     libfile-find-rule-perl-perl \
     libinline-perl \
+    libxml-parser-perl \
+    libtest-number-delta-perl \
+    libtest-deep-perl \
+    libproc-processtable-perl \
+    libparse-recdescent-perl \
     libipc-system-simple-perl \
     libjson-perl \
     libnet-ip-perl \

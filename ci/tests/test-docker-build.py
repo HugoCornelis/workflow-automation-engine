@@ -319,6 +319,22 @@ class AptLayerTest(unittest.TestCase):
             self.assertEqual(log.read_text().splitlines(),
                              ["-o Acquire::Retries=3 -o APT::Update::Error-Mode=any update"])
 
+    def test_dockerfiles_provision_bundled_cpan_test_dependencies(self):
+        apt = ("libxml-parser-perl", "libtest-number-delta-perl", "libtest-deep-perl",
+               "libproc-processtable-perl", "libparse-recdescent-perl")
+        rpm = ("'perl(XML::Parser)'", "'perl(Test::Number::Delta)'", "'perl(Test::Deep)'",
+               "'perl(Proc::ProcessTable)'", "'perl(Parse::RecDescent)'")
+        dockerfiles = tracked_dockerfiles(ROOT)
+        self.assertTrue(dockerfiles)
+        for path in dockerfiles:
+            with self.subTest(file=path):
+                content = path.read_text()
+                packages = apt if "FROM debian:" in content or "FROM ubuntu:" in content else rpm
+                for package in packages:
+                    self.assertIn(package, content)
+        for package in apt:
+            self.assertIn(package, (ROOT / "ci/install-dependencies.sh").read_text())
+
     def test_all_apt_dockerfiles_use_atomic_refresh(self):
         dockerfiles = tracked_dockerfiles(ROOT)
         self.assertTrue(dockerfiles, "No tracked Dockerfile specifications found")
