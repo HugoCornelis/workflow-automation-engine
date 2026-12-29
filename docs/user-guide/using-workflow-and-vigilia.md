@@ -12,6 +12,9 @@ Run the marked blocks in a fresh empty directory with a unique project name
 (the example uses `wv-basic-combined`), or run the entire document with the
 [trusted disposable document runner](../document-workflows.md#operations).
 
+For a generator-first approach, see [native knowledge authoring](knowledge-authoring.md).
+The examples below deliberately expose the source format.
+
 ## 1. Capture the process
 
 <!-- workflow: id=process tags=tutorial,local,ci:smoke,ci:regression -->

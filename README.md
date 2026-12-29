@@ -50,6 +50,15 @@ To run the repository-specific tutorial, demonstration and CI workflows, also [i
 
 No Docker daemon, remote host or AI account is needed for the following local tutorials. For optional dependencies, other distributions and safe regression testing, see the [installation guide](docs/installation.md).
 
+## Start with native authoring
+
+After installation, follow the [executable knowledge authoring guide](docs/user-guide/knowledge-authoring.md)
+for template discovery, source previews and validation. Native authoring
+creates ordinary Python, Perl, shell and YAML sources that you can inspect
+and share; AI is optional. The [knowledge lifecycle](docs/executable-knowledge-lifecycle.md)
+explains the independent review and verification steps. The introductory
+examples below also expose the underlying source language directly.
+
 ## Getting started with `workflow`
 
 A **target** groups related operations, an **operation** defines a procedure, and a **role** describes the context in which commands execute. A project configuration brings them together and exposes a project-specific command-line interface, including help and Bash completion.
