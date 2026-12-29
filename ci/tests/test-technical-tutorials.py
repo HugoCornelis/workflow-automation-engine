@@ -16,6 +16,12 @@ GUIDES = {
     'basic-integrated': ('using-workflow-and-vigilia.md', ['process', 'product', 'recovery']),
 }
 TUTORIALS = {
+    'knowledge-authoring': [
+        'project-setup', 'workflow-preview', 'workflow-create', 'workflow-validate',
+        'workflow-execute', 'specification-preview', 'specification-create',
+        'specification-validate', 'verification-pass', 'verification-fail',
+        'review-correction', 'verification-recover', 'evidence-publish',
+    ],
     'workflow-extension-programming': ['project', 'python-plugin', 'completion', 'perl-and-shell'],
     'workflow-execution-and-composition': ['setup', 'inspection', 'packages'],
     'vigilia-specification-development': ['product', 'verify'],
