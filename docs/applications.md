@@ -18,6 +18,11 @@ CI infrastructure, see [component responsibilities](ci-cd-architecture.md#compon
 - **Project wrappers:** Centralize project-specific command lines for building,
   debugging, testing and operating a system. Discover targets, operations and
   configuration through Bash completion and generated help and manuals.
+- **Portable process knowledge:** Generate a reviewed, standalone Bash artifact
+  from a supported resolved workflow with [`--export-sh`](user-guide/workflow.md#export-a-procedure-as-bash).
+  Use it for independent reproduction, handover, CI integration or execution on
+  a target without the workflow engine. Keep the original workflow configuration
+  authoritative and verify replay behavior with `vigilia`.
 - **Library and executable wrappers:** Integrate existing tools rather than
   replacing them. For example, wrap Linux kernel compilation and QEMU debugging,
   or Yocto/Buildroot builds, defconfig and recipe discovery, and emulation.

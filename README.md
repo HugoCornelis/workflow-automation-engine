@@ -11,6 +11,7 @@ Together, they provide executable engineering knowledge bases that can be shared
 ## Applications
 
 - **Engineering process automation:** Standardize and reuse build, deployment, debugging and maintenance procedures across projects.
+- **Portable executable procedures:** Export supported resolved workflows as standalone Bash scripts with [`--export-sh`](docs/user-guide/workflow.md#export-a-procedure-as-bash), for independent execution, inspection and review without the workflow engine at the destination.
 - **Executable documentation:** Generate project manuals from `workflow` help and audience-specific product manuals from tagged test specifications, keeping a single source of truth for expected behavior.
 - **Software and hardware verification:** Describe expected behavior and perform functional, integration and regression tests, including interactive command-line tests.
 - **Derived and graphical verification:** Transform expected and observed artifacts, compare derived representations numerically or textually, and generate graphical views (for example, CPU timelines). [Declarative processing pipelines](docs/reference/vigilia-processing.md) support sequential and branching derivations, typed parameters and indexed references.

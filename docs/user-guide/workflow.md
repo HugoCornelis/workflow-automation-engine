@@ -40,6 +40,47 @@ a copyable shell command; use interactions for additional detail. A plugin
 must respect the execution mode; review unfamiliar project code first.
 With Bash completion installed, use Tab to discover targets and operations.
 
+### Export a procedure as Bash
+
+Use `--export-sh` to compile the selected, supported shell operations into a
+standalone Bash script. Unlike `--dry-run`, which previews scheduled operations,
+export produces an executable artifact that can be inspected, shared and run
+without installing `workflow` at the destination. The source configuration
+remains the authoritative process knowledge.
+
+For an existing project, substitute the actual target and operation names:
+
+```bash
+PROJECT-workflow TARGET OPERATION --export-sh=procedure.sh
+bash -n procedure.sh
+./procedure.sh --help
+./procedure.sh --dry-run
+# After reviewing the script and its prerequisites:
+./procedure.sh --verbose
+```
+
+The generated script uses Bash strict mode, is initially private (mode 0700),
+and retains the external tools, files and other prerequisites of the procedure.
+In particular, scheduling the invocation of an external script does not embed
+that script's contents in the export. Generated dry-run displays shell source
+without evaluating its operations; arbitrary plugin actions during planning
+are outside that guarantee.
+
+Without a role selector, export flattens the selected operations into a local
+projection. Use `--export-role 0` to retain supported remote transports, or
+`--export-role ROLE` to select one role for local replay in its environment.
+Privilege escalation is omitted unless `--export-sudo` is requested. Include
+available operation help with `--export-help-page` and annotations with
+`--export-verbose`. Review the generated file for sensitive information before
+sharing it. Runtime decisions made by Perl or Python during planning are not
+translated into Bash.
+
+For a concrete example see [execution and composition](../tutorials/workflow-execution-and-composition.md#export-and-replay-a-procedure).
+The [resolved shell export contract](../design/workflow-shell-export.md)
+describes supported operations, parameter overrides, limitations and the
+verification strategy. Use independent `vigilia` specifications to verify
+that the exported procedure produces the required results.
+
 ### View and export Markdown documents
 
 The repository's `automation-workflow` configuration includes a Pandoc-based

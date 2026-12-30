@@ -10,6 +10,7 @@ implementation; not every configuration field is valid in every context.
 | --- | --- |
 | `workflow` project structure, targets, roles, loading | [Configuration](workflow-configuration.md) |
 | Extension APIs, scheduling, completion, packages | [Programming](workflow-programming.md) |
+| `workflow` shell export, role projection and runtime parameters | [Resolved shell export contract](../design/workflow-shell-export.md) |
 | Native builtin command help | [PDF](../../workflow-engine-manual-builtin.pdf), [RST](../../workflow-engine-manual-builtin.rst) |
 | `workflow` colour, stage execution, Python cache | [Colour](../workflow-native-colour.md), [local stages](../workflow-local-stage-execution.md), [Python cache](../workflow-python-inline-cache.md) |
 | AI queries versus proposals | [AI query reference](../workflow-ai-queries-and-builtins.md) |

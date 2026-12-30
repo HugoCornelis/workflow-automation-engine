@@ -12,6 +12,7 @@ current usage instructions.
 - [CI implementation plan](../workflow-vigilia-ci-implementation-plan.md)
   ([original DOCX](../workflow-vigilia-ci-implementation-plan.docx)).
 - [CI engine integration audit](../ci-engine-integration-audit.md).
+- [Resolved shell export contract](workflow-shell-export.md): replay semantics, role projection, security, migration and verification.
 - [`workflow` AI queries and builtin design](../workflow-ai-queries-and-builtins.md).
 - [Python Inline cache](../workflow-python-inline-cache.md).
 - [Documentation roadmap](documentation-roadmap.md).
