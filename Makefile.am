@@ -60,6 +60,7 @@ endif
 # system colour directories. The native workflow engine reads project copies.
 EXTRA_DIST = \
 	ci/tests/test-workflow-export-sh.py \
+	ci/tests/test-workflow-export-transports.py \
 	docs/design/workflow-shell-export.md \
 	ci/preliminary-specifications/workflow-export-sh-regression.module.yml \
 	ci/tests/test-knowledge-authoring.py \
