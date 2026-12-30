@@ -13216,8 +13216,14 @@ sub export_sh_render
     my $projection_comment = export_sh_comment("Projection: $projection");
     $projection_comment .= export_sh_comment('WARNING: multiple roles flattened into a single local shell; review role-specific state.')
         if !defined($options->{option_export_role}) && keys(%$selected) > 1;
-    my $script = export_sh_header($help) . $projection_comment
-        . export_sh_parameter_declarations($parameters, \%used) . $body;
+    # Identify the public replay payload, not the original (possibly sensitive)
+    # command line or its unredacted input configuration.
+    require Digest::SHA;
+    require Encode;
+    my $payload = $projection_comment . export_sh_parameter_declarations($parameters, \%used) . $body;
+    my $bytes = utf8::is_utf8($payload) ? Encode::encode_utf8($payload) : $payload;
+    my $digest = Digest::SHA::sha256_hex($bytes);
+    my $script = export_sh_header($help) . "# Replay payload SHA-256: $digest\n" . $payload;
     return { script => $script, results => \@results };
 }
 # Publish only after every selected operation has been rendered and checked.

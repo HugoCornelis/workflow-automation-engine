@@ -226,6 +226,15 @@ class ExportShellTests(unittest.TestCase):
                             if p.is_file() and p.name != 'procedure.sh'}
                 self.assertEqual(contents(left), contents(right))
 
+    def test_provenance_digest_is_stable_and_identifies_payload(self):
+        import hashlib
+        first = render([record('printf ok')])
+        self.assertEqual(first, render([record('printf ok')]))
+        marker = '# Replay payload SHA-256: '
+        digest, payload = first.split(marker, 1)[1].split('\n', 1)
+        self.assertEqual(digest, hashlib.sha256(payload.encode('utf-8')).hexdigest())
+        self.assertNotEqual(digest, render([record('printf different')]).split(marker, 1)[1].split('\n', 1)[0])
+
     def test_failure_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = replay(render([record('false | true'), record('touch later')]), tmp)
