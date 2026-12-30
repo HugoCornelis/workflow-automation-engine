@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,7 @@ def load(name, path):
 HERE = Path(__file__).resolve().parent
 EXPORT = load('exporter', HERE / 'test-workflow-export-sh.py')
 ARTIFACTS = load('artifacts', HERE.parent / 'workflow-export-artifacts.py')
+EVIDENCE = load('evidence_tests', HERE / 'test-evidence-integrity.py')
 
 
 class ArtifactTests(unittest.TestCase):
@@ -59,6 +61,31 @@ class ArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ARTIFACTS.per_role(missing, ['1', 'missing'], ['project-workflow', 'target', 'op'])
             self.assertFalse(missing.exists())
+
+
+class BindingTests(EVIDENCE.EvidenceFixture, unittest.TestCase):
+    def test_artifact_binding_and_native_seal(self):
+        path = self.root / 'procedure.sh'
+        path.write_text(EXPORT.render([EXPORT.record('printf ok')]))
+        digest = ARTIFACTS.inspect_script(path)['script_sha256']
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            ARTIFACTS.attach(self.report, path, '0' * 64)
+        self.assertFalse((self.report / ARTIFACTS.BINDING_DIRECTORY).exists())
+        binding = ARTIFACTS.attach(self.report, path, digest)
+        self.assertEqual(ARTIFACTS.verify_binding(self.report, digest)['script_sha256'], digest)
+        self.invoke('seal')
+        self.invoke('verify')
+        self.assertIn('workflow-export/procedure.sh', (self.report / 'evidence-manifest.json').read_text())
+        with self.assertRaisesRegex(ValueError, 'sealed'):
+            ARTIFACTS.attach(self.report, path, digest)
+        self.assertEqual(ARTIFACTS.verify_binding(self.report, digest)['run']['exit_code'], 0)
+        # Modify only the wrapper: its payload digest is unchanged, but the
+        # independently pinned full script and evidence inventory both reject it.
+        retained = binding.parent / 'procedure.sh'
+        retained.write_text(retained.read_text().replace('RUN_VERBOSE=0', 'RUN_VERBOSE=1'))
+        with self.assertRaisesRegex(ValueError, 'full script digest'):
+            ARTIFACTS.verify_binding(self.report, digest)
+        self.invoke('verify', succeeds=False)
 
 
 if __name__ == '__main__':

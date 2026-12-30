@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,10 @@ def sha256(data):
 def inspect_script(path):
     path = Path(path)
     require(path.is_file() and not path.is_symlink(), 'script must be a regular non-symlink file')
-    data = path.read_bytes()
+    return inspect_bytes(path.read_bytes())
+
+
+def inspect_bytes(data):
     # The digest marker belongs to the wrapper, not to shell source. Reject
     # ambiguous markers rather than selecting one based on attacker content.
     require(data.startswith(b'#!/bin/bash\n# workflow resolved shell export, format 1\n'), 'unsupported shell export format')
@@ -81,6 +85,69 @@ def per_role(destination, roles, invocation):
     return destination / 'index.json'
 
 
+
+# A binding records artifact identity next to a finalized run. It is not a
+# claim that the run exercised that artifact; only independently specified
+# assertions and reviewed requirements can establish that relationship.
+BINDING_DIRECTORY = 'workflow-export'
+SEAL_FILES = ('evidence-manifest.json', 'evidence-manifest.sig', 'evidence-signature.json')
+
+
+def report_identity(report):
+    report = Path(report)
+    require(report.is_dir() and not report.is_symlink(), 'report must be a non-symlink directory')
+    for name in ('run.json', 'results.jsonl'):
+        require((report / name).is_file() and not (report / name).is_symlink(), 'missing or unsafe report artifact: ' + name)
+    validator = Path(__file__).resolve().parents[1] / 'bin/vigilia-validate-run-metadata'
+    result = runpy.run_path(str(validator))['validate'](report / 'run.json')
+    require(result['status'] == 'Finished', 'report must describe a finished execution')
+    require(result['journal_records'] > 0, 'report must contain assertion evidence')
+    return {**result, 'run_sha256': sha256((report / 'run.json').read_bytes()),
+            'journal_sha256': sha256((report / 'results.jsonl').read_bytes())}
+
+
+def attach(report, script, expected_sha256):
+    report, script = Path(report), Path(script)
+    require(re.fullmatch(r'[0-9a-f]{64}', expected_sha256), 'an independently recorded full script SHA-256 is required')
+    require(not any((report / n).exists() or (report / n).is_symlink() for n in SEAL_FILES),
+            'report already sealed or signed; use fresh evidence')
+    target = report / BINDING_DIRECTORY
+    require(not target.exists() and not target.is_symlink(), 'artifact binding already exists')
+    require(script.is_file() and not script.is_symlink(), 'script must be a regular non-symlink file')
+    data = script.read_bytes()
+    inspected = inspect_bytes(data)
+    require(inspected['script_sha256'] == expected_sha256, 'full script digest does not match expected SHA-256')
+    identity = report_identity(report)
+    binding = {'schema_version': 1, 'artifact': 'procedure.sh', **inspected,
+               'run': identity, 'claim': 'artifact retained with run; equivalence and approval not established'}
+    with tempfile.TemporaryDirectory(prefix='.workflow-export-', dir=report) as tmp:
+        stage = Path(tmp) / 'binding'
+        stage.mkdir(mode=0o700)
+        with os.fdopen(os.open(stage / 'procedure.sh', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as stream:
+            stream.write(data)
+        write_json(stage / 'binding.json', binding)
+        require(report_identity(report) == identity, 'report changed while attaching artifact')
+        require(not any((report / n).exists() or (report / n).is_symlink() for n in SEAL_FILES),
+                'report sealed during attachment')
+        require(not target.exists() and not target.is_symlink(), 'artifact binding appeared during attachment')
+        stage.rename(target)
+    return target / 'binding.json'
+
+
+def verify_binding(report, expected_sha256):
+    report = Path(report)
+    target = report / BINDING_DIRECTORY
+    require(target.is_dir() and not target.is_symlink(), 'missing or unsafe artifact binding directory')
+    record = target / 'binding.json'
+    require(record.is_file() and not record.is_symlink(), 'missing or unsafe binding record')
+    binding = json.loads(record.read_text())
+    inspected = inspect_script(target / 'procedure.sh')
+    require(inspected['script_sha256'] == expected_sha256, 'full script digest does not match expected SHA-256')
+    expected = {'schema_version': 1, 'artifact': 'procedure.sh', **inspected,
+                'run': report_identity(report), 'claim': 'artifact retained with run; equivalence and approval not established'}
+    require(binding == expected, 'artifact binding does not match retained script and run')
+    return binding
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='operation', required=True)
@@ -90,6 +157,12 @@ def main():
     roles.add_argument('--output-directory', required=True, type=Path)
     roles.add_argument('--role', required=True, action='append')
     roles.add_argument('invocation', nargs=argparse.REMAINDER)
+    for name in ('attach', 'verify-binding'):
+        binding = sub.add_parser(name, help='retain or verify a script identity alongside finalized evidence')
+        binding.add_argument('report', type=Path)
+        if name == 'attach':
+            binding.add_argument('script', type=Path)
+        binding.add_argument('--expected-sha256', required=True)
     args = parser.parse_args()
     try:
         if args.operation == 'inspect':
@@ -97,6 +170,10 @@ def main():
         elif args.operation == 'per-role':
             invocation = args.invocation[1:] if args.invocation[:1] == ['--'] else args.invocation
             print(per_role(args.output_directory, args.role, invocation))
+        elif args.operation == 'attach':
+            print(attach(args.report, args.script, args.expected_sha256))
+        elif args.operation == 'verify-binding':
+            print(json.dumps(verify_binding(args.report, args.expected_sha256), sort_keys=True, indent=2))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'workflow export artifacts: {error}', file=sys.stderr)
         return 1
