@@ -143,6 +143,30 @@ class ExportShellTests(unittest.TestCase):
             self.assertNotEqual(invoke([record('true')], options={flag: True}).returncode, 0)
         self.assertNotEqual(invoke([record('true', options={'allow_fail': True})]).returncode, 0)
 
+    def test_stateless_role_directory_and_transport_quoting(self):
+        roles = {'local': {'number': 1}, 'remote': {'number': 2}}
+        records = [record('mkdir -p local'), record('cd local'),
+                   record("cd 'a b'", role='remote', remote_prefix='ssh host'),
+                   record("printf '%s' \"O'Brien\" > result", role='remote', remote_prefix='ssh host'),
+                   record('pwd > local-result')]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / 'remote/a b').mkdir(parents=True)
+            (base / 'bin').mkdir()
+            ssh = base / 'bin/ssh'
+            ssh.write_text('#!/bin/bash\ncd "$MOCK_REMOTE_ROOT"\nshift\nexec bash -c "$1"\n')
+            ssh.chmod(0o755)
+            env = dict(os.environ, PATH=str(base / 'bin') + ':' + os.environ['PATH'], MOCK_REMOTE_ROOT=str(base / 'remote'))
+            script = render(records, roles=roles, options={'option_export_role': '0'})
+            result = replay(script, tmp, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((base / 'remote/a b/result').read_text(), "O'Brien")
+            self.assertEqual((base / 'local/local-result').read_text().strip(), str(base / 'local'))
+        result = invoke([record('cd "$HOME"', role='remote', remote_prefix='ssh host')],
+                        roles=roles, options={'option_export_role': '0'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('literal standalone cd', result.stderr)
+
     def test_failure_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = replay(render([record('false | true'), record('touch later')]), tmp)

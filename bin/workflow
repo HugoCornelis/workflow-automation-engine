@@ -11809,6 +11809,11 @@ sub build_tree_needs_rebuild
 
     my $options = shift;
 
+    # Export an unconditional build procedure. Do not query local or remote
+    # timestamps on the generation machine; the destination may differ.
+    return "shell export includes all build operations"
+        if defined $global_execution_context->{options}->{option_export_sh};
+
     my $result = "default is to rebuild";
 
     my $remote_prefix = $options->{remote_prefix};
@@ -13048,6 +13053,42 @@ sub export_sh_validate_record
     die "Shell export: arbitrary export prefixes are not supported\n" if $record->{export_prefix};
 }
 
+# A local projection has a persistent Bash context. Stateless transports
+# instead replay the preceding literal directory changes in their own role.
+# Dynamic or compound leading cd operations cannot be tracked faithfully.
+sub export_sh_directory_source
+{
+    my ($record, $source, $options, $kind, $prefix, $contexts) = @_;
+    $source =~ s/\A([ \t]*)chdir(?=[ \t]|\z)/${1}cd/;
+    my $leading_cd = $source =~ /\A[ \t]*cd(?:[ \t;\n]|\z)/;
+    if ($leading_cd && (($options->{option_export_sudo} && $record->{sudo_prefix})
+        || $record->{timeout_prefix} || $record->{background}))
+    {
+        die "Shell export: directory change with privilege, timeout or background cannot persist\n";
+    }
+    return $source unless $kind eq 'ssh' || $kind eq 'container';
+    my $identity = join("\0", $kind, @$prefix);
+    my $context = $contexts->{$record->{role}} //= { identity => $identity, directories => [] };
+    die "Shell export: transport changed within one stateless role\n" if $context->{identity} ne $identity;
+    my @history = @{$context->{directories}};
+    if ($leading_cd)
+    {
+        my $words = export_sh_literal_words($source);
+        die "Shell export: stateless role requires a literal standalone cd\n"
+            unless $words && @$words && $words->[0]{value} eq 'cd';
+        my @args = map { $_->{value} } @$words[1 .. $#$words];
+        my $explicit_end = @args && $args[0] eq '--';
+        shift @args if $explicit_end;
+        die "Shell export: stateless role requires a literal standalone cd\n"
+            if @args > 1 || (@args && (!$explicit_end && $args[0] =~ /\A-/ || $args[0] eq '-'));
+        my $cd = @args ? 'cd -- ' . export_sh_quote($args[0]) : 'cd';
+        push @{$context->{directories}}, $cd;
+        $source = $cd;
+    }
+    return $source unless @history;
+    return join(' && ', map { "$_ >/dev/null" } @history) . " && {\n$source\n}";
+}
+
 sub export_sh_render
 {
     my ($records, $roles, $options, $variables, $help) = @_;
@@ -13056,6 +13097,7 @@ sub export_sh_render
     my ($selected, $projection) = export_sh_role_selection($records, $roles, $options->{option_export_role});
     my $parameters = export_sh_parameters($variables);
     my %used;
+    my %contexts;
     my $body = '';
     my @results;
     for my $record (@$records)
@@ -13073,6 +13115,7 @@ sub export_sh_render
         die "Shell export: runtime parameters cannot cross a remote or privilege boundary\n"
             if keys(%operation_parameters) && ($kind ne 'local' || ($options->{option_export_sudo} && $record->{sudo_prefix}));
         $used{$_} = 1 for keys %operation_parameters;
+        $source = export_sh_directory_source($record, $source, $options, $kind, $prefix, \%contexts);
         $source = export_sh_render_policy($record, $source, $options, $kind, $prefix);
         if ($options->{option_export_verbose} && defined $record->{options}{annotation})
         {
