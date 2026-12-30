@@ -13220,6 +13220,28 @@ sub export_sh_render
         . export_sh_parameter_declarations($parameters, \%used) . $body;
     return { script => $script, results => \@results };
 }
+# Publish only after every selected operation has been rendered and checked.
+sub export_sh_execute_batch
+{
+    my ($schedule, $roles, $options, $variables, $help, $program) = @_;
+    my @records = map {
+        die "Shell export: non-shell scheduled operation is unsupported\n"
+            unless ref($_->{export_sh_plan}) eq 'HASH';
+        $_->{export_sh_plan}
+    } @$schedule;
+    my $rendered = export_sh_render(\@records, $roles, $options, $variables, $help);
+    export_sh_publish($options->{option_export_sh}, $rendered->{script});
+    my @results;
+    for my $i (0 .. $#$schedule)
+    {
+        my $verb = $rendered->{results}[$i]{selected} ? 'exporting' : 'excluding';
+        my $result = { console_output => "$program: *** Running in export_sh mode, $verb operation\n",
+            exit_status => 0, dry_run => '' };
+        $schedule->[$i]{operation_result} = $result;
+        push @results, $result;
+    }
+    return \@results;
+}
 # END WORKFLOW SHELL EXPORT
 
 
@@ -14146,6 +14168,31 @@ sub execute_all_scheduled_commands
 
     my $interaction_roles = shift;
 
+    if (defined $global_execution_context->{options}->{option_export_sh})
+    {
+        my $options = $global_execution_context->{options};
+        my $state = $global_execution_context->{variables};
+        die "Shell export: multiple schedule batches are unsupported\n"
+            if defined $state->{'Engine::global_exported_sh_filename'};
+        my $help = '';
+        if ($options->{option_export_help_page})
+        {
+            my $name = ($::global_target // '') . '_' . ($::global_operation // '');
+            my $callback = $name =~ /\A[A-Za-z0-9_]+\z/ ? Command->can($name . '_help') : undef;
+            if ($callback)
+            {
+                local $SIG{'__DIE__'};
+                $help = eval { $callback->($name, [@ARGV]) };
+                die "Shell export: workflow help callback failed\n" if $@;
+            }
+        }
+        my $variables = $global_technical_project_configuration->{export_sh_variables} // [];
+        my $results = export_sh_execute_batch($scheduled_commands, $interaction_roles,
+            $options, $variables, $help, $global_program_name);
+        $state->{'Engine::global_exported_sh_filename'} = $options->{option_export_sh};
+        return $results;
+    }
+
     my $operation_results = [];
 
     if ($global_execution_context->{options}->{option_dump_schedule})
@@ -14213,17 +14260,6 @@ sub execute_all_scheduled_commands
 	    elsif ($dry_run eq 'option_interactions')
 	    {
 		$operation_result = execute_scheduled_command_option_interactions($interaction_roles, $scheduled_command, $global_execution_context->{options}->{option_interactions_target_all_roles} || $global_execution_context->{options}->{option_interactions_all});
-
-		$scheduled_command->{operation_result} = $operation_result;
-
-		push @$operation_results, $operation_result;
-	    }
-
-	    # ... or exporting to an executable shell script ...
-
-	    elsif (defined $global_execution_context->{options}->{option_export_sh})
-	    {
-		$operation_result = execute_scheduled_command_option_export_sh($interaction_roles, $scheduled_command, $scheduled_commands);
 
 		$scheduled_command->{operation_result} = $operation_result;
 
@@ -14377,6 +14413,39 @@ sub execute_shell_command
     # identify the interaction roles
 
     InteractionRole::interaction_roles_identify();
+
+    # Export plans retain the original shell program and independent policy
+    # fields. Do not enter the native string transformation or cwd paths.
+    if (defined $global_execution_context->{options}->{option_export_sh})
+    {
+        my $interaction_role = $global_execution_context->{variables}->{'InteractionRole::current_interaction_role'};
+        my $role_info = $global_execution_context->{variables}->{'InteractionRole::all_interaction_roles'}->{$interaction_role} // {};
+        my $sudo_prefix = compute_sudo($shell_command, $options->{sudo});
+        if (ref($options->{sudo}) eq 'HASH' && exists $options->{sudo}{skip}
+            && $shell_command =~ /$options->{sudo}{skip}/)
+        {
+            $sudo_prefix = '';
+        }
+        my $plan = {
+            source => $shell_command,
+            role => $interaction_role,
+            role_number => $role_info->{number},
+            remote_prefix => $remote_prefix,
+            ssh_password => ref($role) eq 'HASH' ? $role->{ssh_password} : undef,
+            sudo_prefix => $sudo_prefix,
+            timeout_prefix => compute_timeout($shell_command, $options->{timeout}),
+            background => $options->{background},
+            export_prefix => ref($export_sh) eq 'HASH' ? $export_sh->{prefix} : undef,
+            options => { %$options },
+        };
+        push @{$global_execution_context->{variables}->{global_scheduled_commands}}, {
+            command => $shell_command, executable_command => $executable_command,
+            export_sh => $export_sh, export_sh_command => $shell_command,
+            interaction_role => $interaction_role, options => $options,
+            dry_run => '', export_sh_plan => $plan,
+        };
+        return '';
+    }
 
     # now that we know the remote, apply the working directory for the remote on the command to be executed
 
@@ -17773,6 +17842,7 @@ sub main
 
     if (defined $global_execution_context->{options}->{option_export_sh})
     {
+        Engine::export_sh_validate_options($global_execution_context->{options});
 	# Normalize generated names only; explicit filenames are opaque paths.
 	my $generated_filename = $global_execution_context->{variables}->{global_output_filename_template};
 	$generated_filename =~ s/_/-/g;
