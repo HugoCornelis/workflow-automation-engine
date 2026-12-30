@@ -23,7 +23,7 @@ TUTORIALS = {
         'review-correction', 'verification-recover', 'evidence-publish',
     ],
     'workflow-extension-programming': ['project', 'python-plugin', 'completion', 'perl-and-shell'],
-    'workflow-execution-and-composition': ['setup', 'inspection', 'packages'],
+    'workflow-execution-and-composition': ['setup', 'inspection', 'packages', 'export-replay'],
     'vigilia-specification-development': ['product', 'verify'],
     'ai-assisted-engineering': ['reviewed-change'],
     'integrated-engineering-example': ['build', 'specification', 'regression', 'recovery'],
