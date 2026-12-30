@@ -59,6 +59,9 @@ endif
 # Project-local colour files are distributed as templates, not installed into
 # system colour directories. The native workflow engine reads project copies.
 EXTRA_DIST = \
+	ci/tests/test-workflow-export-sh.py \
+	docs/design/workflow-shell-export.md \
+	ci/preliminary-specifications/workflow-export-sh-regression.module.yml \
 	ci/tests/test-knowledge-authoring.py \
 	docs/reference/vigilia-authoring.schema.json \
 	ci/preliminary-specifications/knowledge-authoring-regression.module.yml \

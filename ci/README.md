@@ -146,6 +146,7 @@ without invoking the full CI lifecycle (run from the checkout root):
 root=$(mktemp -d)
 bash ci/run-preliminary-specification.sh artifact-workflow "$root/artifact-workflow"
 bash ci/run-preliminary-specification.sh knowledge-authoring-regression "$root/knowledge-authoring-regression"
+bash ci/run-preliminary-specification.sh workflow-export-sh-regression "$root/workflow-export-sh-regression"
 bash ci/run-preliminary-specification.sh workflow-python-cache-regression "$root/workflow-python-cache-regression"
 bash ci/run-preliminary-specification.sh report-analysis-regression "$root/report-analysis-regression"
 ```

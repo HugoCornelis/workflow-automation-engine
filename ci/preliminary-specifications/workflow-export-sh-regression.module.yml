@@ -1,0 +1,11 @@
+---
+name: workflow-export-sh-regression.module.yml
+description: Resolved shell export regression
+command_definitions:
+  - description: Check shell export evaluation, policy and replay boundaries
+    command: python3
+    arguments: [ci/tests/test-workflow-export-sh.py]
+    command_tests:
+      - description: Shell export regression suite succeeds
+        exit_code: 0
+        timeout: 180

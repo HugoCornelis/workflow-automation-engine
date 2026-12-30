@@ -206,6 +206,26 @@ class ExportShellTests(unittest.TestCase):
             self.assertNotEqual(invoke([record('true')], filename=str(link)).returncode, 0)
             self.assertTrue(link.is_symlink())
 
+    def test_differential_shell_execution(self):
+        cases = [
+            ['mkdir "a b"', 'cd "a b"', "printf \"%s\\n\" \"O'Brien\" '' > result",
+             'cat result | tr a-z A-Z', 'printf "%s" error >&2'],
+            ['printf before > result', 'false | true', 'touch later'],
+            ['VALUE="hello world"', 'printf "%s" "$VALUE" > result', 'cat result'],
+        ]
+        for commands in cases:
+            with self.subTest(commands=commands), tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
+                direct = subprocess.run(['bash', '-euo', 'pipefail', '-c', '\n'.join(commands)],
+                                        cwd=left, capture_output=True, text=True)
+                exported = replay(render([record(s) for s in commands]), right)
+                self.assertEqual((direct.returncode, direct.stdout, direct.stderr),
+                                 (exported.returncode, exported.stdout, exported.stderr))
+                def contents(directory):
+                    root = Path(directory)
+                    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob('*')
+                            if p.is_file() and p.name != 'procedure.sh'}
+                self.assertEqual(contents(left), contents(right))
+
     def test_failure_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = replay(render([record('false | true'), record('touch later')]), tmp)
