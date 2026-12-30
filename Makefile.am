@@ -64,6 +64,8 @@ EXTRA_DIST = \
 	ci/workflow-export-artifacts.py \
 	ci/tests/test-workflow-export-artifacts.py \
 	docs/design/workflow-shell-export.md \
+	docs/tutorials/spring-mass-export.md \
+	examples/spring-mass-export \
 	ci/preliminary-specifications/workflow-export-sh-regression.module.yml \
 	ci/tests/test-knowledge-authoring.py \
 	docs/reference/vigilia-authoring.schema.json \

@@ -58,7 +58,7 @@ class RealTransportTests(unittest.TestCase):
     def test_ssh(self):
         host = os.environ['WV_EXPORT_SSH_DESTINATION']
         self.assertRegex(host, r'\A(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
-        ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', host]
+        ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10', host]
         remote = run(ssh + ['mktemp -d /tmp/wv-export.XXXXXXXX']).strip()
         self.assertRegex(remote, r'\A/tmp/wv-export\.[A-Za-z0-9]+\Z')
         try:

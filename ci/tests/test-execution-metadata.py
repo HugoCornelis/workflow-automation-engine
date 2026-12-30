@@ -149,12 +149,15 @@ class ExecutionTests(unittest.TestCase):
         for name, script in expected.items():
             spec = yaml.safe_load((root / (name + '.module.yml')).read_text())
             self.assertEqual(spec['name'], name + '.module.yml')
-            self.assertEqual(len(spec['command_definitions']), 1)
-            command = spec['command_definitions'][0]
-            self.assertEqual(command['command'], 'python3')
-            self.assertEqual(command['arguments'], [script])
-            self.assertEqual(len(command['command_tests']), 1)
-            self.assertEqual(command['command_tests'][0]['exit_code'], 0)
+            scripts = [script]
+            if name == 'workflow-export-sh-regression':
+                scripts.append('ci/tests/test-workflow-export-artifacts.py')
+            self.assertEqual(len(spec['command_definitions']), len(scripts))
+            for command, expected_script in zip(spec['command_definitions'], scripts):
+                self.assertEqual(command['command'], 'python3')
+                self.assertEqual(command['arguments'], [expected_script])
+                self.assertEqual(len(command['command_tests']), 1)
+                self.assertEqual(command['command_tests'][0]['exit_code'], 0)
         for build in (False, True):
             for focused in (False, True):
                 definitions = plan.stage_definitions(build, focused, '/report path')

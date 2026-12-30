@@ -50,7 +50,7 @@ def replay(script, directory, *args, env=None):
     path = Path(directory) / 'procedure.sh'
     path.write_text(script, encoding='utf-8')
     return subprocess.run(['bash', str(path), *args], cwd=directory,
-                          env=env, capture_output=True, text=True, check=False)
+                          env=env, capture_output=True, text=True, check=False, timeout=30)
 
 
 class ExportShellTests(unittest.TestCase):

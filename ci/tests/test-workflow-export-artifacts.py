@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,29 @@ class ArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ARTIFACTS.per_role(missing, ['1', 'missing'], ['project-workflow', 'target', 'op'])
             self.assertFalse(missing.exists())
+
+
+    def test_scientific_example_actual_rendered_replay_and_independent_reference(self):
+        example = HERE.parents[1] / 'examples/spring-mass-export'
+        source = (example / 'model.py').read_text()
+        program = 'python3 -c ' + shlex.quote(source) + ' > trajectory.csv'
+        script = EXPORT.render([EXPORT.record(program)])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            native, replay = base / 'native', base / 'replay'
+            native.mkdir()
+            replay.mkdir()
+            subprocess.run(['bash', '-c', program], cwd=native, check=True)
+            result = EXPORT.replay(script, replay, '--dry-run')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((replay / 'trajectory.csv').exists())
+            result = EXPORT.replay(script, replay)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            command = [sys.executable, str(example / 'verify.py'), str(native / 'trajectory.csv'), str(replay / 'trajectory.csv')]
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            bad = replay / 'trajectory.csv'
+            bad.write_bytes(bad.read_bytes().replace(b'0.25', b'0.99', 1))
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
 
 class BindingTests(EVIDENCE.EvidenceFixture, unittest.TestCase):

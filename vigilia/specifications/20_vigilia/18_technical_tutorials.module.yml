@@ -87,3 +87,9 @@ command_definitions:
       - description: Can the user separate the process from the requirement and retain recovery results?
         exit_code: 0
         timeout: 200
+  - description: Portable spring-mass process replay
+    command: python3 ci/tests/test-technical-tutorials.py --tutorial spring-mass-export
+    command_tests:
+      - description: Does the independently checked native and replayed scientific result agree?
+        exit_code: 0
+        timeout: 200

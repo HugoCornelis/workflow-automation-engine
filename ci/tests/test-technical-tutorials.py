@@ -24,6 +24,7 @@ TUTORIALS = {
     ],
     'workflow-extension-programming': ['project', 'python-plugin', 'completion', 'perl-and-shell'],
     'workflow-execution-and-composition': ['setup', 'inspection', 'packages', 'export-replay'],
+    'spring-mass-export': ['scientific-replay', 'target-handover'],
     'vigilia-specification-development': ['product', 'verify'],
     'ai-assisted-engineering': ['reviewed-change'],
     'integrated-engineering-example': ['build', 'specification', 'regression', 'recovery'],
