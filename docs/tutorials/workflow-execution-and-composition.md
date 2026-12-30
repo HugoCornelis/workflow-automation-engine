@@ -57,7 +57,9 @@ def build_equivalence(argv):
 
 
 def build_failure(argv):
-    execute_command_array(['printf before > before.txt', 'exit 7', 'touch after.txt'],
+    # Native system execution can launch a simple command directly. Explicitly
+    # invoke Bash for its exit builtin, so both execution modes return 7.
+    execute_command_array(['printf before > before.txt', "bash -c 'exit 7'", 'touch after.txt'],
                           {'role': global_roles['laptop'], 'propagate_exit_code': True})
 
 

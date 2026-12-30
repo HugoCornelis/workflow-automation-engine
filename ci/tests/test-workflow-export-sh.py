@@ -249,6 +249,17 @@ class ExportShellTests(unittest.TestCase):
         self.assertNotIn('host', json.dumps(manifest))
         self.assertEqual(json.loads(data['script'].split('# Export manifest: ', 1)[1].splitlines()[0]), manifest)
 
+    def test_explicit_shell_exit_status_and_failure_boundary(self):
+        # A shell builtin is not necessarily an executable in native system
+        # mode. Use the same explicit Bash invocation as the native tutorial.
+        commands = ['printf before > before.txt', "bash -c 'exit 7'", 'touch after.txt']
+        with tempfile.TemporaryDirectory() as tmp:
+            result = replay(render([record(s, options={'propagate_exit_code': True})
+                                    for s in commands]), tmp)
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertEqual((Path(tmp) / 'before.txt').read_text(), 'before')
+            self.assertFalse((Path(tmp) / 'after.txt').exists())
+
     def test_failure_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = replay(render([record('false | true'), record('touch later')]), tmp)
