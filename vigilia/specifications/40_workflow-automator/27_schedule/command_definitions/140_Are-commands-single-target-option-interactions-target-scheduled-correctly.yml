@@ -92,8 +92,8 @@ command_tests:
       WORKFLOW: features_export_variables
           'cd /home/neurospaces '
           'echo /some/directory'
-          'echo with an unused value'
-          'echo SERVER_PASSWORD: a-password-value-is-never-exported'
+          'echo "with an unused value"'
+          'echo SERVER_PASSWORD: "${SERVER_PASSWORD}"'
       ---
       END WORKFLOW: features_export_variables
       
