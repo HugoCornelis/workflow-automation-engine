@@ -167,6 +167,45 @@ class ExportShellTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('literal standalone cd', result.stderr)
 
+    def test_secret_defaults_and_ssh_credentials(self):
+        secret = "not a public credential ' with spaces"
+        script = render([record('printf \'%s\' "${API_TOKEN}" > token')],
+                        variables=[{'API_TOKEN': {'value': secret, 'sensitive': True}}])
+        self.assertNotIn(secret, script)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env.pop('API_TOKEN', None)
+            self.assertEqual(replay(script, tmp, '--dry-run', env=env).returncode, 0)
+            self.assertNotEqual(replay(script, tmp, env=env).returncode, 0)
+            self.assertEqual(replay(script, tmp, env=dict(env, API_TOKEN='supplied')).returncode, 0)
+            self.assertEqual((Path(tmp) / 'token').read_text(), 'supplied')
+        r = record('printf ok', role='remote', remote_prefix=f'sshpass -p {secret} ssh host',
+                   ssh_password=secret, role_number=2)
+        script = render([r], roles={'remote': {'number': 2}}, options={'option_export_role': '0'})
+        self.assertNotIn(secret, script)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = replay(script, tmp, '--dry-run')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('WORKFLOW_SSH_PASSWORD_2', result.stdout)
+            self.assertIn('sshpass -e ssh host', result.stdout)
+        self.assertNotEqual(invoke([record('echo secret-value')], variables=[{'PASSWORD': 'secret-value'}]).returncode, 0)
+
+    def test_atomic_private_publication_and_syntax_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'export.sh'
+            target.write_text('old')
+            result = invoke([record('if true; then')], filename=str(target))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(target.read_text(), 'old')
+            result = invoke([record('printf ok')], filename=str(target))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(subprocess.check_output([str(target)], text=True), 'ok')
+            link = Path(tmp) / 'link.sh'
+            link.symlink_to(target)
+            self.assertNotEqual(invoke([record('true')], filename=str(link)).returncode, 0)
+            self.assertTrue(link.is_symlink())
+
     def test_failure_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = replay(render([record('false | true'), record('touch later')]), tmp)

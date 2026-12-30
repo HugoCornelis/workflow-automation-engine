@@ -12980,17 +12980,31 @@ sub export_sh_transport
     my ($record, $options) = @_;
     return ('local', []) unless defined $options->{option_export_role}
         && $options->{option_export_role} eq '0' && length($record->{remote_prefix} // '');
-    my @prefix = export_sh_prefix_words($record->{remote_prefix});
+    my $remote_prefix = $record->{remote_prefix};
+    my $password_environment;
+    if ($remote_prefix =~ /\Asshpass[ \t]+-p(?:[ \t]|\z)/)
+    {
+        my $password = $record->{ssh_password};
+        my $number = $record->{role_number};
+        die "Shell export: inline SSH password lacks role metadata\n"
+            unless defined($password) && length($password) && defined($number) && $number =~ /\A[0-9]+\z/;
+        my $literal_prefix = "sshpass -p $password ";
+        die "Shell export: cannot safely separate inline SSH password\n"
+            unless index($remote_prefix, $literal_prefix) == 0;
+        substr($remote_prefix, 0, length($literal_prefix), 'sshpass -e ');
+        $password_environment = "WORKFLOW_SSH_PASSWORD_$number";
+    }
+    my @prefix = export_sh_prefix_words($remote_prefix);
     my $offset = 0;
     if (@prefix && $prefix[0] eq 'sshpass')
     {
         die "Shell export: unsupported sshpass policy\n" unless @prefix > 2;
         if ($prefix[1] eq '-e') { $offset = 2; }
-        elsif ($prefix[1] eq '-p' || $prefix[1] eq '-f') { $offset = 3; }
+        elsif ($prefix[1] eq '-f') { $offset = 3; }
         else { die "Shell export: unsupported sshpass policy\n"; }
     }
     my $program = $prefix[$offset] // '';
-    return ('ssh', \@prefix) if $program eq 'ssh';
+    return ('ssh', \@prefix, $password_environment) if $program eq 'ssh';
     return ('tmux', \@prefix) if !$offset && $program eq 'tmux' && ($prefix[1] // '') eq 'send-keys';
     if (!$offset && ($program eq 'docker' || $program eq 'podman') && ($prefix[1] // '') eq 'exec')
     {
@@ -13004,7 +13018,7 @@ sub export_sh_transport
 
 sub export_sh_render_policy
 {
-    my ($record, $source, $options, $kind, $prefix) = @_;
+    my ($record, $source, $options, $kind, $prefix, $password_environment) = @_;
     my $privileged = $options->{option_export_sudo} && length($record->{sudo_prefix} // '');
     my @timeout = export_sh_prefix_words($record->{timeout_prefix});
     shift @timeout if @timeout && $timeout[0] eq 'sudo' && !$options->{option_export_sudo};
@@ -13021,6 +13035,10 @@ sub export_sh_render_policy
     if ($kind eq 'ssh')
     {
         $source = export_sh_render_words(@$prefix) . ' ' . export_sh_quote(export_sh_bash_command($source));
+        if (defined $password_environment)
+        {
+            $source = 'SSHPASS="${' . $password_environment . ':?Supply ' . $password_environment . ' in the environment}" ' . $source;
+        }
     }
     elsif ($kind eq 'container')
     {
@@ -13089,6 +13107,60 @@ sub export_sh_directory_source
     return join(' && ', map { "$_ >/dev/null" } @history) . " && {\n$source\n}";
 }
 
+sub export_sh_assert_no_secret
+{
+    my ($text, $secrets) = @_;
+    return unless defined $text;
+    export_sh_quote($text);
+    my $words = export_sh_literal_words($text);
+    for my $secret (@$secrets)
+    {
+        next unless defined($secret) && length($secret);
+        die "Shell export: known sensitive value in exported source or metadata; use a runtime reference\n"
+            if index($text, $secret) >= 0
+            || ($words && grep { index($_->{value}, $secret) >= 0 } @$words);
+    }
+}
+
+sub export_sh_check_syntax
+{
+    my ($source) = @_;
+    export_sh_quote($source);
+    local $ENV{BASH_ENV} = '/dev/null';
+    die "Shell export: invalid Bash source\n"
+        if system('bash', '--noprofile', '--norc', '-n', '-c', $source) != 0;
+}
+
+sub export_sh_publish
+{
+    my ($filename, $script) = @_;
+    die "Shell export: an output filename is required\n"
+        if !defined($filename) || !length($filename) || index($filename, "\0") >= 0 || $filename eq '-';
+    die "Shell export: output must be a regular file, not a symlink or special file\n"
+        if -l $filename || (-e $filename && !-f $filename);
+    require File::Basename;
+    require File::Temp;
+    require Encode;
+    # Render and validate before replacing the destination. The temporary file
+    # is private and on the same filesystem so rename is atomic.
+    my ($handle, $temporary) = File::Temp::tempfile('.workflow-export-XXXXXX',
+        DIR => File::Basename::dirname($filename), UNLINK => 1);
+    binmode($handle, ':raw') or die "Shell export: cannot configure temporary file: $!\n";
+    my $bytes = utf8::is_utf8($script) ? Encode::encode_utf8($script) : $script;
+    print {$handle} $bytes or die "Shell export: cannot write temporary file: $!\n";
+    close($handle) or die "Shell export: cannot close temporary file: $!\n";
+    {
+        local $ENV{BASH_ENV} = '/dev/null';
+        die "Shell export: generated Bash script did not pass syntax validation\n"
+            if system('bash', '--noprofile', '--norc', '-n', '--', $temporary) != 0;
+    }
+    chmod(0700, $temporary) == 1 or die "Shell export: cannot protect temporary file: $!\n";
+    die "Shell export: destination changed to a symlink or special file\n"
+        if -l $filename || (-e $filename && !-f $filename);
+    rename($temporary, $filename) or die "Shell export: cannot publish output file: $!\n";
+    return $filename;
+}
+
 sub export_sh_render
 {
     my ($records, $roles, $options, $variables, $help) = @_;
@@ -13096,6 +13168,9 @@ sub export_sh_render
     export_sh_validate_options($options);
     my ($selected, $projection) = export_sh_role_selection($records, $roles, $options->{option_export_role});
     my $parameters = export_sh_parameters($variables);
+    my @secrets = (map { $_->{value} } grep { $_->{sensitive} } values %$parameters);
+    push @secrets, map { $_->{ssh_password} } grep { defined $_->{ssh_password} } @$records;
+    export_sh_assert_no_secret($help, \@secrets);
     my %used;
     my %contexts;
     my $body = '';
@@ -13109,22 +13184,34 @@ sub export_sh_render
             next;
         }
         export_sh_validate_record($record);
-        my ($kind, $prefix) = export_sh_transport($record, $options);
+        my ($kind, $prefix, $password_environment) = export_sh_transport($record, $options);
+        export_sh_assert_no_secret($record->{source}, \@secrets);
+        export_sh_assert_no_secret($_, \@secrets) for @$prefix, $record->{sudo_prefix}, $record->{timeout_prefix};
+        die "Shell export: inline sshpass passwords in operation source are unsupported\n"
+            if $record->{source} =~ /\bsshpass[ \t]+-p(?:[ \t]|\z)/;
         my %operation_parameters;
         my $source = export_sh_parameterize($record->{source}, $parameters, \%operation_parameters);
         die "Shell export: runtime parameters cannot cross a remote or privilege boundary\n"
             if keys(%operation_parameters) && ($kind ne 'local' || ($options->{option_export_sudo} && $record->{sudo_prefix}));
         $used{$_} = 1 for keys %operation_parameters;
         $source = export_sh_directory_source($record, $source, $options, $kind, $prefix, \%contexts);
-        $source = export_sh_render_policy($record, $source, $options, $kind, $prefix);
+        export_sh_check_syntax($source);
+        $source = export_sh_render_policy($record, $source, $options, $kind, $prefix, $password_environment);
+        export_sh_check_syntax($source);
         if ($options->{option_export_verbose} && defined $record->{options}{annotation})
         {
             my $annotation = $record->{options}{annotation};
+            export_sh_assert_no_secret($annotation, \@secrets);
             $body .= export_sh_comment($annotation);
             $body .= "printf '%s\\n' " . export_sh_quote('--- ' . $annotation) . "\n";
         }
         $body .= export_sh_emit_operation($source);
         push @results, { role => $record->{role}, selected => 1 };
+    }
+    for my $name (keys %used)
+    {
+        export_sh_assert_no_secret($parameters->{$name}{description}, \@secrets);
+        export_sh_assert_no_secret($parameters->{$name}{value}, \@secrets) unless $parameters->{$name}{sensitive};
     }
     my $projection_comment = export_sh_comment("Projection: $projection");
     $projection_comment .= export_sh_comment('WARNING: multiple roles flattened into a single local shell; review role-specific state.')
