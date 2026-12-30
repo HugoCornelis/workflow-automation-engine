@@ -13188,6 +13188,9 @@ sub export_sh_render
     export_sh_assert_no_secret($help, \@secrets);
     my %used;
     my %contexts;
+    my %transports;
+    my %tools = (bash => 1);
+    my %runtime_credentials;
     my $body = '';
     my @results;
     for my $record (@$records)
@@ -13213,6 +13216,20 @@ sub export_sh_render
         export_sh_check_syntax($source);
         $source = export_sh_render_policy($record, $source, $options, $kind, $prefix, $password_environment);
         export_sh_check_syntax($source);
+        ++$transports{$kind};
+        if ($kind ne 'local')
+        {
+            $tools{$prefix->[0]} = 1;
+            $tools{ssh} = 1 if $kind eq 'ssh';
+        }
+        $runtime_credentials{$password_environment} = 1 if defined $password_environment;
+        $tools{sudo} = 1 if $options->{option_export_sudo} && $record->{sudo_prefix};
+        if ($record->{timeout_prefix})
+        {
+            $tools{timeout} = 1;
+            $tools{sudo} = 1 if $options->{option_export_sudo} && $record->{timeout_prefix} =~ /\Asudo\s/;
+        }
+        $tools{setsid} = 1 if $record->{background};
         if ($options->{option_export_verbose} && defined $record->{options}{annotation})
         {
             my $annotation = $record->{options}{annotation};
@@ -13235,11 +13252,30 @@ sub export_sh_render
     # command line or its unredacted input configuration.
     require Digest::SHA;
     require Encode;
-    my $payload = $projection_comment . export_sh_parameter_declarations($parameters, \%used) . $body;
+    require JSON::PP;
+    my $manifest = {
+        schema_version => 1,
+        projection => $projection,
+        selected_operations => scalar(grep { $_->{selected} } @results),
+        excluded_operations => scalar(grep { !$_->{selected} } @results),
+        role_count => scalar(keys %$selected),
+        transports => \%transports,
+        # These are renderer-introduced tools, not an inventory of arbitrary
+        # shell source or tools installed on the generation host.
+        renderer_tools => [ sort keys %tools ],
+        parameters => [ map { { name => $_, required_environment => $parameters->{$_}{sensitive} ? 1 : 0 } } sort keys %used ],
+        runtime_credentials => [ sort keys %runtime_credentials ],
+        external_dependencies => 'not analyzed',
+        equivalence => 'not established by export',
+    };
+    my $manifest_json = JSON::PP->new->canonical->ascii->encode($manifest);
+    export_sh_assert_no_secret($manifest_json, \@secrets);
+    my $payload = $projection_comment . "# Export manifest: $manifest_json\n"
+        . export_sh_parameter_declarations($parameters, \%used) . $body;
     my $bytes = utf8::is_utf8($payload) ? Encode::encode_utf8($payload) : $payload;
     my $digest = Digest::SHA::sha256_hex($bytes);
     my $script = export_sh_header($help) . "# Replay payload SHA-256: $digest\n" . $payload;
-    return { script => $script, results => \@results };
+    return { script => $script, results => \@results, manifest => $manifest };
 }
 # Publish only after every selected operation has been rendered and checked.
 sub export_sh_execute_batch

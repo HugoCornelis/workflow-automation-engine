@@ -235,6 +235,20 @@ class ExportShellTests(unittest.TestCase):
         self.assertEqual(digest, hashlib.sha256(payload.encode('utf-8')).hexdigest())
         self.assertNotEqual(digest, render([record('printf different')]).split(marker, 1)[1].split('\n', 1)[0])
 
+    def test_manifest_reports_projection_prerequisites_without_source(self):
+        result = invoke([record('printf ok'), record('printf remote', role='target', remote_prefix='ssh host')],
+                        roles={'local': {'number': 1}, 'target': {'number': 2}},
+                        options={'option_export_role': '0'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        manifest = data['manifest']
+        self.assertEqual(manifest['selected_operations'], 2)
+        self.assertEqual(manifest['transports'], {'local': 1, 'ssh': 1})
+        self.assertEqual(manifest['renderer_tools'], ['bash', 'ssh'])
+        self.assertEqual(manifest['external_dependencies'], 'not analyzed')
+        self.assertNotIn('host', json.dumps(manifest))
+        self.assertEqual(json.loads(data['script'].split('# Export manifest: ', 1)[1].splitlines()[0]), manifest)
+
     def test_failure_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = replay(render([record('false | true'), record('touch later')]), tmp)
