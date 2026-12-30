@@ -112,6 +112,37 @@ class ExportShellTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('ambiguous literal parameter', result.stderr)
 
+    def test_role_selection_excludes_source_and_transport(self):
+        roles = {'local': {'name': 'workstation', 'number': 1}, 'remote': {'name': 'target', 'number': 2}}
+        records = [record('touch EXCLUDED\ntouch EXCLUDED_AGAIN'),
+                   record('printf ok', role='remote', remote_prefix='ssh host', sudo_prefix='sudo')]
+        for selector in ('2', 'target'):
+            script = render(records, roles=roles, options={'option_export_role': selector})
+            self.assertNotIn('EXCLUDED', script)
+            self.assertNotIn('ssh host', script)
+            self.assertNotIn('sudo ', script)
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(replay(script, tmp).stdout, 'ok')
+        self.assertNotEqual(invoke(records, roles=roles, options={'option_export_role': 'invalid'}).returncode, 0)
+
+    def test_policy_composition_and_refusals(self):
+        roles = {'remote': {'name': 'target', 'number': 2}}
+        r = record('printf ok', role='remote', remote_prefix='ssh host', sudo_prefix='sudo',
+                   timeout_prefix='timeout 3', background=True)
+        for selector in ('0', '2'):
+            for sudo in (False, True):
+                script = render([r], roles=roles, options={'option_export_role': selector, 'option_export_sudo': sudo})
+                with tempfile.TemporaryDirectory() as tmp:
+                    result = replay(script, tmp, '--dry-run')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('setsid ', result.stdout)
+                    self.assertIn('timeout 3 ', result.stdout)
+                    self.assertEqual('ssh host ' in result.stdout, selector == '0')
+                    self.assertEqual('sudo bash ' in result.stdout, sudo)
+        for flag in ('option_dry_run', 'option_dump_schedule', 'option_export_times', 'option_interactions'):
+            self.assertNotEqual(invoke([record('true')], options={flag: True}).returncode, 0)
+        self.assertNotEqual(invoke([record('true', options={'allow_fail': True})]).returncode, 0)
+
     def test_failure_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = replay(render([record('false | true'), record('touch later')]), tmp)

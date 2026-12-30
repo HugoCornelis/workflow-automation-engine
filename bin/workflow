@@ -12907,19 +12907,173 @@ sub export_sh_parameter_declarations
     return $text;
 }
 
+sub export_sh_validate_options
+{
+    my ($options) = @_;
+    for my $name (qw(option_dry_run option_dump_all_selected_operations
+        option_dump_interaction_roles option_dump_module_interaction_roles
+        option_dump_operation_selector_type option_dump_schedule
+        option_dump_specific_workflow_roles option_interactions
+        option_interactions_all option_interactions_target
+        option_interactions_target_all_roles option_help option_help_options
+        option_help_projects option_help_targets option_help_workflows
+        option_help_builtin_package option_help_builtin_packages_all
+        option_help_field_project_name option_export_times option_bash_completion
+        option_verbose))
+    {
+        next unless $options->{$name};
+        (my $flag = $name) =~ s/^option_/--/;
+        $flag =~ tr/_/-/;
+        die "Shell export: --export-sh is incompatible with $flag\n";
+    }
+    die "Shell export: only the system execution mode is supported\n"
+        if defined $options->{option_execution_mode} && $options->{option_execution_mode} ne 'system';
+}
+
+sub export_sh_role_selection
+{
+    my ($records, $roles, $selector) = @_;
+    my %scheduled;
+    for my $record (@$records)
+    {
+        die "Shell export: unsupported scheduled operation\n"
+            unless defined $record->{source} && defined $record->{role};
+        $scheduled{$record->{role}} = 1;
+    }
+    return (\%scheduled, 'flattened local projection') unless defined $selector;
+    return (\%scheduled, 'orchestrated role projection') if $selector eq '0';
+    my @matches = grep {
+        my $role = $roles->{$_} // {};
+        $_ eq $selector || (defined $role->{name} && $role->{name} eq $selector)
+            || (defined $role->{number} && $role->{number} eq $selector)
+    } sort keys %scheduled;
+    die "Shell export: unknown or ambiguous scheduled role\n" unless @matches == 1;
+    return ({ $matches[0] => 1 }, 'single-role local projection');
+}
+
+sub export_sh_prefix_words
+{
+    my ($prefix) = @_;
+    my $words = export_sh_literal_words($prefix // '');
+    die "Shell export: non-literal execution policy is not supported\n" unless $words;
+    return map { $_->{value} } @$words;
+}
+
+sub export_sh_render_words
+{
+    return join(' ', map { /\A[A-Za-z0-9_.,\/:@%+=-]+\z/ ? $_ : export_sh_quote($_) } @_);
+}
+
+sub export_sh_bash_command
+{
+    my ($source) = @_;
+    return 'bash -euo pipefail -c ' . export_sh_quote($source);
+}
+
+sub export_sh_transport
+{
+    my ($record, $options) = @_;
+    return ('local', []) unless defined $options->{option_export_role}
+        && $options->{option_export_role} eq '0' && length($record->{remote_prefix} // '');
+    my @prefix = export_sh_prefix_words($record->{remote_prefix});
+    my $offset = 0;
+    if (@prefix && $prefix[0] eq 'sshpass')
+    {
+        die "Shell export: unsupported sshpass policy\n" unless @prefix > 2;
+        if ($prefix[1] eq '-e') { $offset = 2; }
+        elsif ($prefix[1] eq '-p' || $prefix[1] eq '-f') { $offset = 3; }
+        else { die "Shell export: unsupported sshpass policy\n"; }
+    }
+    my $program = $prefix[$offset] // '';
+    return ('ssh', \@prefix) if $program eq 'ssh';
+    return ('tmux', \@prefix) if !$offset && $program eq 'tmux' && ($prefix[1] // '') eq 'send-keys';
+    if (!$offset && ($program eq 'docker' || $program eq 'podman') && ($prefix[1] // '') eq 'exec')
+    {
+        # The transport may already include the shell launcher. The exporter
+        # supplies exactly one launcher and one quoted shell program.
+        splice(@prefix, -2) if @prefix >= 4 && $prefix[-2] eq 'bash' && $prefix[-1] =~ /\A-(?:i?c)\z/;
+        return ('container', \@prefix);
+    }
+    die "Shell export: unsupported orchestrated transport; select a single role\n";
+}
+
+sub export_sh_render_policy
+{
+    my ($record, $source, $options, $kind, $prefix) = @_;
+    my $privileged = $options->{option_export_sudo} && length($record->{sudo_prefix} // '');
+    my @timeout = export_sh_prefix_words($record->{timeout_prefix});
+    shift @timeout if @timeout && $timeout[0] eq 'sudo' && !$options->{option_export_sudo};
+    die "Shell export: unsupported timeout policy\n"
+        if @timeout && $timeout[0] ne 'timeout' && !($timeout[0] eq 'sudo' && ($timeout[1] // '') eq 'timeout');
+    die "Shell export: unsupported tmux privilege/timeout/background combination\n"
+        if $kind eq 'tmux' && ($privileged || @timeout || $record->{background});
+    if ($privileged)
+    {
+        my @sudo = export_sh_prefix_words($record->{sudo_prefix});
+        die "Shell export: unsupported privilege policy\n" unless @sudo && $sudo[0] eq 'sudo';
+        $source = export_sh_render_words(@sudo) . ' ' . export_sh_bash_command($source);
+    }
+    if ($kind eq 'ssh')
+    {
+        $source = export_sh_render_words(@$prefix) . ' ' . export_sh_quote(export_sh_bash_command($source));
+    }
+    elsif ($kind eq 'container')
+    {
+        $source = export_sh_render_words(@$prefix) . ' ' . export_sh_bash_command($source);
+    }
+    elsif ($kind eq 'tmux')
+    {
+        die "Shell export: multiline tmux operations are not supported\n" if $source =~ /[\r\n]/;
+        my $transport = export_sh_render_words(@$prefix);
+        $source = "$transport -l -- " . export_sh_quote($source) . " && $transport Enter";
+    }
+    if (@timeout)
+    {
+        $source = export_sh_render_words(@timeout) . ' ' . export_sh_bash_command($source);
+    }
+    if ($record->{background})
+    {
+        $source = 'setsid ' . export_sh_bash_command($source) . ' >/dev/null 2>&1 &';
+    }
+    return $source;
+}
+
+sub export_sh_validate_record
+{
+    my ($record) = @_;
+    for my $key (qw(dry_run allow_fail allow_fail_silent export_output export_times timestamp output_path))
+    {
+        die "Shell export: unsupported per-operation policy $key\n" if $record->{options}{$key};
+    }
+    die "Shell export: arbitrary export prefixes are not supported\n" if $record->{export_prefix};
+}
+
 sub export_sh_render
 {
     my ($records, $roles, $options, $variables, $help) = @_;
     die "Shell export: no scheduled shell operations\n" unless @$records;
+    export_sh_validate_options($options);
+    my ($selected, $projection) = export_sh_role_selection($records, $roles, $options->{option_export_role});
     my $parameters = export_sh_parameters($variables);
     my %used;
     my $body = '';
     my @results;
     for my $record (@$records)
     {
-        die "Shell export: unsupported scheduled operation\n"
-            unless defined $record->{source} && defined $record->{role};
-        my $source = export_sh_parameterize($record->{source}, $parameters, \%used);
+        my $role = $record->{role};
+        unless ($selected->{$role})
+        {
+            push @results, { role => $role, selected => 0 };
+            next;
+        }
+        export_sh_validate_record($record);
+        my ($kind, $prefix) = export_sh_transport($record, $options);
+        my %operation_parameters;
+        my $source = export_sh_parameterize($record->{source}, $parameters, \%operation_parameters);
+        die "Shell export: runtime parameters cannot cross a remote or privilege boundary\n"
+            if keys(%operation_parameters) && ($kind ne 'local' || ($options->{option_export_sudo} && $record->{sudo_prefix}));
+        $used{$_} = 1 for keys %operation_parameters;
+        $source = export_sh_render_policy($record, $source, $options, $kind, $prefix);
         if ($options->{option_export_verbose} && defined $record->{options}{annotation})
         {
             my $annotation = $record->{options}{annotation};
@@ -12929,7 +13083,11 @@ sub export_sh_render
         $body .= export_sh_emit_operation($source);
         push @results, { role => $record->{role}, selected => 1 };
     }
-    my $script = export_sh_header($help) . export_sh_parameter_declarations($parameters, \%used) . $body;
+    my $projection_comment = export_sh_comment("Projection: $projection");
+    $projection_comment .= export_sh_comment('WARNING: multiple roles flattened into a single local shell; review role-specific state.')
+        if !defined($options->{option_export_role}) && keys(%$selected) > 1;
+    my $script = export_sh_header($help) . $projection_comment
+        . export_sh_parameter_declarations($parameters, \%used) . $body;
     return { script => $script, results => \@results };
 }
 # END WORKFLOW SHELL EXPORT
