@@ -77,6 +77,41 @@ class ExportShellTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((Path(tmp) / 'a b/result').read_text(), "O'Brien\n\n$HOME\n*.txt\nworksyes")
 
+    def test_literal_help_and_annotation(self):
+        help_text = "$(touch HELP_EXECUTED)\n`touch BACKTICK`\nEOF\nO'Brien"
+        annotation = "a quote ' and a newline\ntouch ANNOTATION_EXECUTED"
+        script = render([record('true', options={'annotation': annotation})],
+                        help_text=help_text, options={'option_export_verbose': True})
+        with tempfile.TemporaryDirectory() as tmp:
+            result = replay(script, tmp, '--help')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(help_text, result.stdout)
+            self.assertEqual(replay(script, tmp).returncode, 0)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['procedure.sh'])
+
+    def test_parameter_default_and_override_are_literal(self):
+        value = "O'Brien $(touch DEFAULT_EXECUTED) [a.b]"
+        script = render([record('printf \'%s\\n\' "${VALUE}" > value')],
+                        variables=[{'VALUE': {'value': value, 'description': 'one\ntouch DESC_EXECUTED'}}])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(replay(script, tmp, '--dry-run').returncode, 0)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['procedure.sh'])
+            self.assertEqual(replay(script, tmp).returncode, 0)
+            self.assertEqual((Path(tmp) / 'value').read_text(), value + '\n')
+            env = dict(os.environ, VALUE='new value *')
+            self.assertEqual(replay(script, tmp, env=env).returncode, 0)
+            self.assertEqual((Path(tmp) / 'value').read_text(), 'new value *\n')
+            self.assertFalse((Path(tmp) / 'DEFAULT_EXECUTED').exists())
+
+    def test_literal_parameter_and_ambiguous_context(self):
+        script = render([record("printf '%s' a.b axb")], variables=[{'VALUE': 'a.b'}])
+        with tempfile.TemporaryDirectory() as tmp:
+            result = replay(script, tmp, env=dict(os.environ, VALUE='with space'))
+            self.assertEqual(result.stdout, 'with spaceaxb')
+        result = invoke([record('echo a.b | cat')], variables=[{'VALUE': 'a.b'}])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ambiguous literal parameter', result.stderr)
+
     def test_failure_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = replay(render([record('false | true'), record('touch later')]), tmp)

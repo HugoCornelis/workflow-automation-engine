@@ -12772,19 +12772,164 @@ sub export_sh_emit_operation
         . '    eval "$WORKFLOW_EXPORT_SOURCE"' . "\nfi\n";
 }
 
+# Parse only literal shell words. This intentionally does not approximate a
+# general shell parser: expansions, control operators and comments fail.
+# Offsets let the parameter projection retain all untouched source spelling.
+sub export_sh_literal_words
+{
+    my ($text) = @_;
+    my @words;
+    pos($text) = 0;
+    while (pos($text) < length($text))
+    {
+        $text =~ /\G[ \t]*/gc;
+        last if pos($text) == length($text);
+        my $start = pos($text);
+        my $value = '';
+        while (pos($text) < length($text))
+        {
+            if ($text =~ /\G([A-Za-z0-9_.,\/:@%+=-]+)/gc) { $value .= $1; }
+            elsif ($text =~ /\G'([^'\x00]*)'/gc) { $value .= $1; }
+            elsif ($text =~ /\G"([^"\x00\$`\\]*)"/gc) { $value .= $1; }
+            else { last; }
+        }
+        my $end = pos($text);
+        return undef if $end == $start;
+        return undef if $end < length($text) && substr($text, $end, 1) !~ /[ \t]/;
+        push @words, { start => $start, end => $end, value => $value };
+    }
+    return \@words;
+}
+
+sub export_sh_parameters
+{
+    my ($configuration) = @_;
+    my %parameters;
+    die "Shell export: export_sh_variables must be an array\n" unless ref($configuration) eq 'ARRAY';
+    for my $group (@$configuration)
+    {
+        die "Shell export: invalid export_sh_variables entry\n" unless ref($group) eq 'HASH';
+        for my $name (sort keys %$group)
+        {
+            die "Shell export: invalid or reserved parameter name\n"
+                unless $name =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
+                && $name !~ /\A(?:RUN_|WORKFLOW_EXPORT_|WORKFLOW_SSH_PASSWORD_|BASH_)/
+                && $name !~ /\A(?:BASH|BASHOPTS|SHELLOPTS|IFS|ENV|CDPATH|GLOBIGNORE|PS4|PROMPT_COMMAND|SSHPASS|UID|EUID|PPID|PWD|OLDPWD)\z/;
+            die "Shell export: duplicate parameter $name\n" if exists $parameters{$name};
+            my $entry = $group->{$name};
+            my ($value, $description, $sensitive) = ref($entry) eq 'HASH'
+                ? @{$entry}{qw(value description sensitive)} : ($entry, '', 0);
+            $value //= '';
+            $description //= '';
+            export_sh_quote($value);
+            export_sh_quote($description);
+            $sensitive = 1 if $name =~ /(?:password|passwd|secret|token|credential|private_key|api_key)/i;
+            $parameters{$name} = { value => $value, description => $description,
+                                   sensitive => $sensitive ? 1 : 0 };
+        }
+    }
+    return \%parameters;
+}
+
+sub export_sh_parameter_references
+{
+    my ($source, $parameters) = @_;
+    return grep { $source =~ /\$(?:\{\Q$_\E(?=[}:?+=%-])|\Q$_\E(?![A-Za-z0-9_]))/ }
+        sort keys %$parameters;
+}
+
+sub export_sh_parameterize
+{
+    my ($source, $parameters, $used) = @_;
+    my $words = export_sh_literal_words($source);
+    my %explicit = map { $_ => 1 } export_sh_parameter_references($source, $parameters);
+    my %replaced;
+    # Only ordinary literal argument words can be rewritten automatically.
+    # A complete Bash program with expansions/operators must use explicit
+    # parameter references, not substitutions on arbitrary shell text.
+    if ($words && @$words > 1 && $words->[0]{value} =~ /\A[A-Za-z0-9_\.\/+-]+\z/
+        && $words->[0]{value} !~ /\A(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|function|time|coproc|select|export|readonly|declare|typeset|local|unset|read)\z/)
+    {
+        for my $word (reverse @$words[1 .. $#$words])
+        {
+            my $literal = $word->{value};
+            my @matches = sort { length($parameters->{$b}{value}) <=> length($parameters->{$a}{value}) || $a cmp $b }
+                grep {
+                    my $value = $parameters->{$_}{value};
+                    length($value) && !$parameters->{$_}{sensitive}
+                    && ($literal eq $value || ($value =~ m{\A/} && index($literal, "$value/") == 0))
+                } keys %$parameters;
+            next unless @matches;
+            die "Shell export: ambiguous literal parameter match; use an explicit reference\n"
+                if @matches > 1 && length($parameters->{$matches[0]}{value}) == length($parameters->{$matches[1]}{value});
+            my $name = $matches[0];
+            my $suffix = substr($literal, length($parameters->{$name}{value}));
+            my $replacement = '"${' . $name . '}"' . (length($suffix) ? export_sh_quote($suffix) : '');
+            substr($source, $word->{start}, $word->{end} - $word->{start}, $replacement);
+            $replaced{$name} = 1;
+        }
+    }
+    for my $name (sort keys %$parameters)
+    {
+        my $value = $parameters->{$name}{value};
+        if (length($value) && index($source, $value) >= 0)
+        {
+            die "Shell export: literal sensitive parameter $name; use a runtime reference\n"
+                if $parameters->{$name}{sensitive};
+            # Refuse the ambiguous legacy regex substitution rather than
+            # silently changing an argument, quoted program or executable.
+            die "Shell export: ambiguous literal parameter $name; use an explicit reference\n"
+                unless $explicit{$name} || $replaced{$name};
+        }
+    }
+    $used->{$_} = 1 for keys %explicit, keys %replaced;
+    return $source;
+}
+
+sub export_sh_parameter_declarations
+{
+    my ($parameters, $used) = @_;
+    my $text = '';
+    for my $name (sort keys %$used)
+    {
+        my $parameter = $parameters->{$name};
+        $text .= export_sh_comment("Parameter $name: $parameter->{description}");
+        if ($parameter->{sensitive})
+        {
+            $text .= 'if (( ! RUN_DRY_RUN )); then : "${' . $name . ':?Supply ' . $name . ' in the environment}"; fi' . "\n";
+        }
+        else
+        {
+            $text .= 'if [[ -z ${' . $name . ':-} ]]; then ' . $name . '=' . export_sh_quote($parameter->{value}) . "; fi\n";
+        }
+        $text .= "export $name\n";
+    }
+    return $text;
+}
+
 sub export_sh_render
 {
     my ($records, $roles, $options, $variables, $help) = @_;
     die "Shell export: no scheduled shell operations\n" unless @$records;
-    my $script = export_sh_header($help);
+    my $parameters = export_sh_parameters($variables);
+    my %used;
+    my $body = '';
     my @results;
     for my $record (@$records)
     {
         die "Shell export: unsupported scheduled operation\n"
             unless defined $record->{source} && defined $record->{role};
-        $script .= export_sh_emit_operation($record->{source});
+        my $source = export_sh_parameterize($record->{source}, $parameters, \%used);
+        if ($options->{option_export_verbose} && defined $record->{options}{annotation})
+        {
+            my $annotation = $record->{options}{annotation};
+            $body .= export_sh_comment($annotation);
+            $body .= "printf '%s\\n' " . export_sh_quote('--- ' . $annotation) . "\n";
+        }
+        $body .= export_sh_emit_operation($source);
         push @results, { role => $record->{role}, selected => 1 };
     }
+    my $script = export_sh_header($help) . export_sh_parameter_declarations($parameters, \%used) . $body;
     return { script => $script, results => \@results };
 }
 # END WORKFLOW SHELL EXPORT
