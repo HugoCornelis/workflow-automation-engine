@@ -34,6 +34,7 @@ PRELIMINARY = (
 NATIVE_PRELIMINARY = (
     'artifact-workflow',
     'knowledge-authoring-regression',
+    'workflow-export-sh-regression',
     'workflow-python-cache-regression',
     'report-analysis-regression',
 )

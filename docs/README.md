@@ -27,6 +27,7 @@ the local marked tutorials; the advanced paths have their own prerequisites.
 ## Get started
 
 - [`workflow` user guide](user-guide/workflow.md): use existing procedures or create a shell-only project.
+- [Portable shell procedures](user-guide/workflow.md#export-a-procedure-as-bash): export and inspect a resolved workflow for independent Bash execution.
 - [`vigilia` user guide](user-guide/vigilia.md): specify and verify basic product behavior.
 - [Executable knowledge authoring](user-guide/knowledge-authoring.md): create, preview, validate, edit and propose process and product knowledge.
 - [Using both tools together](user-guide/using-workflow-and-vigilia.md): build, verify and diagnose a regression.

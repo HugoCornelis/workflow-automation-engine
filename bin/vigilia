@@ -1992,7 +1992,14 @@ sub harness_command_run_tests
 
     # create an execution context for running the tests
 
-    my $execution_context = Heterarch::Test::ExecutionContext->new($model_library_shas, $expected_test_total, $reporter);
+    # The live pending count describes statically selected runtime tests, not
+    # all discovered definitions. Context-path selection depends on traversal
+    # state, so its exact count is not known before execution.
+    my $pending_total = $global_test_report->{output_format} eq 'executor'
+        ? ($option_select_context_path eq '.*' ? $selected_test_total : -1)
+        : undef;
+    my $execution_context = Heterarch::Test::ExecutionContext->new(
+        $model_library_shas, $expected_test_total, $reporter, $pending_total);
 
     # create a test executor for running the tests following the requested type of output
 
@@ -7082,7 +7089,8 @@ sub new
     # Discovery and execution share one reporter and one transcript sink.
     # Switch the display configuration, not the underlying filehandle.
     my $reporter = shift or die "$0: execution context requires its owning reporter\n";
-    $reporter->configure_execution($global_console_window_configuration, $expected_test_total);
+    my $pending_total = shift;
+    $reporter->configure_execution($global_console_window_configuration, $expected_test_total, $pending_total);
 
     my $self
 	= {
@@ -7269,6 +7277,7 @@ sub ec_record_blocked
         blocked_command_tests => $number_blocked,
     };
 
+    $self->{reporter}->report_tests_blocked($number_blocked);
     $self->{reporter}->report_message_info("message_info",
         "$reason ($number_blocked selected command test(s) not executed)");
 }
@@ -15012,6 +15021,7 @@ sub configure_execution
 
 # Only the interactive test status reporter needs live assertion counts.
 sub report_test_completed {}
+sub report_tests_blocked {}
 
 
 sub get_error_count
@@ -16259,8 +16269,8 @@ sub set_progress_total
 
 sub configure_execution
 {
-    my ($self, $configuration, $total) = @_;
-    $_->configure_execution($configuration, $total) for @{$self->{reporters}};
+    my ($self, $configuration, $total, $pending_total) = @_;
+    $_->configure_execution($configuration, $total, $pending_total) for @{$self->{reporters}};
 }
 
 
@@ -16268,6 +16278,13 @@ sub report_test_completed
 {
     my ($self) = @_;
     $_->report_test_completed() for @{$self->{reporters}};
+}
+
+
+sub report_tests_blocked
+{
+    my ($self, $number) = @_;
+    $_->report_tests_blocked($number) for @{$self->{reporters}};
 }
 
 
@@ -16373,6 +16390,14 @@ sub report_run_summary
         unless exists $self->{configuration}->{message_started_at}
             && exists $self->{configuration}->{message_finished_at};
 
+    my $total = $self->{pending_runtime_total};
+    if (defined $total)
+    {
+        $self->{runtime_traversal_finished} = 1;
+        $self->_report_test_counts()
+            if $total != ($self->{completed_runtime_tests} // 0)
+                         + ($self->{blocked_runtime_tests} // 0);
+    }
     my $outcomes = $self->outcome_counts();
     $self->message('message_activity', {
         message => "Total of $tests test(s) (encountered $outcomes in total)",
@@ -16381,15 +16406,53 @@ sub report_run_summary
     $self->message('message_finished_at', { message => $finished_at });
 }
 
+# The pending total is a console-only runtime accounting value. Retain the
+# existing discovery/processing progress bar and structured report counters.
+sub configure_execution
+{
+    my ($self, $configuration, $total, $pending_total) = @_;
+    $self->SUPER::configure_execution($configuration, $total);
+    $self->{pending_runtime_total} = $pending_total;
+    $self->{completed_runtime_tests} = 0;
+    $self->{blocked_runtime_tests} = 0;
+    $self->{runtime_traversal_finished} = 0;
+}
+
 sub _report_test_counts
 {
     my ($self) = @_;
     return unless exists $self->{configuration}->{message_activity};
     my $executed = $self->{completed_runtime_tests} // 0;
     my $outcomes = $self->outcome_counts();
-    $self->SUPER::message('message_info', {
-        message => "$executed test(s) executed; $outcomes encountered",
-    });
+    my $message = "$executed test(s) executed";
+    my $total = $self->{pending_runtime_total};
+    if (defined $total)
+    {
+        my $blocked = $self->{blocked_runtime_tests} // 0;
+        my $remaining = $total - $executed - $blocked;
+        # Never present an inconsistent accounting total as an exact count.
+        my $pending = $total < 0 || $remaining < 0 ? 'unknown' : $remaining;
+        if ($self->{runtime_traversal_finished})
+        {
+            $message .= ", 0 pending";
+            $message .= ", $remaining not executed" if $total >= 0 && $remaining > 0;
+        }
+        else
+        {
+            $message .= ", $pending pending";
+        }
+        $message .= ", $blocked blocked" if $blocked;
+    }
+    $message .= "; $outcomes encountered";
+    $self->SUPER::message('message_info', { message => $message });
+}
+
+sub report_tests_blocked
+{
+    my ($self, $number) = @_;
+    return unless defined $self->{pending_runtime_total} && $number;
+    $self->{blocked_runtime_tests} += $number;
+    $self->_report_test_counts();
 }
 
 sub report_test_completed

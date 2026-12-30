@@ -87,6 +87,22 @@ for more selection options; see the [tag guide](../tag-query.md).
 Keep separate report directories for distinct invocations; do not use an old
 report directory to retain evidence from a new invocation.
 
+The `status` and `multiplexer` consoles show completed runtime assertions and
+pending selected assertions in the `Information` row, for example:
+
+```text
+Information: 1 test(s) executed, 2 pending; 0 failure(s), 0 error(s) encountered
+```
+
+The pending count excludes statically filtered and disabled assertions and
+is reduced when a selected assertion completes or is blocked by failed
+harness preparation. Blocked assertions are shown separately. With an explicit
+context-path filter, the exact pending count is not known before traversal;
+the console displays `unknown pending` until traversal finishes. If selected
+assertions remain unprocessed at completion, they are identified as not
+executed rather than counted as pending. The legacy progress bar, linear
+transcript and structured report counters retain their existing semantics.
+
 ## 4. Understand the basic assertion types
 
 | Declaration | Meaning |

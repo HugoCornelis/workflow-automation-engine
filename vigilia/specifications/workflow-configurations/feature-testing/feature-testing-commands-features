@@ -214,8 +214,8 @@ sub features_export_variables
 	= [
 	   "cd $ENV{HOME}",
 	   "echo /some/directory",
-	   "echo with an unused value",
-	   "echo SERVER_PASSWORD: a-password-value-is-never-exported",
+	   'echo "with an unused value"',
+	   'echo SERVER_PASSWORD: "${SERVER_PASSWORD}"',
 	  ];
 
     execute_shell_command_array($commands);

@@ -82,13 +82,41 @@ workflow Command::Git --help-builtin-package
 
 Try `workflow Command::Buildroot --help-builtin-package`, `workflow Command::Linux --help-builtin-package` and `workflow Command::Qemu --help-builtin-package`. The [builtin manual](../../workflow-engine-manual-builtin.rst) describes `workflow_import`, which exposes the selected package under a project target alias. The [import regression examples](../../vigilia/specifications/40_workflow-automator/46_builtin/command_definitions/) illustrate the operation and its removal.
 
+## Export and replay a procedure
+
+After the preceding exercise, the `build all` operation schedules a sequence
+of local shell commands. Export that sequence to an explicit filename and
+inspect it before replay. The following optional example uses a separate
+working directory so the native execution's artifact cannot satisfy the
+replay check accidentally.
+
+```bash
+wv-compose-workflow build all --export-sh=procedure.sh
+bash -n procedure.sh
+mkdir replay
+(
+    cd replay
+    ../procedure.sh --dry-run
+    test ! -e output
+    ../procedure.sh --verbose
+    test "$(cat output/status)" = ready
+)
+```
+
+The generated script does not need the Python plugin or `workflow` at replay
+time for this example. More complex workflows can retain external file, tool
+and execution-context dependencies. A separate `vigilia` specification can
+assert the expected output independently of either execution method. See the
+[resolved shell export contract](../design/workflow-shell-export.md) for role
+selection, quoting, runtime parameters and limits on semantic equivalence.
+
 ## Explore further: execution mechanisms
 
 | Capability | Where to explore |
 | --- | --- |
 | Roles and SSH/Docker/tmux | Generated `roles.yml`, [feature-testing roles](../../vigilia/specifications/workflow-configurations/feature-testing/feature-testing-configuration-data/roles.yml), `builtin role_add --help` |
-| Export a scheduled procedure | `wv-compose-workflow build all --export-sh` (inspect the generated script before using it) |
-| Timing and variable export | `--export-times`, `--export-variables`; see `workflow --help` and the [regression library](../../vigilia/specifications/40_workflow-automator/) |
+| Export a scheduled procedure | [Export and replay](#export-and-replay-a-procedure); [shell export contract](../design/workflow-shell-export.md) |
+| Timing and variable export | `--export-times` for native execution; `export_sh_variables` for runtime parameters in generated Bash. See the [shell export contract](../design/workflow-shell-export.md#execution-boundaries-and-migration) and [regression library](../../vigilia/specifications/40_workflow-automator/) |
 | Failure policy | `allow_fail`, `allow_fail_silent`, `propagate_exit_code` in command scheduling options; [Python examples](../../vigilia/specifications/workflow-configurations/feature-testing/feature-testing-commands-features-background.py) |
 | Dynamic local stage selection | [Local stage lifecycle API](../workflow-local-stage-execution.md), for procedures depending on observed outcomes |
 

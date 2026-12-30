@@ -11809,6 +11809,11 @@ sub build_tree_needs_rebuild
 
     my $options = shift;
 
+    # Export an unconditional build procedure. Do not query local or remote
+    # timestamps on the generation machine; the destination may differ.
+    return "shell export includes all build operations"
+        if defined $global_execution_context->{options}->{option_export_sh};
+
     my $result = "default is to rebuild";
 
     my $remote_prefix = $options->{remote_prefix};
@@ -12702,6 +12707,548 @@ sub _process_cd_command
 
     return $result;
 }
+
+
+# BEGIN WORKFLOW SHELL EXPORT
+# Resolved shell export is deliberately independent of the native command
+# string transformations. The caller supplies one record per planned operation.
+sub export_sh_quote
+{
+    my ($text) = @_;
+    die "Shell export cannot represent an undefined or NUL-containing value\n"
+        if !defined($text) || ref($text) || index($text, "\0") >= 0;
+    $text =~ s/'/'"'"'/g;
+    return "'$text'";
+}
+
+sub export_sh_comment
+{
+    my ($text) = @_;
+    return join('', map { "# $_\n" } split(/\n/, $text // '', -1));
+}
+
+sub export_sh_header
+{
+    my ($help) = @_;
+    # Help is a literal printf argument, not an expandable here document.
+    my $help_argument = export_sh_quote($help // '');
+    return <<'BASH' . "      printf '%s\\n' $help_argument\n" . <<'BASH_REST';
+#!/bin/bash
+# workflow resolved shell export, format 1
+set -euo pipefail
+RUN_VERBOSE=0
+RUN_DRY_RUN=0
+while (($#)); do
+  case "$1" in
+    -d|--dry-run) RUN_DRY_RUN=1; shift ;;
+    -h|--help)
+      printf 'Usage: %s [-h|--help]\n\n' "${0##*/}"
+BASH
+      printf '\nOptions:\n'
+      printf '%s\n' \
+        '  -d, --dry-run Do not run commands but show them.' \
+        '  -h, --help    Show this help' \
+        '  -v, --verbose Run in verbose mode (display commands as they are executed)'
+      exit 0 ;;
+    -v|--verbose) RUN_VERBOSE=1; shift ;;
+    *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+# Receive shell source as literal data. No expansion, redirection or command
+# substitution of that source can occur before this execution boundary.
+workflow_export_preview() {
+    WORKFLOW_EXPORT_SOURCE=$1
+    if ((RUN_VERBOSE || RUN_DRY_RUN)); then
+        printf '+ %s\n' "$WORKFLOW_EXPORT_SOURCE"
+    fi
+    (( ! RUN_DRY_RUN ))
+}
+
+BASH_REST
+}
+
+sub export_sh_emit_operation
+{
+    my ($source) = @_;
+    # Evaluate at script scope (not inside a helper or subshell) so local
+    # directory changes, assignments and functions retain their shell state.
+    return 'if workflow_export_preview ' . export_sh_quote($source) . "; then\n"
+        . '    eval "$WORKFLOW_EXPORT_SOURCE"' . "\nfi\n";
+}
+
+# Parse only literal shell words. This intentionally does not approximate a
+# general shell parser: expansions, control operators and comments fail.
+# Offsets let the parameter projection retain all untouched source spelling.
+sub export_sh_literal_words
+{
+    my ($text) = @_;
+    my @words;
+    pos($text) = 0;
+    while (pos($text) < length($text))
+    {
+        $text =~ /\G[ \t]*/gc;
+        last if pos($text) == length($text);
+        my $start = pos($text);
+        my $value = '';
+        while (pos($text) < length($text))
+        {
+            if ($text =~ /\G([A-Za-z0-9_.,\/:@%+=-]+)/gc) { $value .= $1; }
+            elsif ($text =~ /\G'([^'\x00]*)'/gc) { $value .= $1; }
+            elsif ($text =~ /\G"([^"\x00\$`\\]*)"/gc) { $value .= $1; }
+            else { last; }
+        }
+        my $end = pos($text);
+        return undef if $end == $start;
+        return undef if $end < length($text) && substr($text, $end, 1) !~ /[ \t]/;
+        push @words, { start => $start, end => $end, value => $value };
+    }
+    return \@words;
+}
+
+sub export_sh_parameters
+{
+    my ($configuration) = @_;
+    my %parameters;
+    die "Shell export: export_sh_variables must be an array\n" unless ref($configuration) eq 'ARRAY';
+    for my $group (@$configuration)
+    {
+        die "Shell export: invalid export_sh_variables entry\n" unless ref($group) eq 'HASH';
+        for my $name (sort keys %$group)
+        {
+            die "Shell export: invalid or reserved parameter name\n"
+                unless $name =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
+                && $name !~ /\A(?:RUN_|WORKFLOW_EXPORT_|WORKFLOW_SSH_PASSWORD_|BASH_)/
+                && $name !~ /\A(?:BASH|BASHOPTS|SHELLOPTS|IFS|ENV|CDPATH|GLOBIGNORE|PS4|PROMPT_COMMAND|SSHPASS|UID|EUID|PPID|PWD|OLDPWD)\z/;
+            die "Shell export: duplicate parameter $name\n" if exists $parameters{$name};
+            my $entry = $group->{$name};
+            my ($value, $description, $sensitive) = ref($entry) eq 'HASH'
+                ? @{$entry}{qw(value description sensitive)} : ($entry, '', 0);
+            $value //= '';
+            $description //= '';
+            export_sh_quote($value);
+            export_sh_quote($description);
+            $sensitive = 1 if $name =~ /(?:password|passwd|secret|token|credential|private_key|api_key)/i;
+            $parameters{$name} = { value => $value, description => $description,
+                                   sensitive => $sensitive ? 1 : 0 };
+        }
+    }
+    return \%parameters;
+}
+
+sub export_sh_parameter_references
+{
+    my ($source, $parameters) = @_;
+    return grep { $source =~ /\$(?:\{\Q$_\E(?=[}:?+=%-])|\Q$_\E(?![A-Za-z0-9_]))/ }
+        sort keys %$parameters;
+}
+
+sub export_sh_parameterize
+{
+    my ($source, $parameters, $used) = @_;
+    my $words = export_sh_literal_words($source);
+    my %explicit = map { $_ => 1 } export_sh_parameter_references($source, $parameters);
+    my %replaced;
+    # Only ordinary literal argument words can be rewritten automatically.
+    # A complete Bash program with expansions/operators must use explicit
+    # parameter references, not substitutions on arbitrary shell text.
+    if ($words && @$words > 1 && $words->[0]{value} =~ /\A[A-Za-z0-9_\.\/+-]+\z/
+        && $words->[0]{value} !~ /\A(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|function|time|coproc|select|export|readonly|declare|typeset|local|unset|read)\z/)
+    {
+        for my $word (reverse @$words[1 .. $#$words])
+        {
+            my $literal = $word->{value};
+            my @matches = sort { length($parameters->{$b}{value}) <=> length($parameters->{$a}{value}) || $a cmp $b }
+                grep {
+                    my $value = $parameters->{$_}{value};
+                    length($value) && !$parameters->{$_}{sensitive}
+                    && ($literal eq $value || ($value =~ m{\A/} && index($literal, "$value/") == 0))
+                } keys %$parameters;
+            next unless @matches;
+            die "Shell export: ambiguous literal parameter match; use an explicit reference\n"
+                if @matches > 1 && length($parameters->{$matches[0]}{value}) == length($parameters->{$matches[1]}{value});
+            my $name = $matches[0];
+            my $suffix = substr($literal, length($parameters->{$name}{value}));
+            my $replacement = '"${' . $name . '}"' . (length($suffix) ? export_sh_quote($suffix) : '');
+            substr($source, $word->{start}, $word->{end} - $word->{start}, $replacement);
+            $replaced{$name} = 1;
+        }
+    }
+    for my $name (sort keys %$parameters)
+    {
+        my $value = $parameters->{$name}{value};
+        if (length($value) && index($source, $value) >= 0)
+        {
+            die "Shell export: literal sensitive parameter $name; use a runtime reference\n"
+                if $parameters->{$name}{sensitive};
+            # Refuse the ambiguous legacy regex substitution rather than
+            # silently changing an argument, quoted program or executable.
+            die "Shell export: ambiguous literal parameter $name; use an explicit reference\n"
+                unless $explicit{$name} || $replaced{$name};
+        }
+    }
+    $used->{$_} = 1 for keys %explicit, keys %replaced;
+    return $source;
+}
+
+sub export_sh_parameter_declarations
+{
+    my ($parameters, $used) = @_;
+    my $text = '';
+    for my $name (sort keys %$used)
+    {
+        my $parameter = $parameters->{$name};
+        $text .= export_sh_comment("Parameter $name: $parameter->{description}");
+        if ($parameter->{sensitive})
+        {
+            $text .= 'if (( ! RUN_DRY_RUN )); then : "${' . $name . ':?Supply ' . $name . ' in the environment}"; fi' . "\n";
+        }
+        else
+        {
+            $text .= 'if [[ -z ${' . $name . ':-} ]]; then ' . $name . '=' . export_sh_quote($parameter->{value}) . "; fi\n";
+        }
+        $text .= "export $name\n";
+    }
+    return $text;
+}
+
+sub export_sh_validate_options
+{
+    my ($options) = @_;
+    for my $name (qw(option_dry_run option_dump_all_selected_operations
+        option_dump_interaction_roles option_dump_module_interaction_roles
+        option_dump_operation_selector_type option_dump_schedule
+        option_dump_specific_workflow_roles option_interactions
+        option_interactions_all option_interactions_target
+        option_interactions_target_all_roles option_help option_help_options
+        option_help_projects option_help_targets option_help_workflows
+        option_help_builtin_package option_help_builtin_packages_all
+        option_help_field_project_name option_export_times option_bash_completion
+        option_verbose))
+    {
+        next unless $options->{$name};
+        (my $flag = $name) =~ s/^option_/--/;
+        $flag =~ tr/_/-/;
+        die "Shell export: --export-sh is incompatible with $flag\n";
+    }
+    die "Shell export: only the system execution mode is supported\n"
+        if defined $options->{option_execution_mode} && $options->{option_execution_mode} ne 'system';
+}
+
+sub export_sh_role_selection
+{
+    my ($records, $roles, $selector) = @_;
+    my %scheduled;
+    for my $record (@$records)
+    {
+        die "Shell export: unsupported scheduled operation\n"
+            unless defined $record->{source} && defined $record->{role};
+        $scheduled{$record->{role}} = 1;
+    }
+    return (\%scheduled, 'flattened local projection') unless defined $selector;
+    return (\%scheduled, 'orchestrated role projection') if $selector eq '0';
+    my @matches = grep {
+        my $role = $roles->{$_} // {};
+        $_ eq $selector || (defined $role->{name} && $role->{name} eq $selector)
+            || (defined $role->{number} && $role->{number} eq $selector)
+    } sort keys %scheduled;
+    die "Shell export: unknown or ambiguous scheduled role\n" unless @matches == 1;
+    return ({ $matches[0] => 1 }, 'single-role local projection');
+}
+
+sub export_sh_prefix_words
+{
+    my ($prefix) = @_;
+    my $words = export_sh_literal_words($prefix // '');
+    die "Shell export: non-literal execution policy is not supported\n" unless $words;
+    return map { $_->{value} } @$words;
+}
+
+sub export_sh_render_words
+{
+    return join(' ', map { /\A[A-Za-z0-9_.,\/:@%+=-]+\z/ ? $_ : export_sh_quote($_) } @_);
+}
+
+sub export_sh_bash_command
+{
+    my ($source) = @_;
+    return 'bash -euo pipefail -c ' . export_sh_quote($source);
+}
+
+sub export_sh_transport
+{
+    my ($record, $options) = @_;
+    return ('local', []) unless defined $options->{option_export_role}
+        && $options->{option_export_role} eq '0' && length($record->{remote_prefix} // '');
+    my $remote_prefix = $record->{remote_prefix};
+    my $password_environment;
+    if ($remote_prefix =~ /\Asshpass[ \t]+-p(?:[ \t]|\z)/)
+    {
+        my $password = $record->{ssh_password};
+        my $number = $record->{role_number};
+        die "Shell export: inline SSH password lacks role metadata\n"
+            unless defined($password) && length($password) && defined($number) && $number =~ /\A[0-9]+\z/;
+        my $literal_prefix = "sshpass -p $password ";
+        die "Shell export: cannot safely separate inline SSH password\n"
+            unless index($remote_prefix, $literal_prefix) == 0;
+        substr($remote_prefix, 0, length($literal_prefix), 'sshpass -e ');
+        $password_environment = "WORKFLOW_SSH_PASSWORD_$number";
+    }
+    my @prefix = export_sh_prefix_words($remote_prefix);
+    my $offset = 0;
+    if (@prefix && $prefix[0] eq 'sshpass')
+    {
+        die "Shell export: unsupported sshpass policy\n" unless @prefix > 2;
+        if ($prefix[1] eq '-e') { $offset = 2; }
+        elsif ($prefix[1] eq '-f') { $offset = 3; }
+        else { die "Shell export: unsupported sshpass policy\n"; }
+    }
+    my $program = $prefix[$offset] // '';
+    return ('ssh', \@prefix, $password_environment) if $program eq 'ssh';
+    return ('tmux', \@prefix) if !$offset && $program eq 'tmux' && ($prefix[1] // '') eq 'send-keys';
+    if (!$offset && ($program eq 'docker' || $program eq 'podman') && ($prefix[1] // '') eq 'exec')
+    {
+        # The transport may already include the shell launcher. The exporter
+        # supplies exactly one launcher and one quoted shell program.
+        splice(@prefix, -2) if @prefix >= 4 && $prefix[-2] eq 'bash' && $prefix[-1] =~ /\A-(?:i?c)\z/;
+        return ('container', \@prefix);
+    }
+    die "Shell export: unsupported orchestrated transport; select a single role\n";
+}
+
+sub export_sh_render_policy
+{
+    my ($record, $source, $options, $kind, $prefix, $password_environment) = @_;
+    my $privileged = $options->{option_export_sudo} && length($record->{sudo_prefix} // '');
+    my @timeout = export_sh_prefix_words($record->{timeout_prefix});
+    shift @timeout if @timeout && $timeout[0] eq 'sudo' && !$options->{option_export_sudo};
+    die "Shell export: unsupported timeout policy\n"
+        if @timeout && $timeout[0] ne 'timeout' && !($timeout[0] eq 'sudo' && ($timeout[1] // '') eq 'timeout');
+    die "Shell export: unsupported tmux privilege/timeout/background combination\n"
+        if $kind eq 'tmux' && ($privileged || @timeout || $record->{background});
+    if ($privileged)
+    {
+        my @sudo = export_sh_prefix_words($record->{sudo_prefix});
+        die "Shell export: unsupported privilege policy\n" unless @sudo && $sudo[0] eq 'sudo';
+        $source = export_sh_render_words(@sudo) . ' ' . export_sh_bash_command($source);
+    }
+    if ($kind eq 'ssh')
+    {
+        $source = export_sh_render_words(@$prefix) . ' ' . export_sh_quote(export_sh_bash_command($source));
+        if (defined $password_environment)
+        {
+            $source = 'SSHPASS="${' . $password_environment . ':?Supply ' . $password_environment . ' in the environment}" ' . $source;
+        }
+    }
+    elsif ($kind eq 'container')
+    {
+        $source = export_sh_render_words(@$prefix) . ' ' . export_sh_bash_command($source);
+    }
+    elsif ($kind eq 'tmux')
+    {
+        die "Shell export: multiline tmux operations are not supported\n" if $source =~ /[\r\n]/;
+        my $transport = export_sh_render_words(@$prefix);
+        $source = "$transport -l -- " . export_sh_quote($source) . " && $transport Enter";
+    }
+    if (@timeout)
+    {
+        $source = export_sh_render_words(@timeout) . ' ' . export_sh_bash_command($source);
+    }
+    if ($record->{background})
+    {
+        $source = 'setsid ' . export_sh_bash_command($source) . ' >/dev/null 2>&1 &';
+    }
+    return $source;
+}
+
+sub export_sh_validate_record
+{
+    my ($record) = @_;
+    for my $key (qw(dry_run allow_fail allow_fail_silent export_output export_times timestamp output_path))
+    {
+        die "Shell export: unsupported per-operation policy $key\n" if $record->{options}{$key};
+    }
+    die "Shell export: arbitrary export prefixes are not supported\n" if $record->{export_prefix};
+}
+
+# A local projection has a persistent Bash context. Stateless transports
+# instead replay the preceding literal directory changes in their own role.
+# Dynamic or compound leading cd operations cannot be tracked faithfully.
+sub export_sh_directory_source
+{
+    my ($record, $source, $options, $kind, $prefix, $contexts) = @_;
+    $source =~ s/\A([ \t]*)chdir(?=[ \t]|\z)/${1}cd/;
+    my $leading_cd = $source =~ /\A[ \t]*cd(?:[ \t;\n]|\z)/;
+    if ($leading_cd && (($options->{option_export_sudo} && $record->{sudo_prefix})
+        || $record->{timeout_prefix} || $record->{background}))
+    {
+        die "Shell export: directory change with privilege, timeout or background cannot persist\n";
+    }
+    return $source unless $kind eq 'ssh' || $kind eq 'container';
+    my $identity = join("\0", $kind, @$prefix);
+    my $context = $contexts->{$record->{role}} //= { identity => $identity, directories => [] };
+    die "Shell export: transport changed within one stateless role\n" if $context->{identity} ne $identity;
+    my @history = @{$context->{directories}};
+    if ($leading_cd)
+    {
+        my $words = export_sh_literal_words($source);
+        die "Shell export: stateless role requires a literal standalone cd\n"
+            unless $words && @$words && $words->[0]{value} eq 'cd';
+        my @args = map { $_->{value} } @$words[1 .. $#$words];
+        my $explicit_end = @args && $args[0] eq '--';
+        shift @args if $explicit_end;
+        die "Shell export: stateless role requires a literal standalone cd\n"
+            if @args > 1 || (@args && (!$explicit_end && $args[0] =~ /\A-/ || $args[0] eq '-'));
+        my $cd = @args ? 'cd -- ' . export_sh_quote($args[0]) : 'cd';
+        push @{$context->{directories}}, $cd;
+        $source = $cd;
+    }
+    return $source unless @history;
+    return join(' && ', map { "$_ >/dev/null" } @history) . " && {\n$source\n}";
+}
+
+sub export_sh_assert_no_secret
+{
+    my ($text, $secrets) = @_;
+    return unless defined $text;
+    export_sh_quote($text);
+    my $words = export_sh_literal_words($text);
+    for my $secret (@$secrets)
+    {
+        next unless defined($secret) && length($secret);
+        die "Shell export: known sensitive value in exported source or metadata; use a runtime reference\n"
+            if index($text, $secret) >= 0
+            || ($words && grep { index($_->{value}, $secret) >= 0 } @$words);
+    }
+}
+
+sub export_sh_check_syntax
+{
+    my ($source) = @_;
+    export_sh_quote($source);
+    local $ENV{BASH_ENV} = '/dev/null';
+    die "Shell export: invalid Bash source\n"
+        if system('bash', '--noprofile', '--norc', '-n', '-c', $source) != 0;
+}
+
+sub export_sh_publish
+{
+    my ($filename, $script) = @_;
+    die "Shell export: an output filename is required\n"
+        if !defined($filename) || !length($filename) || index($filename, "\0") >= 0 || $filename eq '-';
+    die "Shell export: output must be a regular file, not a symlink or special file\n"
+        if -l $filename || (-e $filename && !-f $filename);
+    require File::Basename;
+    require File::Temp;
+    require Encode;
+    # Render and validate before replacing the destination. The temporary file
+    # is private and on the same filesystem so rename is atomic.
+    my ($handle, $temporary) = File::Temp::tempfile('.workflow-export-XXXXXX',
+        DIR => File::Basename::dirname($filename), UNLINK => 1);
+    binmode($handle, ':raw') or die "Shell export: cannot configure temporary file: $!\n";
+    my $bytes = utf8::is_utf8($script) ? Encode::encode_utf8($script) : $script;
+    print {$handle} $bytes or die "Shell export: cannot write temporary file: $!\n";
+    close($handle) or die "Shell export: cannot close temporary file: $!\n";
+    {
+        local $ENV{BASH_ENV} = '/dev/null';
+        die "Shell export: generated Bash script did not pass syntax validation\n"
+            if system('bash', '--noprofile', '--norc', '-n', '--', $temporary) != 0;
+    }
+    chmod(0700, $temporary) == 1 or die "Shell export: cannot protect temporary file: $!\n";
+    die "Shell export: destination changed to a symlink or special file\n"
+        if -l $filename || (-e $filename && !-f $filename);
+    rename($temporary, $filename) or die "Shell export: cannot publish output file: $!\n";
+    return $filename;
+}
+
+sub export_sh_render
+{
+    my ($records, $roles, $options, $variables, $help) = @_;
+    die "Shell export: no scheduled shell operations\n" unless @$records;
+    export_sh_validate_options($options);
+    my ($selected, $projection) = export_sh_role_selection($records, $roles, $options->{option_export_role});
+    my $parameters = export_sh_parameters($variables);
+    my @secrets = (map { $_->{value} } grep { $_->{sensitive} } values %$parameters);
+    push @secrets, map { $_->{ssh_password} } grep { defined $_->{ssh_password} } @$records;
+    export_sh_assert_no_secret($help, \@secrets);
+    my %used;
+    my %contexts;
+    my $body = '';
+    my @results;
+    for my $record (@$records)
+    {
+        my $role = $record->{role};
+        unless ($selected->{$role})
+        {
+            push @results, { role => $role, selected => 0 };
+            next;
+        }
+        export_sh_validate_record($record);
+        my ($kind, $prefix, $password_environment) = export_sh_transport($record, $options);
+        export_sh_assert_no_secret($record->{source}, \@secrets);
+        export_sh_assert_no_secret($_, \@secrets) for @$prefix, $record->{sudo_prefix}, $record->{timeout_prefix};
+        die "Shell export: inline sshpass passwords in operation source are unsupported\n"
+            if $record->{source} =~ /\bsshpass[ \t]+-p(?:[ \t]|\z)/;
+        my %operation_parameters;
+        my $source = export_sh_parameterize($record->{source}, $parameters, \%operation_parameters);
+        die "Shell export: runtime parameters cannot cross a remote or privilege boundary\n"
+            if keys(%operation_parameters) && ($kind ne 'local' || ($options->{option_export_sudo} && $record->{sudo_prefix}));
+        $used{$_} = 1 for keys %operation_parameters;
+        $source = export_sh_directory_source($record, $source, $options, $kind, $prefix, \%contexts);
+        export_sh_check_syntax($source);
+        $source = export_sh_render_policy($record, $source, $options, $kind, $prefix, $password_environment);
+        export_sh_check_syntax($source);
+        if ($options->{option_export_verbose} && defined $record->{options}{annotation})
+        {
+            my $annotation = $record->{options}{annotation};
+            export_sh_assert_no_secret($annotation, \@secrets);
+            $body .= export_sh_comment($annotation);
+            $body .= "printf '%s\\n' " . export_sh_quote('--- ' . $annotation) . "\n";
+        }
+        $body .= export_sh_emit_operation($source);
+        push @results, { role => $record->{role}, selected => 1 };
+    }
+    for my $name (keys %used)
+    {
+        export_sh_assert_no_secret($parameters->{$name}{description}, \@secrets);
+        export_sh_assert_no_secret($parameters->{$name}{value}, \@secrets) unless $parameters->{$name}{sensitive};
+    }
+    my $projection_comment = export_sh_comment("Projection: $projection");
+    $projection_comment .= export_sh_comment('WARNING: multiple roles flattened into a single local shell; review role-specific state.')
+        if !defined($options->{option_export_role}) && keys(%$selected) > 1;
+    # Identify the public replay payload, not the original (possibly sensitive)
+    # command line or its unredacted input configuration.
+    require Digest::SHA;
+    require Encode;
+    my $payload = $projection_comment . export_sh_parameter_declarations($parameters, \%used) . $body;
+    my $bytes = utf8::is_utf8($payload) ? Encode::encode_utf8($payload) : $payload;
+    my $digest = Digest::SHA::sha256_hex($bytes);
+    my $script = export_sh_header($help) . "# Replay payload SHA-256: $digest\n" . $payload;
+    return { script => $script, results => \@results };
+}
+# Publish only after every selected operation has been rendered and checked.
+sub export_sh_execute_batch
+{
+    my ($schedule, $roles, $options, $variables, $help, $program) = @_;
+    my @records = map {
+        die "Shell export: non-shell scheduled operation is unsupported\n"
+            unless ref($_->{export_sh_plan}) eq 'HASH';
+        $_->{export_sh_plan}
+    } @$schedule;
+    my $rendered = export_sh_render(\@records, $roles, $options, $variables, $help);
+    export_sh_publish($options->{option_export_sh}, $rendered->{script});
+    my @results;
+    for my $i (0 .. $#$schedule)
+    {
+        my $verb = $rendered->{results}[$i]{selected} ? 'exporting' : 'excluding';
+        my $result = { console_output => "$program: *** Running in export_sh mode, $verb operation\n",
+            exit_status => 0, dry_run => '' };
+        $schedule->[$i]{operation_result} = $result;
+        push @results, $result;
+    }
+    return \@results;
+}
+# END WORKFLOW SHELL EXPORT
 
 
 sub execute_scheduled_command_option_export_sh
@@ -13627,6 +14174,31 @@ sub execute_all_scheduled_commands
 
     my $interaction_roles = shift;
 
+    if (defined $global_execution_context->{options}->{option_export_sh})
+    {
+        my $options = $global_execution_context->{options};
+        my $state = $global_execution_context->{variables};
+        die "Shell export: multiple schedule batches are unsupported\n"
+            if defined $state->{'Engine::global_exported_sh_filename'};
+        my $help = '';
+        if ($options->{option_export_help_page})
+        {
+            my $name = ($::global_target // '') . '_' . ($::global_operation // '');
+            my $callback = $name =~ /\A[A-Za-z0-9_]+\z/ ? Command->can($name . '_help') : undef;
+            if ($callback)
+            {
+                local $SIG{'__DIE__'};
+                $help = eval { $callback->($name, [@ARGV]) };
+                die "Shell export: workflow help callback failed\n" if $@;
+            }
+        }
+        my $variables = $global_technical_project_configuration->{export_sh_variables} // [];
+        my $results = export_sh_execute_batch($scheduled_commands, $interaction_roles,
+            $options, $variables, $help, $global_program_name);
+        $state->{'Engine::global_exported_sh_filename'} = $options->{option_export_sh};
+        return $results;
+    }
+
     my $operation_results = [];
 
     if ($global_execution_context->{options}->{option_dump_schedule})
@@ -13694,17 +14266,6 @@ sub execute_all_scheduled_commands
 	    elsif ($dry_run eq 'option_interactions')
 	    {
 		$operation_result = execute_scheduled_command_option_interactions($interaction_roles, $scheduled_command, $global_execution_context->{options}->{option_interactions_target_all_roles} || $global_execution_context->{options}->{option_interactions_all});
-
-		$scheduled_command->{operation_result} = $operation_result;
-
-		push @$operation_results, $operation_result;
-	    }
-
-	    # ... or exporting to an executable shell script ...
-
-	    elsif (defined $global_execution_context->{options}->{option_export_sh})
-	    {
-		$operation_result = execute_scheduled_command_option_export_sh($interaction_roles, $scheduled_command, $scheduled_commands);
 
 		$scheduled_command->{operation_result} = $operation_result;
 
@@ -13858,6 +14419,39 @@ sub execute_shell_command
     # identify the interaction roles
 
     InteractionRole::interaction_roles_identify();
+
+    # Export plans retain the original shell program and independent policy
+    # fields. Do not enter the native string transformation or cwd paths.
+    if (defined $global_execution_context->{options}->{option_export_sh})
+    {
+        my $interaction_role = $global_execution_context->{variables}->{'InteractionRole::current_interaction_role'};
+        my $role_info = $global_execution_context->{variables}->{'InteractionRole::all_interaction_roles'}->{$interaction_role} // {};
+        my $sudo_prefix = compute_sudo($shell_command, $options->{sudo});
+        if (ref($options->{sudo}) eq 'HASH' && exists $options->{sudo}{skip}
+            && $shell_command =~ /$options->{sudo}{skip}/)
+        {
+            $sudo_prefix = '';
+        }
+        my $plan = {
+            source => $shell_command,
+            role => $interaction_role,
+            role_number => $role_info->{number},
+            remote_prefix => $remote_prefix,
+            ssh_password => ref($role) eq 'HASH' ? $role->{ssh_password} : undef,
+            sudo_prefix => $sudo_prefix,
+            timeout_prefix => compute_timeout($shell_command, $options->{timeout}),
+            background => $options->{background},
+            export_prefix => ref($export_sh) eq 'HASH' ? $export_sh->{prefix} : undef,
+            options => { %$options },
+        };
+        push @{$global_execution_context->{variables}->{global_scheduled_commands}}, {
+            command => $shell_command, executable_command => $executable_command,
+            export_sh => $export_sh, export_sh_command => $shell_command,
+            interaction_role => $interaction_role, options => $options,
+            dry_run => '', export_sh_plan => $plan,
+        };
+        return '';
+    }
 
     # now that we know the remote, apply the working directory for the remote on the command to be executed
 
@@ -17254,6 +17848,7 @@ sub main
 
     if (defined $global_execution_context->{options}->{option_export_sh})
     {
+        Engine::export_sh_validate_options($global_execution_context->{options});
 	# Normalize generated names only; explicit filenames are opaque paths.
 	my $generated_filename = $global_execution_context->{variables}->{global_output_filename_template};
 	$generated_filename =~ s/_/-/g;

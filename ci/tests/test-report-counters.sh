@@ -6,7 +6,7 @@ root=$(mktemp -d "${TMPDIR:-/tmp}/vigilia-report-counters.XXXXXX")
 cleanup() {
     local rc=$? log
     if (( rc != 0 )); then
-        for log in "$root/execution.log" "$root/inspection.log"; do
+        for log in "$root/execution.log" "$root/inspection.log" "$root/status.log" "$root/status-empty.log"; do
             if [[ -f $log ]]; then
                 printf '\n--- %s ---\n' "${log##*/}" >&2
                 cat -- "$log" >&2
@@ -104,6 +104,21 @@ if [[ -e $VIGILIA_COUNTER_FIXTURE_MARKER ]]; then
     echo 'Inspection unexpectedly executed a command' >&2
     exit 1
 fi
+
+# The live display must count selected assertions rather than all discovered
+# assertions, and must not execute a command for an empty selection.
+COLUMNS=120 bin/vigilia --config-filename "$root/vigilia.config" \
+  --console-type status --tags ci:smoke \
+  --reporting-directory "$root/status" > "$root/status.log" 2>&1
+grep -Fq 'Information: 0 test(s) executed, 1 pending; 0 failure(s), 0 error(s) encountered' "$root/status.log"
+grep -Fq 'Information: 1 test(s) executed, 0 pending; 0 failure(s), 0 error(s) encountered' "$root/status.log"
+cmp -s "$VIGILIA_COUNTER_FIXTURE_MARKER" <(printf 'common\n')
+rm -- "$VIGILIA_COUNTER_FIXTURE_MARKER"
+COLUMNS=120 bin/vigilia --config-filename "$root/vigilia.config" \
+  --console-type status --tags no-such-tag \
+  --reporting-directory "$root/status-empty" > "$root/status-empty.log" 2>&1
+grep -Fq 'Information: 0 test(s) executed, 0 pending; 0 failure(s), 0 error(s) encountered' "$root/status-empty.log"
+test ! -e "$VIGILIA_COUNTER_FIXTURE_MARKER"
 
 perl -MYAML::PP -e '
     sub check_count {
