@@ -12704,6 +12704,92 @@ sub _process_cd_command
 }
 
 
+# BEGIN WORKFLOW SHELL EXPORT
+# Resolved shell export is deliberately independent of the native command
+# string transformations. The caller supplies one record per planned operation.
+sub export_sh_quote
+{
+    my ($text) = @_;
+    die "Shell export cannot represent an undefined or NUL-containing value\n"
+        if !defined($text) || ref($text) || index($text, "\0") >= 0;
+    $text =~ s/'/'"'"'/g;
+    return "'$text'";
+}
+
+sub export_sh_comment
+{
+    my ($text) = @_;
+    return join('', map { "# $_\n" } split(/\n/, $text // '', -1));
+}
+
+sub export_sh_header
+{
+    my ($help) = @_;
+    # Help is a literal printf argument, not an expandable here document.
+    my $help_argument = export_sh_quote($help // '');
+    return <<'BASH' . "      printf '%s\\n' $help_argument\n" . <<'BASH_REST';
+#!/bin/bash
+# workflow resolved shell export, format 1
+set -euo pipefail
+RUN_VERBOSE=0
+RUN_DRY_RUN=0
+while (($#)); do
+  case "$1" in
+    -d|--dry-run) RUN_DRY_RUN=1; shift ;;
+    -h|--help)
+      printf 'Usage: %s [-h|--help]\n\n' "${0##*/}"
+BASH
+      printf '\nOptions:\n'
+      printf '%s\n' \
+        '  -d, --dry-run Do not run commands but show them.' \
+        '  -h, --help    Show this help' \
+        '  -v, --verbose Run in verbose mode (display commands as they are executed)'
+      exit 0 ;;
+    -v|--verbose) RUN_VERBOSE=1; shift ;;
+    *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+# Receive shell source as literal data. No expansion, redirection or command
+# substitution of that source can occur before this execution boundary.
+workflow_export_preview() {
+    WORKFLOW_EXPORT_SOURCE=$1
+    if ((RUN_VERBOSE || RUN_DRY_RUN)); then
+        printf '+ %s\n' "$WORKFLOW_EXPORT_SOURCE"
+    fi
+    (( ! RUN_DRY_RUN ))
+}
+
+BASH_REST
+}
+
+sub export_sh_emit_operation
+{
+    my ($source) = @_;
+    # Evaluate at script scope (not inside a helper or subshell) so local
+    # directory changes, assignments and functions retain their shell state.
+    return 'if workflow_export_preview ' . export_sh_quote($source) . "; then\n"
+        . '    eval "$WORKFLOW_EXPORT_SOURCE"' . "\nfi\n";
+}
+
+sub export_sh_render
+{
+    my ($records, $roles, $options, $variables, $help) = @_;
+    die "Shell export: no scheduled shell operations\n" unless @$records;
+    my $script = export_sh_header($help);
+    my @results;
+    for my $record (@$records)
+    {
+        die "Shell export: unsupported scheduled operation\n"
+            unless defined $record->{source} && defined $record->{role};
+        $script .= export_sh_emit_operation($record->{source});
+        push @results, { role => $record->{role}, selected => 1 };
+    }
+    return { script => $script, results => \@results };
+}
+# END WORKFLOW SHELL EXPORT
+
+
 sub execute_scheduled_command_option_export_sh
 {
     my $interaction_roles = shift;
