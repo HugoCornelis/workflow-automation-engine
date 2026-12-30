@@ -61,6 +61,8 @@ endif
 EXTRA_DIST = \
 	ci/tests/test-workflow-export-sh.py \
 	ci/tests/test-workflow-export-transports.py \
+	ci/workflow-export-artifacts.py \
+	ci/tests/test-workflow-export-artifacts.py \
 	docs/design/workflow-shell-export.md \
 	ci/preliminary-specifications/workflow-export-sh-regression.module.yml \
 	ci/tests/test-knowledge-authoring.py \
