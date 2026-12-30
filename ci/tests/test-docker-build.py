@@ -395,6 +395,7 @@ package MockReporter;
 sub report_message { }
 sub report_message_start { }
 sub report_message_info { }
+sub report_tests_blocked { $_[0]->{blocked} += $_[1] }
 package Heterarch::Test::CommandDefinition::Interactive;
 sub close_pending { }
 package MockExecution;
@@ -432,6 +433,7 @@ $global_result_recorder->register_definitions([$module]);
 my $ctx = bless {path => [], results => [], reporter => bless({}, 'MockReporter')}, 'MockExecution';
 die "failed scope allowed" unless $ctx->ec_examine($module) eq 'preparation failed';
 die "unbalanced scope" if @{$ctx->{path}} || @{$ctx->{results}};
+die "blocked count not reported" unless $ctx->{reporter}->{blocked} == 1;
 $global_result_recorder->close();
 Neurospaces::Tester::JUnit->generate(journal => $global_result_recorder->filename,
     output => "$dir/junit.xml");
@@ -581,8 +583,9 @@ use strict;
 use warnings;
 use IO::File;
 use IO::Handle;
-my ($dir, $option_console_type, $pause, $scenario) = @ARGV;
+my ($dir, $option_console_type, $pause, $scenario, $pending_case) = @ARGV;
 $scenario //= "fixture";
+$pending_case //= "normal";
 # Match the dispatcher default: no invocation-time parameter overrides.
 my $option_parameters = [];
 # Exercise default SIGINT handling even when the test launcher inherited
@@ -618,10 +621,17 @@ sub run_fixture {
     $reporter->report_message('message_info', 'Discovery sentinel') if $scenario eq 'run-tests';
     print "Captured discovery sentinel\n" if $scenario eq 'run-tests';
     $global_console_window_configuration->{plain_output} = ! -t $global_fd_output;
-    $reporter->configure_execution($global_console_window_configuration, 4);
+    my %totals = (normal => 3, blocked => 4, context => -1, empty => 0,
+                  inspection => undef, residual => 5);
+    $reporter->configure_execution($global_console_window_configuration, 6, $totals{$pending_case});
     $reporter->start();
+    if ($pending_case eq 'empty' || $pending_case eq 'inspection') {
+        $reporter->report_run_summary(0, 'start', 'finish');
+        $reporter->end();
+        return;
+    }
     $reporter->report_message('message_info', 'Starting Docker build attempt 1');
-    $reporter->report_progress('progress_bar', 1); # blocked/processed, not executed
+    $reporter->report_progress('progress_bar', 1); # processed, before completion notification
     $reporter->report_test_completed();
     $reporter->report_message_info('message_info', 'Recording Docker build provenance');
     $reporter->report_error_add({description => 'fixture', error => 'deliberate error',
@@ -630,6 +640,7 @@ sub run_fixture {
     $reporter->report_error_add({description => 'mismatch', error => 'deliberate mismatch',
                                  module_name => 'fixture', context_path => '2', outcome => 'failed'});
     $reporter->report_test_completed();
+    $reporter->report_tests_blocked(1) if $pending_case eq 'blocked';
     $reporter->report_message_end('message_command', 'End of fixture');
     if ($pause) { sleep 30; }
     print "Captured execution sentinel\n" if $scenario eq 'run-tests';
@@ -705,12 +716,12 @@ class TestConsoleLayoutTests(unittest.TestCase):
                 lines = result.stdout.decode().splitlines()
                 counts = [line.strip() for line in lines if line.startswith('Information:')]
                 self.assertEqual(counts, [
-                    'Information: 0 test(s) executed; 0 failure(s), 0 error(s) encountered',
-                    'Information: 1 test(s) executed; 0 failure(s), 0 error(s) encountered',
-                    'Information: 1 test(s) executed; 0 failure(s), 1 error(s) encountered',
-                    'Information: 2 test(s) executed; 0 failure(s), 1 error(s) encountered',
-                    'Information: 2 test(s) executed; 1 failure(s), 1 error(s) encountered',
-                    'Information: 3 test(s) executed; 1 failure(s), 1 error(s) encountered',
+                    'Information: 0 test(s) executed, 3 pending; 0 failure(s), 0 error(s) encountered',
+                    'Information: 1 test(s) executed, 2 pending; 0 failure(s), 0 error(s) encountered',
+                    'Information: 1 test(s) executed, 2 pending; 0 failure(s), 1 error(s) encountered',
+                    'Information: 2 test(s) executed, 1 pending; 0 failure(s), 1 error(s) encountered',
+                    'Information: 2 test(s) executed, 1 pending; 1 failure(s), 1 error(s) encountered',
+                    'Information: 3 test(s) executed, 0 pending; 1 failure(s), 1 error(s) encountered',
                 ])
                 self.assertIn('Activity: Starting Docker build attempt 1', [line.strip() for line in lines])
                 self.assertIn('Activity: Recording Docker build provenance', [line.strip() for line in lines])
@@ -725,10 +736,33 @@ class TestConsoleLayoutTests(unittest.TestCase):
                     transcript = (Path(directory) / 'linear_log.txt').read_text()
                     self.assertIn('Starting Docker build attempt 1', transcript)
                     self.assertIn('Recording Docker build provenance', transcript)
-                    self.assertNotIn('test(s) executed;', transcript)
+                    self.assertNotIn('test(s) executed', transcript)
                     self.assertIn('Total of 3 test(s) (encountered 1 failure(s), 1 error(s) in total)\n'
                                   ' Started at: 2026-12-23 21:28:42,\n'
                                   'Finished at: 2026-12-23 21:35:34.\n', transcript)
+
+    def test_pending_counts_for_blocked_unknown_empty_and_inspection(self):
+        for mode in ('status', 'multiplexer'):
+            for case, initial, final in (
+                ('blocked', '0 test(s) executed, 4 pending;', '3 test(s) executed, 0 pending, 1 blocked;'),
+                ('context', '0 test(s) executed, unknown pending;', '3 test(s) executed, 0 pending;'),
+                ('empty', '0 test(s) executed, 0 pending;', '0 test(s) executed, 0 pending;'),
+                ('inspection', '0 test(s) executed;', '0 test(s) executed;'),
+                ('residual', '0 test(s) executed, 5 pending;', '3 test(s) executed, 0 pending, 2 not executed;'),
+            ):
+                with self.subTest(mode=mode, case=case), tempfile.TemporaryDirectory() as directory:
+                    result = subprocess.run(PERL + ['-e', test_console_driver(), directory,
+                                                     mode, '0', 'fixture', case],
+                                            capture_output=True, timeout=15, check=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    counts = [line for line in result.stdout.decode().splitlines()
+                              if line.startswith('Information:')]
+                    self.assertTrue(counts[0].startswith('Information: ' + initial), counts)
+                    self.assertTrue(counts[-1].startswith('Information: ' + final), counts)
+                    if case == 'blocked':
+                        self.assertIn('Information: 3 test(s) executed, 1 pending; 1 failure(s), 1 error(s) encountered', counts)
+                    if case == 'context':
+                        self.assertTrue(all('unknown pending;' in line for line in counts[:-1]), counts)
 
     def test_linear_output_is_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
