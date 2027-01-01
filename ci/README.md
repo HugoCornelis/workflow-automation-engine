@@ -213,8 +213,15 @@ command output or sensitive data. The script does not upload artifacts.
 Success requires both a successful `make check` and a valid native report
 with `global.status: Finished`, a positive executed command-test count and
 zero errors. A failed `make check` retains its original status; a missing or
-invalid report also prevents success. Hard kills or runner loss may prevent
-final evidence collection. CI platform artifact upload is configured separately.
+invalid report also prevents success. On failure after `make check` starts,
+CI prints the paths of available native diagnostic files. The report gate
+lists up to 20 native diagnostic IDs and module names and, when available,
+the separate assertion-failure and execution-error counts. It does not print
+command output or diffs. For detailed diagnosis, examine the current run's
+`run_harness.sh.log` and `report/report.yml` or select unsuccessful records
+from `report/results.jsonl`; the stage-level `make-check.log` alone may not
+identify the failing tests. Hard kills or runner loss may prevent final
+evidence collection. CI platform artifact upload is configured separately.
 
 The hosted jobs also seal the **entire** `ci-results/` tree after final
 Docker/dependency diagnostics and before artifact upload. The outer seal covers

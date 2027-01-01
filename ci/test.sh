@@ -107,6 +107,16 @@ collect() {
         fi
     fi
     printf 'CI result: %s; evidence: %s\n' "$rc" "$run_dir"
+    if (( rc != 0 && check_started )); then
+        # Stage logs show the failure boundary, not the native assertions.
+        # Print paths only: command output and diffs can contain secrets.
+        printf 'CI native test diagnostics (review before sharing):\n' >&2
+        for f in run_harness.sh.log test-suite.log report/report.yml report/results.jsonl report/junit.xml report/run.json; do
+            if [[ -f "$run_dir/$f" ]]; then
+                printf '  %s\n' "$run_dir/$f" >&2
+            fi
+        done
+    fi
     exit "$rc"
 }
 trap collect EXIT

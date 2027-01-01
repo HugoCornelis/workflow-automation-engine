@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate the CI execution state model without provider or Perl dependencies."""
 import copy
+import json
 import os
 import shutil
 import subprocess
@@ -21,6 +22,54 @@ def fixture():
     return m.new_record(SHA, 'local', 'explicit', dict(regex='.*', exact_module='',
                         build=False, focused=True, continue_independent=False),
                         [('build', False, 'test-only', []), ('check', True, 'selected', [])])
+
+
+class ReportGateDiagnosticsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which('perl') is None or subprocess.run(
+                ['perl', '-MYAML::PP', '-e', '1'], capture_output=True).returncode:
+            raise unittest.SkipTest('native report validator requires Perl YAML::PP')
+
+    def test_failed_report_lists_bounded_identities_without_command_output(self):
+        report = {'global': {'status': 'Finished', 'error_count': 23,
+                             'failure_count': 22, 'execution_error_count': 1,
+                             'test_counters': {'current': {'command_test': 72}}},
+                  'errors': {'error_reports': {
+                      str(i): {'outcome': 'error' if i == 23 else 'failed',
+                               'module_name': 'module\nname',
+                               'executed_command': 'private-command',
+                               'error': 'private-diagnostic'} for i in range(1, 24)}}}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'report.yml'
+            # JSON is a subset of YAML; use the actual validator and loader.
+            path.write_text(json.dumps(report), encoding='utf-8')
+            result = subprocess.run(['perl', str(SCRIPT.parent / 'validate-report.pl'), str(path)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 255, result.stderr)
+            self.assertIn('Assertion failures: 22\nExecution errors: 1', result.stdout)
+            self.assertIn('Diagnostic 1: failed; module: module?name', result.stdout)
+            self.assertIn('Diagnostic 20: failed', result.stdout)
+            self.assertNotIn('Diagnostic 21:', result.stdout)
+            self.assertIn('Additional diagnostic records: 3', result.stdout)
+            self.assertIn(str(path), result.stdout)
+            self.assertNotIn('private-', result.stdout + result.stderr)
+            # Historical reports need not include the split or diagnostic map.
+            report['global'].pop('failure_count')
+            report['global'].pop('execution_error_count')
+            report.pop('errors')
+            path.write_text(json.dumps(report), encoding='utf-8')
+            result = subprocess.run(['perl', str(SCRIPT.parent / 'validate-report.pl'), str(path)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 255)
+            self.assertIn(str(path), result.stdout)
+            self.assertNotIn('Assertion failures:', result.stdout)
+            report['global']['error_count'] = 0
+            path.write_text(json.dumps(report), encoding='utf-8')
+            result = subprocess.run(['perl', str(SCRIPT.parent / 'validate-report.pl'), str(path)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn('Full native diagnostics:', result.stdout)
 
 
 class ExecutionTests(unittest.TestCase):
@@ -700,6 +749,7 @@ exit 0
         self.assertEqual(stages['install']['status'], 'skipped')
         self.assertEqual(stages['make-check']['status'], 'passed')
         self.assertEqual(stages['evidence-verify']['status'], 'passed')
+        self.assertNotIn('CI native test diagnostics', result.stderr)
 
     def test_native_failure_preserves_exit_and_blocks_assurance(self):
         result, stages, data = self.invoke('--focused', '--test-only', CHECK_RC='2', METADATA_RC='3')
@@ -710,6 +760,11 @@ exit 0
         self.assertEqual(stages['requirements-generate']['status'], 'blocked')
         self.assertEqual(stages['assurance-generate']['status'], 'blocked')
         self.assertEqual(stages['evidence-verify']['status'], 'passed')
+        run = next((self.root / 'results').glob('run.*'))
+        self.assertIn('CI native test diagnostics', result.stderr)
+        self.assertIn(str(run / 'run_harness.sh.log'), result.stderr)
+        self.assertIn(str(run / 'test-suite.log'), result.stderr)
+        self.assertNotIn(str(run / 'report/report.yml'), result.stderr)
 
     def test_build_gate_failure_does_not_collect_stale_logs(self):
         (self.root / 'run_harness.sh.log').write_text('stale')
@@ -720,6 +775,7 @@ exit 0
         self.assertEqual((self.root / 'run_harness.sh.log').read_text(), 'stale')
         run = next((self.root / 'results').glob('run.*'))
         self.assertFalse((run / 'run_harness.sh.log').exists())
+        self.assertNotIn('CI native test diagnostics', result.stderr)
 
     def test_report_failure_priority_and_independent_evidence(self):
         result, stages, data = self.invoke('--focused', '--test-only', REPORT_RC='4', JUNIT_RC='5', REQUIREMENTS_RC='6')
