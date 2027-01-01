@@ -38,13 +38,17 @@ structured result record. Disabled or blocked assertions can have `skipped`
 records; excluded specifications are outside the execution selection. An
 interrupted run is not a successful completed run.
 
-The native YAML report retains its historical aggregate `global.error_count`
-for compatibility with quality gates and report consumers. The additive fields
-`global.failure_count` and `global.execution_error_count` partition that
-aggregate; the latter includes infrastructure diagnostics. Diagnostic IDs and
-legacy error directories remain unchanged. `errors.error_reports` entries
-carry an `outcome` field (`failed` or `error`). The journal and `run.json`
-remain the authoritative per-assertion execution record, including skips.
+New native YAML reports use `global.non_success_count` for the aggregate of
+`global.failure_count` (assertion failures) and `global.execution_error_count`
+(execution errors, including infrastructure diagnostics). The ambiguous
+historical `global.error_count` is no longer written. Historical reports are
+read using that field as the aggregate, never as the execution-error count;
+if the split is absent, its values are unknown. Existing evidence is not
+rewritten. Consumers should migrate before interpreting newly generated reports.
+Diagnostic IDs, legacy error directories and `errors.error_reports` remain
+unchanged; entries carry an `outcome` field (`failed` or `error`). The journal
+and `run.json` remain the authoritative per-assertion execution record,
+including skips.
 The console split follows the existing runtime outcome classification; it does
 not redefine every historical direct assertion's comparison semantics.
 

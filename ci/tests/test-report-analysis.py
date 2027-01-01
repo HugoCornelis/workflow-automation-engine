@@ -92,12 +92,32 @@ class ReportAnalysisTests(unittest.TestCase):
         failure = self.invoke('failures')
         self.assertEqual(len(failure['failures']), 1)
         self.assertEqual(failure['failures'][0]['provider'], 'gitlab')
-        self.assertEqual(failure['failures'][0]['errors'][0]['module'], 'module/a.t')
+        self.assertEqual(failure['failures'][0]['diagnostics'][0]['module'], 'module/a.t')
+
+    def test_current_and_historical_outcome_counts(self):
+        self.assertEqual(mod.outcome_counts({'error_count': 5}, 5),
+                         {'non_success_count': 5, 'failure_count': None, 'execution_error_count': None})
+        current = {'non_success_count': 5, 'failure_count': 4, 'execution_error_count': 1}
+        self.assertEqual(mod.outcome_counts(current, 5), current)
+        # Exercise archived current-format report through the public operation,
+        # alongside the untouched historical report from the other provider.
+        self.replace_archive('gitlab', {
+            'run.fixture/environment.txt': SHA + '\n',
+            'run.fixture/report/report.yml': yaml.safe_dump({'global': {'status': 'Finished', **current}}),
+        })
+        result = self.invoke('compare')['providers']
+        for key, value in current.items():
+            self.assertEqual(result['gitlab'][key], value)
+        self.assertIsNone(result['github']['failure_count'])
+        for change in ({'failure_count': 0}, {'execution_error_count': None},
+                       {'error_count': 0}, {'non_success_count': False}):
+            with self.subTest(change=change), self.assertRaises(mod.artifacts.ArtifactError):
+                mod.outcome_counts(current | change, 5)
 
     def test_compare_and_native_timings(self):
         comparison = self.invoke('compare')
-        self.assertEqual(comparison['providers']['github']['errors'], 0)
-        self.assertEqual(comparison['providers']['gitlab']['errors'], 1)
+        self.assertEqual(comparison['providers']['github']['non_success_count'], 0)
+        self.assertEqual(comparison['providers']['gitlab']['non_success_count'], 1)
         times = self.invoke('timings', '--last', '2', '--top', '1')
         self.assertEqual(times['runs'][0]['providers'][0]['slowest_modules'][0]['assertion_seconds'], 3.5)
 
@@ -304,7 +324,7 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual(len(records), 2)
         for record in records:
             self.assertEqual(record['status'], 'missing-report')
-            self.assertIsNone(record['error_count'])
+            self.assertIsNone(record['non_success_count'])
             self.assertIsNone(record['executed'])
             self.assertEqual(record['exit_code'], 1)
             self.assertEqual([s['exit_code'] for s in record['stages']], [0, 1])
@@ -325,7 +345,7 @@ class ReportAnalysisTests(unittest.TestCase):
         })
         failure = next(row for row in self.invoke('failures')['failures']
                        if row['provider'] == 'github')
-        self.assertEqual(failure['error_count'], 0)
+        self.assertEqual(failure['non_success_count'], 0)
         self.assertEqual(failure['failed_stages'][0]['stage'], 'evidence-verify')
         self.assertIsNone(failure['failed_stages'][0]['log_path'])
 
@@ -478,7 +498,7 @@ class ReportAnalysisTests(unittest.TestCase):
         self.assertEqual(result['baseline']['revision'], sha)
         self.assertEqual(result['baseline_selection'], 'explicit')
         self.assertEqual(result['assessment'], 'failed-or-incomplete')
-        self.assertEqual(result['comparison']['gitlab']['deltas']['errors'], 1)
+        self.assertEqual(result['comparison']['gitlab']['deltas']['non_success_count'], 1)
         self.assertEqual(result['comparison']['github']['deltas']['report_duration_seconds'], 125)
         self.assertEqual(result['artifacts'][0]['outer_seal'], 'missing')
         self.assertEqual(result['artifacts'][0]['signature'], 'absent')

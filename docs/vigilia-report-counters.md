@@ -21,13 +21,15 @@ The distinction matters for tagged CI profiles. For example, `--tags ci:smoke`
 may statically select one test although the library contains many more. A
 non-executing `--show-modules` report can have `current.command_test: 1` but
 `executed_totals.command_test: 0`. The CI quality gate should inspect
-`executed_totals.command_test`, in addition to status and error count.
+`executed_totals.command_test`, in addition to status and non-success count.
 
 `selected_totals` is a prediction, not a guarantee of execution: runtime
 preparation, context restrictions or failures can prevent a selected test from
 running. Do not require the final `current` to equal `selected_totals` in all
-modes. No count should be inferred as a success count: use `error_count` and
-individual reports for outcomes.
+modes. No count should be inferred as a success count: use
+`non_success_count`, `failure_count` and `execution_error_count` with
+individual reports for outcomes. `error_count` in historical reports
+was an aggregate, not a count of execution errors.
 
 Because `expected_totals` is retained as an alias, existing consumers can
 continue reading it, but new clients should use `discovered_totals` and

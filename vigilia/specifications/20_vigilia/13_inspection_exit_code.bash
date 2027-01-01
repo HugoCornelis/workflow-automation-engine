@@ -127,7 +127,7 @@ run_case()
         die "Unexpected report status\n" unless $global->{status} eq "Finished";
         die "Unexpected test count\n"
             unless $global->{test_counters}->{current}->{command_test} == $tests;
-        die "Unexpected error count\n" unless $global->{error_count} == $errors;
+        die "Unexpected non-success count\n" unless $global->{non_success_count} == $errors;
         if (length $diagnostic) {
             my @reports = values %{ $report->{errors}->{error_reports} || {} };
             die "Expected diagnostic not present\n"

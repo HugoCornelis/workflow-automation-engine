@@ -142,7 +142,7 @@ run_case()
         my $r = YAML::PP::LoadFile($filename);
         my $g = $r->{global};
         die "Report not finished\n" unless $g->{status} eq "Finished";
-        die "Unexpected errors\n" unless $g->{error_count} == 0;
+        die "Unexpected errors\n" unless $g->{non_success_count} == 0;
         die "Unexpected selected assertions\n"
             unless $g->{test_counters}->{current}->{command_test} == $expected_tests;
         die "Unexpected selected modules\n"

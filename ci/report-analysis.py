@@ -111,6 +111,27 @@ def verified_manifest(directory, manifest_file, *, require_ci_seal=False, ci_pub
                                      ci_public_key=ci_public_key)
 
 
+def outcome_counts(report, diagnostic_count):
+    """Normalize historical aggregate counters without guessing their split."""
+    modern = 'non_success_count' in report
+    total = report.get('non_success_count', report.get('error_count', diagnostic_count))
+    failures = report.get('failure_count')
+    errors = report.get('execution_error_count')
+
+    def valid(value):
+        return type(value) is int and value >= 0
+
+    if not valid(total):
+        raise artifacts.ArtifactError('Invalid native non-success count')
+    if modern or 'failure_count' in report or 'execution_error_count' in report:
+        if not (valid(failures) and valid(errors) and failures + errors == total):
+            raise artifacts.ArtifactError('Inconsistent native failure and execution-error counters')
+    if modern and 'error_count' in report:
+        if not valid(report['error_count']) or report['error_count'] != total:
+            raise artifacts.ArtifactError('Conflicting historical non-success counter')
+    return {'non_success_count': total, 'failure_count': failures, 'execution_error_count': errors}
+
+
 def read_selection(directory, manifest_file, *, manifest=None, include_sources=False):
     if manifest is None:
         manifest = verified_manifest(directory, manifest_file)
@@ -140,7 +161,8 @@ def read_selection(directory, manifest_file, *, manifest=None, include_sources=F
             for run_path in missing_runs:
                 records.append({'provider': item['provider'], 'profile': item['profile'],
                                 'run_status': item['run_status'], 'job_status': item['job_status'],
-                                'status': 'missing-report', 'errors': [], 'error_count': None,
+                                'status': 'missing-report', 'diagnostics': [], 'non_success_count': None,
+                                'failure_count': None, 'execution_error_count': None,
                                 'executed': None, 'discovered': None, 'duration_seconds': None,
                                 **run_diagnostics(bundle, run_path, manifest['revision'], item['provider'])})
             if len(names) > 1000:
@@ -158,6 +180,7 @@ def read_selection(directory, manifest_file, *, manifest=None, include_sources=F
                 for key, error in (report.get('errors') or {}).get('error_reports', {}).items():
                     errors.append({
                         'id': key,
+                        'outcome': error.get('outcome'),
                         'module': error.get('module_name'),
                         'description': error.get('description'),
                         'error': error.get('error'),
@@ -185,8 +208,8 @@ def read_selection(directory, manifest_file, *, manifest=None, include_sources=F
                     'provider': item['provider'], 'profile': item['profile'],
                     'run_status': item['run_status'], 'job_status': item['job_status'],
                     'status': global_report.get('status'),
-                    'error_count': global_report.get('error_count', len(errors)),
-                    'errors': errors,
+                    **outcome_counts(global_report, len(errors)),
+                    'diagnostics': errors,
                     'executed': (counters.get('executed_totals') or {}).get('command_test'),
                     'discovered': (counters.get('discovered_totals') or {}).get('command_test'),
                     'duration_seconds': duration,
@@ -370,7 +393,7 @@ def archived_logs(manifest_file, manifest, args):
 
 
 def record_failed(record):
-    return bool(record['error_count'] or record['status'] != 'Finished' or
+    return bool(record['non_success_count'] or record['status'] != 'Finished' or
                 failed_stages(record) or record['exit_code'] not in (None, 0) or
                 (record.get('execution_metadata') is not None and not record['execution_metadata']['finalized']) or
                 record['run_status'] != 'success' or
@@ -388,7 +411,7 @@ def native_failure_excerpt(bundle, info, record, args):
         return log_excerpt(bundle, info, args.tail, args.contains, args.context or 0) | {
             'selection': 'explicit-literal'}
     anchors = {}
-    for error in record['errors']:
+    for error in record['diagnostics']:
         if error['id'] is not None and error['error']:
             anchors[str(error['id'])] = tuple(
                 f"*** {label} {error['id']}: {str(error['error']).splitlines()[0]}"
@@ -473,7 +496,7 @@ def failure_log_records(manifest_file, manifest, records, args):
                         missing.append(stage['stage'])
                     else:
                         wanted[name] = ('interrupted-stage-context', args.contains)
-                if record['error_count'] or any(s['stage'] == 'make-check' for s in stages + interrupted):
+                if record['non_success_count'] or any(s['stage'] == 'make-check' for s in stages + interrupted):
                     for leaf in ('run_harness.sh.log', 'test-suite.log'):
                         name = prefix + leaf
                         if name in inventory:
@@ -506,7 +529,7 @@ def failure_log_records(manifest_file, manifest, records, args):
                     logs.append(log_record(item, name, info) | {'reason': reason} | result)
                 failures.append({k: record[k] for k in ('provider', 'profile', 'archive_file',
                                  'run_path', 'run_status', 'job_status', 'status', 'exit_code',
-                                 'error_count', 'errors')} | {'failed_stages': stages,
+                                 'non_success_count', 'failure_count', 'execution_error_count', 'diagnostics')} | {'failed_stages': stages,
                                  'missing_logs': missing, 'logs': deduplicate_harness_excerpts(logs)} | stage_details(record))
     return failures
 
@@ -540,7 +563,7 @@ def evidence_status(manifest_file, manifest, args):
 def known_success(records, providers):
     return (set(r['provider'] for r in records) == set(providers) and
             all(not record_failed(r) and r['exit_code'] == 0 and
-                r['error_count'] == 0 and r['executed'] is not None for r in records))
+                r['non_success_count'] == 0 and r['executed'] is not None for r in records))
 
 
 def first_parent_ancestors(revision):
@@ -658,7 +681,8 @@ def aggregate(records):
         values = [r[key] for r in records]
         return round(sum(values), 3) if values and all(isinstance(v, (int, float)) for v in values) else None
     return {'runs': len(records), 'discovered': total('discovered'), 'executed': total('executed'),
-            'errors': total('error_count'), 'report_duration_seconds': total('duration_seconds'),
+            'non_success_count': total('non_success_count'), 'failure_count': total('failure_count'),
+            'execution_error_count': total('execution_error_count'), 'report_duration_seconds': total('duration_seconds'),
             'failed_stages': sorted({s['stage'] for r in records for s in failed_stages(r)}),
             'stage_timings': stage_timing_totals(records)}
 
@@ -676,7 +700,7 @@ def diagnose(directory, manifest_file, manifest, records, args):
             entry['baseline'] = before
             entry['deltas'] = {key: round(now[key] - before[key], 3)
                                if now[key] is not None and before[key] is not None else None
-                               for key in ('discovered', 'executed', 'errors', 'report_duration_seconds')}
+                               for key in ('discovered', 'executed', 'non_success_count', 'failure_count', 'execution_error_count', 'report_duration_seconds')}
             entry['stage_timing_deltas'] = stage_timing_delta(now['stage_timings'], before['stage_timings'])
             duration = before['report_duration_seconds']
             delta = entry['deltas']['report_duration_seconds']
@@ -748,7 +772,8 @@ def render_text(command, answer, summary=False):
         for provider, comparison in answer['comparison'].items():
             now = comparison['current']
             emit(provider, '| runs:', now['runs'], '| discovered:', now['discovered'],
-                 '| executed:', now['executed'], '| errors:', now['errors'],
+                 '| executed:', now['executed'], '| non-success:', now['non_success_count'],
+                 '| failures:', now['failure_count'], '| execution errors:', now['execution_error_count'],
                  '| report seconds:', now['report_duration_seconds'])
             if 'deltas' in comparison:
                 emit('  Delta (current minus baseline):', ', '.join(f'{k}={text_value(v)}' for k, v in comparison['deltas'].items()))
@@ -776,13 +801,14 @@ def render_text(command, answer, summary=False):
     emit(f"Failed/incomplete runs: {len(answer['failures'])}")
     for failure in answer['failures']:
         emit(f"{failure['provider']}/{failure['profile']}", 'run:', failure['run_path'],
-             'status:', failure['status'], 'exit:', failure['exit_code'], 'assertion errors:', failure['error_count'])
+             'status:', failure['status'], 'exit:', failure['exit_code'], 'non-success:', failure['non_success_count'],
+             'failures:', failure['failure_count'], 'execution errors:', failure['execution_error_count'])
         for stage in failure['failed_stages']:
             emit('  Failed stage:', stage['stage'], 'exit:', stage['exit_code'])
         for stage in failure.get('incomplete_stages') or []:
             emit('  Incomplete stage:', stage['stage'], stage['status'], '|', stage['reason'])
-        for error in failure['errors']:
-            emit('  Assertion:', error['id'], error['module'], error['description'], '|', error['error'])
+        for error in failure['diagnostics']:
+            emit('  Diagnostic:', error['id'], error['module'], error['description'], '|', error['error'])
         if failure['missing_logs']:
             emit('  Missing logs:', ', '.join(failure['missing_logs']))
         if not summary:
@@ -905,20 +931,22 @@ def main(argv=None):
         answer = results[0]
         for record in answer['records']:
             record.pop('module_timings', None)
-            record.pop('errors', None)
+            record.pop('diagnostics', None)
     elif args.command == 'failures':
         answer = {'revision': results[0]['revision'], 'failures': [
             {'provider': r['provider'], 'profile': r['profile'],
              'run_status': r['run_status'], 'job_status': r['job_status'],
-             'status': r['status'], 'error_count': r['error_count'],
-             'errors': r.get('errors', []), 'run_path': r['run_path'],
+             'status': r['status'], 'non_success_count': r['non_success_count'],
+             'failure_count': r['failure_count'], 'execution_error_count': r['execution_error_count'],
+             'diagnostics': r.get('diagnostics', []), 'run_path': r['run_path'],
              'exit_code': r['exit_code'], 'failed_stages': failed_stages(r)} | stage_details(r)
             for r in results[0]['records'] if record_failed(r)]}
     elif args.command == 'compare':
         records = results[0]['records']
         answer = {'revision': results[0]['revision'], 'providers': {r['provider']: {
             'status': r['status'], 'run_status': r['run_status'],
-            'executed': r['executed'], 'errors': r['error_count'],
+            'executed': r['executed'], 'non_success_count': r['non_success_count'],
+            'failure_count': r['failure_count'], 'execution_error_count': r['execution_error_count'],
             'duration_seconds': r['duration_seconds'], 'exit_code': r['exit_code'],
             'failed_stages': failed_stages(r), 'run_path': r['run_path'],
             'stage_source': r['stage_source'], 'harness_duration_seconds': harness_seconds(r),
@@ -931,7 +959,7 @@ def main(argv=None):
         # where an archive contains more than one (e.g. serial Docker suites).
         if len(records) != len(answer['providers']):
             answer['runs'] = [{k: r[k] for k in ('provider', 'run_path', 'status',
-                                                'exit_code', 'error_count')}
+                                                'exit_code', 'non_success_count', 'failure_count', 'execution_error_count')}
                               | {'failed_stages': failed_stages(r), 'stage_source': r['stage_source'],
                                  'harness_duration_seconds': harness_seconds(r), 'stage_timings': stage_timings(r)} for r in records]
         if len(answer['providers']) != 2:

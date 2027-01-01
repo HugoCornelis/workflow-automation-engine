@@ -32,7 +32,7 @@ class ReportGateDiagnosticsTests(unittest.TestCase):
             raise unittest.SkipTest('native report validator requires Perl YAML::PP')
 
     def test_failed_report_lists_bounded_identities_without_command_output(self):
-        report = {'global': {'status': 'Finished', 'error_count': 23,
+        report = {'global': {'status': 'Finished', 'non_success_count': 23,
                              'failure_count': 22, 'execution_error_count': 1,
                              'test_counters': {'current': {'command_test': 72}}},
                   'errors': {'error_reports': {
@@ -47,7 +47,8 @@ class ReportGateDiagnosticsTests(unittest.TestCase):
             result = subprocess.run(['perl', str(SCRIPT.parent / 'validate-report.pl'), str(path)],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 255, result.stderr)
-            self.assertIn('Assertion failures: 22\nExecution errors: 1', result.stdout)
+            self.assertIn('Non-success count: 23\nAssertion failures: 22\nExecution errors: 1', result.stdout)
+            self.assertNotIn('\nErrors:', result.stdout)
             self.assertIn('Diagnostic 1: failed; module: module?name', result.stdout)
             self.assertIn('Diagnostic 20: failed', result.stdout)
             self.assertNotIn('Diagnostic 21:', result.stdout)
@@ -55,6 +56,7 @@ class ReportGateDiagnosticsTests(unittest.TestCase):
             self.assertIn(str(path), result.stdout)
             self.assertNotIn('private-', result.stdout + result.stderr)
             # Historical reports need not include the split or diagnostic map.
+            report['global']['error_count'] = report['global'].pop('non_success_count')
             report['global'].pop('failure_count')
             report['global'].pop('execution_error_count')
             report.pop('errors')
@@ -63,13 +65,30 @@ class ReportGateDiagnosticsTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 255)
             self.assertIn(str(path), result.stdout)
-            self.assertNotIn('Assertion failures:', result.stdout)
+            self.assertIn('Assertion failures: unknown (historical report)', result.stdout)
             report['global']['error_count'] = 0
             path.write_text(json.dumps(report), encoding='utf-8')
             result = subprocess.run(['perl', str(SCRIPT.parent / 'validate-report.pl'), str(path)],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn('Full native diagnostics:', result.stdout)
+
+    def test_inconsistent_counters_fail_closed(self):
+        counters = {'status': 'Finished', 'non_success_count': 0,
+                    'failure_count': 0, 'execution_error_count': 0,
+                    'test_counters': {'current': {'command_test': 1}}}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'report.yml'
+            for change in ({}, {'failure_count': 1}, {'execution_error_count': 1},
+                           {'error_count': 1}, {'execution_error_count': None},
+                           {'non_success_count': None}):
+                with self.subTest(change=change):
+                    path.write_text(json.dumps({'global': counters | change}), encoding='utf-8')
+                    result = subprocess.run(['perl', str(SCRIPT.parent / 'validate-report.pl'), str(path)],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 255 if change else 0, result.stdout + result.stderr)
+                    if not change:
+                        self.assertIn('Non-success count: 0\nAssertion failures: 0\nExecution errors: 0', result.stdout)
 
 
 class ExecutionTests(unittest.TestCase):

@@ -18,7 +18,13 @@ ref($current) eq 'HASH' or die "Missing current test counters\n";
 
 my $status = $global->{status};
 my $tests = $current->{command_test};
-my $errors = $global->{error_count};
+my $modern = exists $global->{non_success_count};
+my $non_success = $modern ? $global->{non_success_count} : $global->{error_count};
+my ($failures, $execution_errors) = @{$global}{qw(failure_count execution_error_count)};
+sub count_valid {
+    my ($value) = @_;
+    return defined($value) && !ref($value) && $value =~ /\A[0-9]+\z/;
+}
 my $executed = $counters->{executed_totals};
 if (defined $executed) {
     ref($executed) eq 'HASH' or die "Invalid executed_totals counter
@@ -34,23 +40,30 @@ if (defined $executed) {
 
 defined($status) && !ref($status) && $status eq 'Finished'
     or die "Report does not describe a finished test run\n";
-for my $counter ([$tests, 'command_test'], [$errors, 'error_count']) {
+for my $counter ([$tests, 'command_test'], [$non_success, 'non_success_count (historical error_count)']) {
     defined($counter->[0]) && !ref($counter->[0]) && $counter->[0] =~ /\A[0-9]+\z/
         or die "Missing or invalid counter: $counter->[1]\n";
 }
 
-printf "Status: %s\nTests:  %s\nErrors: %s\n", $status, $tests, $errors;
+# Old reports may contain only an aggregate. Never infer a split from it.
+my $split = exists($global->{failure_count}) || exists($global->{execution_error_count});
+if ($modern || $split) {
+    count_valid($failures) && count_valid($execution_errors)
+        && $failures + $execution_errors == $non_success
+        or die "Inconsistent failure and execution-error counters\n";
+}
+if ($modern && exists $global->{error_count}) {
+    count_valid($global->{error_count}) && $global->{error_count} == $non_success
+        or die "Conflicting historical non-success counter\n";
+}
+printf "Status: %s\nTests:  %s\nNon-success count: %s\n", $status, $tests, $non_success;
+if ($modern || $split) {
+    printf "Assertion failures: %s\nExecution errors: %s\n", $failures, $execution_errors;
+} else {
+    print "Assertion failures: unknown (historical report)\nExecution errors: unknown (historical report)\n";
+}
 $tests > 0 or die "No command tests executed\n";
-if ($errors != 0) {
-    # error_count is the historical aggregate of assertion failures and
-    # execution errors. Keep the existing quality gate, but make the
-    # distinction and the native diagnostic IDs visible in the stage log.
-    my ($failures, $execution_errors) = @{$global}{qw(failure_count execution_error_count)};
-    if (defined($failures) && !ref($failures) && $failures =~ /\A[0-9]+\z/
-        && defined($execution_errors) && !ref($execution_errors) && $execution_errors =~ /\A[0-9]+\z/
-        && $failures + $execution_errors == $errors) {
-        printf "Assertion failures: %s\nExecution errors: %s\n", $failures, $execution_errors;
-    }
+if ($non_success != 0) {
     my $reports = ref($report->{errors}) eq 'HASH' ? $report->{errors}{error_reports} : undef;
     if (ref($reports) eq 'HASH') {
         my @ids = sort { $a <=> $b } grep { /\A[0-9]{1,12}\z/ } keys %$reports;
@@ -70,5 +83,5 @@ if ($errors != 0) {
         printf "Additional diagnostic records: %d\n", scalar(@ids) - $limit if @ids > $limit;
     }
     print "Full native diagnostics: $filename\n";
-    die "Regression tests reported errors\n";
+    die "Regression tests reported failures or execution errors\n";
 }

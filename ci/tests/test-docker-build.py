@@ -486,7 +486,7 @@ my $option_parameters = [];
 my $global_fd_output;
 my $global_console_width = 120;
 my $global_test_report = { description => { package => { name => 'fixture' } } };
-my $global_error_count = 0;
+my $global_non_success_count = 0;
 my $global_config = { reporting_directory => $dir };
 my $global_reporter_classes = {
     linear => {class => 'Heterarch::Test::Reporting::Linear'},
@@ -594,7 +594,7 @@ $SIG{'INT'} = 'DEFAULT';
 my $global_fd_output;
 my $global_console_width = 120;
 my $global_test_report = { description => { package => { name => 'fixture' } } };
-my $global_error_count = 0;
+my $global_non_success_count = 0;
 my $global_config = { reporting_directory => $dir };
 my $global_reporter_classes = {
     linear => {class => 'Heterarch::Test::Reporting::Linear'},
