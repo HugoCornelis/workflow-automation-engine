@@ -7,7 +7,7 @@ dnl ##########################################################################
 dnl
 dnl The neurospaces project
 dnl
-dnl Copyright (C) 2007-2008 Hugo Cornelis
+dnl Copyright (C) 2007-2027 Hugo Cornelis
 dnl
 dnl Hugo Cornelis, hugo.cornelis@gmail.com
 dnl
