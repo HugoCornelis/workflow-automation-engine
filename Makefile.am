@@ -7,7 +7,7 @@
 ##'
 ##' The neurospaces project
 ##'
-##' Copyright (C) 2007-2008 Hugo Cornelis
+##' Copyright (C) 2007-2027 Hugo Cornelis
 ##'
 ##' Hugo Cornelis, hugo.cornelis@gmail.com
 ##'

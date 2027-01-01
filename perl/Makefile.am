@@ -7,7 +7,7 @@
 ##'
 ##' Neurospaces development package.
 ##'
-##' Copyright (C) 2007-2010 Hugo Cornelis
+##' Copyright (C) 2007-2027 Hugo Cornelis
 ##'
 ##' Hugo Cornelis, hugo.cornelis@gmail.com
 ##'
