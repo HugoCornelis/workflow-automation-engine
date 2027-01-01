@@ -2677,7 +2677,7 @@ The workflow automation engine offers the following functions:
 To use this configuration, install the workflow automation engine
 and its prerequisites by following the instructions available at:
 
-https://github.com/HugoCornelis/workflow-automation-engine/blob/master/README.md
+https://github.com/neurospaces-development/workflow-vigilia/blob/master/README.md
 
 Typical prerequisites are `yaml` related libraries and
 developer tools such as `automake`.
