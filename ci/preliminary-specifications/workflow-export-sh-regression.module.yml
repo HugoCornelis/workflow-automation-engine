@@ -9,3 +9,10 @@ command_definitions:
       - description: Shell export regression suite succeeds
         exit_code: 0
         timeout: 180
+  - description: Verify export manifests and explicit role artifact sets
+    command: python3
+    arguments: [ci/tests/test-workflow-export-artifacts.py]
+    command_tests:
+      - description: Export artifact validation succeeds
+        exit_code: 0
+        timeout: 180

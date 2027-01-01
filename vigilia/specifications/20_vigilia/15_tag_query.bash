@@ -58,7 +58,7 @@ run_case() {
         my ($filename, $expected_tests, $expected_modules, $case_name) = @ARGV;
         my $g = YAML::PP::LoadFile($filename)->{global};
         die "incomplete report\n" unless $g->{status} eq "Finished";
-        die "errors in report\n" if $g->{error_count};
+        die "errors in report\n" if $g->{non_success_count};
         my $actual_tests = $g->{test_counters}->{current}->{command_test} // 0;
         my $actual_modules = $g->{test_counters}->{current}->{module_definition} // 0;
         die "$case_name: wrong test count: expected $expected_tests, got $actual_tests\n"

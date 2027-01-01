@@ -264,8 +264,9 @@ Each `ci/test.sh` invocation creates a fresh `ci-results/run.XXXXXX/`
 
 The quality gate requires successful `make check` **and**
 `ci/validate-report.pl` acceptance of `global.status: Finished`, a positive
-executed command-test count and `global.error_count: 0`. When present, the
-validator also checks that `executed_totals.command_test` agrees with the
+executed command-test count and `global.non_success_count: 0` (historically
+`global.error_count: 0`). Current reports must also provide consistent failure
+and execution-error counts. When present, the validator also checks that `executed_totals.command_test` agrees with the
 processed/current report counter. The `validate-run-metadata` stage independently verifies the versioned
 `run.json` record against its `results.jsonl` journal; see
 [vigilia-run-metadata.md](vigilia-run-metadata.md). A failed `make check` is not overwritten by

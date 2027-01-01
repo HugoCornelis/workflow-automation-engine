@@ -12712,6 +12712,21 @@ sub _process_cd_command
 # BEGIN WORKFLOW SHELL EXPORT
 # Resolved shell export is deliberately independent of the native command
 # string transformations. The caller supplies one record per planned operation.
+# Common resolved operation input. Native execution and inspection still use
+# their historical string lowering; export uses independent policy lowering.
+# Keep raw role credentials private, never attach this record to a native dump.
+sub shell_operation_plan
+{
+    my ($source, $role, $remote_prefix, $options) = @_;
+    return {
+        source => $source,
+        role => $role,
+        remote_prefix => $remote_prefix,
+        background => $options->{background},
+        options => { %$options },
+    };
+}
+
 sub export_sh_quote
 {
     my ($text) = @_;
@@ -13173,6 +13188,9 @@ sub export_sh_render
     export_sh_assert_no_secret($help, \@secrets);
     my %used;
     my %contexts;
+    my %transports;
+    my %tools = (bash => 1);
+    my %runtime_credentials;
     my $body = '';
     my @results;
     for my $record (@$records)
@@ -13198,6 +13216,20 @@ sub export_sh_render
         export_sh_check_syntax($source);
         $source = export_sh_render_policy($record, $source, $options, $kind, $prefix, $password_environment);
         export_sh_check_syntax($source);
+        ++$transports{$kind};
+        if ($kind ne 'local')
+        {
+            $tools{$prefix->[0]} = 1;
+            $tools{ssh} = 1 if $kind eq 'ssh';
+        }
+        $runtime_credentials{$password_environment} = 1 if defined $password_environment;
+        $tools{sudo} = 1 if $options->{option_export_sudo} && $record->{sudo_prefix};
+        if ($record->{timeout_prefix})
+        {
+            $tools{timeout} = 1;
+            $tools{sudo} = 1 if $options->{option_export_sudo} && $record->{timeout_prefix} =~ /\Asudo\s/;
+        }
+        $tools{setsid} = 1 if $record->{background};
         if ($options->{option_export_verbose} && defined $record->{options}{annotation})
         {
             my $annotation = $record->{options}{annotation};
@@ -13220,11 +13252,30 @@ sub export_sh_render
     # command line or its unredacted input configuration.
     require Digest::SHA;
     require Encode;
-    my $payload = $projection_comment . export_sh_parameter_declarations($parameters, \%used) . $body;
+    require JSON::PP;
+    my $manifest = {
+        schema_version => 1,
+        projection => $projection,
+        selected_operations => scalar(grep { $_->{selected} } @results),
+        excluded_operations => scalar(grep { !$_->{selected} } @results),
+        role_count => scalar(keys %$selected),
+        transports => \%transports,
+        # These are renderer-introduced tools, not an inventory of arbitrary
+        # shell source or tools installed on the generation host.
+        renderer_tools => [ sort keys %tools ],
+        parameters => [ map { { name => $_, required_environment => $parameters->{$_}{sensitive} ? 1 : 0 } } sort keys %used ],
+        runtime_credentials => [ sort keys %runtime_credentials ],
+        external_dependencies => 'not analyzed',
+        equivalence => 'not established by export',
+    };
+    my $manifest_json = JSON::PP->new->canonical->ascii->encode($manifest);
+    export_sh_assert_no_secret($manifest_json, \@secrets);
+    my $payload = $projection_comment . "# Export manifest: $manifest_json\n"
+        . export_sh_parameter_declarations($parameters, \%used) . $body;
     my $bytes = utf8::is_utf8($payload) ? Encode::encode_utf8($payload) : $payload;
     my $digest = Digest::SHA::sha256_hex($bytes);
     my $script = export_sh_header($help) . "# Replay payload SHA-256: $digest\n" . $payload;
-    return { script => $script, results => \@results };
+    return { script => $script, results => \@results, manifest => $manifest };
 }
 # Publish only after every selected operation has been rendered and checked.
 sub export_sh_execute_batch
@@ -14420,34 +14471,30 @@ sub execute_shell_command
 
     InteractionRole::interaction_roles_identify();
 
+    # Resolve operation identity once before the execution-mode boundary.
+    my $interaction_role = $global_execution_context->{variables}->{'InteractionRole::current_interaction_role'};
+    my $plan = shell_operation_plan($shell_command, $interaction_role, $remote_prefix, $options);
+
     # Export plans retain the original shell program and independent policy
     # fields. Do not enter the native string transformation or cwd paths.
     if (defined $global_execution_context->{options}->{option_export_sh})
     {
-        my $interaction_role = $global_execution_context->{variables}->{'InteractionRole::current_interaction_role'};
-        my $role_info = $global_execution_context->{variables}->{'InteractionRole::all_interaction_roles'}->{$interaction_role} // {};
-        my $sudo_prefix = compute_sudo($shell_command, $options->{sudo});
-        if (ref($options->{sudo}) eq 'HASH' && exists $options->{sudo}{skip}
-            && $shell_command =~ /$options->{sudo}{skip}/)
+        my $role_info = $global_execution_context->{variables}->{'InteractionRole::all_interaction_roles'}->{$plan->{role}} // {};
+        my $sudo_prefix = compute_sudo($plan->{source}, $plan->{options}{sudo});
+        if (ref($plan->{options}{sudo}) eq 'HASH' && exists $plan->{options}{sudo}{skip}
+            && $plan->{source} =~ /$plan->{options}{sudo}{skip}/)
         {
             $sudo_prefix = '';
         }
-        my $plan = {
-            source => $shell_command,
-            role => $interaction_role,
-            role_number => $role_info->{number},
-            remote_prefix => $remote_prefix,
-            ssh_password => ref($role) eq 'HASH' ? $role->{ssh_password} : undef,
-            sudo_prefix => $sudo_prefix,
-            timeout_prefix => compute_timeout($shell_command, $options->{timeout}),
-            background => $options->{background},
-            export_prefix => ref($export_sh) eq 'HASH' ? $export_sh->{prefix} : undef,
-            options => { %$options },
-        };
+        $plan->{role_number} = $role_info->{number};
+        $plan->{ssh_password} = ref($role) eq 'HASH' ? $role->{ssh_password} : undef;
+        $plan->{sudo_prefix} = $sudo_prefix;
+        $plan->{timeout_prefix} = compute_timeout($plan->{source}, $plan->{options}{timeout});
+        $plan->{export_prefix} = ref($export_sh) eq 'HASH' ? $export_sh->{prefix} : undef;
         push @{$global_execution_context->{variables}->{global_scheduled_commands}}, {
-            command => $shell_command, executable_command => $executable_command,
-            export_sh => $export_sh, export_sh_command => $shell_command,
-            interaction_role => $interaction_role, options => $options,
+            command => $plan->{source}, executable_command => $executable_command,
+            export_sh => $export_sh, export_sh_command => $plan->{source},
+            interaction_role => $plan->{role}, options => $options,
             dry_run => '', export_sh_plan => $plan,
         };
         return '';
@@ -14455,19 +14502,19 @@ sub execute_shell_command
 
     # now that we know the remote, apply the working directory for the remote on the command to be executed
 
-    $shell_command = working_directory_for_interaction_role_apply($global_execution_context->{variables}->{'InteractionRole::current_interaction_role'}, $shell_command);
+    $shell_command = working_directory_for_interaction_role_apply($plan->{role}, $plan->{source});
 
     # prefix the command with appropriate sudo options
 
-    my $sudo_prefix = compute_sudo($shell_command, $options->{sudo});
+    my $sudo_prefix = compute_sudo($shell_command, $plan->{options}{sudo});
 
     # prefix the command with appropriate timeout options
 
-    my $timeout_prefix = compute_timeout($shell_command, $options->{timeout});
+    my $timeout_prefix = compute_timeout($shell_command, $plan->{options}{timeout});
 
     # if we need to rebuild according to the (optionally remote) build_tree
 
-    my $needs_rebuild = build_tree_needs_rebuild($options->{build_tree}, { remote_prefix => $remote_prefix, }, );
+    my $needs_rebuild = build_tree_needs_rebuild($options->{build_tree}, { remote_prefix => $plan->{remote_prefix}, }, );
 
     if (not $needs_rebuild)
     {
@@ -14476,7 +14523,7 @@ sub execute_shell_command
 
     # force the execution of a change of the working directory to this process
 
-    $executable_command = working_directory_for_interaction_role_parse($executable_command, $global_execution_context->{variables}->{'InteractionRole::current_interaction_role'});
+    $executable_command = working_directory_for_interaction_role_parse($executable_command, $plan->{role});
 
     #! note that the order of processing determines whether the options are locally or remotely applied
 
@@ -14486,7 +14533,7 @@ sub execute_shell_command
 
     # apply the remoting prefix, but only for eventually recording it in a shell script
 
-    ($shell_command, $export_sh_command) = apply_remote_record_exported_shell_command($global_execution_context->{variables}->{'InteractionRole::all_interaction_roles'}, $remote_prefix, $shell_command, $global_execution_context->{options}->{option_export_role}, $export_sh_command);
+    ($shell_command, $export_sh_command) = apply_remote_record_exported_shell_command($global_execution_context->{variables}->{'InteractionRole::all_interaction_roles'}, $plan->{remote_prefix}, $shell_command, $global_execution_context->{options}->{option_export_role}, $export_sh_command);
 
     # apply the timeout prefix, always local
 
@@ -14494,7 +14541,7 @@ sub execute_shell_command
 
     # apply the background option
 
-    ($shell_command, $export_sh_command) = apply_background($options->{background}, $shell_command, undef, $export_sh_command);
+    ($shell_command, $export_sh_command) = apply_background($plan->{background}, $shell_command, undef, $export_sh_command);
 
     # compute the dry_run mode if there is any
 
@@ -14508,10 +14555,6 @@ sub execute_shell_command
 	$dry_run_reason = 'option_interactions';
     }
 
-    # apply the correct interaction role
-
-    my $interaction_role = $global_execution_context->{variables}->{'InteractionRole::current_interaction_role'};
-
     # schedule the given command
 
     my $scheduled_command
@@ -14521,7 +14564,7 @@ sub execute_shell_command
 	   executable_command => $executable_command,
 	   export_sh => $export_sh,
 	   export_sh_command => $export_sh_command,
-	   interaction_role => $interaction_role,
+	   interaction_role => $plan->{role},
 	   options => $options,
 	  };
 

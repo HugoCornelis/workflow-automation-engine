@@ -3,7 +3,6 @@ command: abcd-workflow builtin workflow_filenames_known
 command_tests:
 - description: abcd project configuration directory
   read: |
-    bash: /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/feature-testing-bash-completion.sh: No such file or directory
     ---
     workflow_filenames_known:
     - abcd-commands-build

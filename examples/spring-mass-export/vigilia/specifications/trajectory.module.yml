@@ -1,0 +1,11 @@
+---
+name: trajectory.module.yml
+description: Independent harmonic oscillator product contract
+command_definitions:
+  - description: Check physical invariants and equality of native and replayed trajectories
+    command: python3
+    arguments: [verify.py, trajectory.csv, replay/trajectory.csv]
+    command_tests:
+      - description: Both trajectories obey the independent physical reference
+        exit_code: 0
+        timeout: 10

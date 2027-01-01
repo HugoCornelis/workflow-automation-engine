@@ -133,7 +133,11 @@ perl -MYAML::PP -e '
         my $report = YAML::PP::LoadFile("$ARGV[0]/$mode/report.yml");
         my $global = $report->{global};
         die "$mode: incomplete report\n" unless $global->{status} eq "Finished";
-        die "$mode: unexpected errors\n" unless $global->{error_count} == 0;
+        die "$mode: ambiguous legacy aggregate was written\n" if exists $global->{error_count};
+        for my $field (qw(non_success_count failure_count execution_error_count)) {
+            die "$mode: missing or nonzero $field\n"
+                unless defined($global->{$field}) && $global->{$field} == 0;
+        }
         my $c = $global->{test_counters};
         my %discovered = (module_definition => 3, command_definition => 4, command_test => 4);
         my %selected = $mode eq "execution"

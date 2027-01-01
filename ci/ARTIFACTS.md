@@ -85,8 +85,11 @@ with `timings --last N` for N greater than 1.
 
 The `results` output also records per-run stage exit codes and their archived
 log paths. `failures` and `compare` include nonzero stages, even if the native
-report is absent or reports zero assertion errors. Missing counters remain
-`null` (not zero); an absent stage is not evidence that it passed. Expected
+report is absent or reports zero non-successes. The JSON fields `non_success_count`,
+`failure_count` and `execution_error_count` distinguish the aggregate and its
+components; diagnostic records are under `diagnostics`. Historical aggregate
+`error_count` is interpreted as non-successes, never execution errors.
+Unavailable split counts remain `null` (not zero); an absent stage is not evidence that it passed. Expected
 negative-probe runs are excluded from this primary-run analysis. Stage log
 paths refer to members of the verified provider ZIP, not local extracted files.
 

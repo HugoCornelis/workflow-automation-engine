@@ -117,3 +117,86 @@ projection, generated help, dry-run and verbose behavior. The native CI
 preliminary stage records the focused regression suite using Vigilia. Full
 native-versus-exported workflow equivalence, particularly with real transports,
 requires additional application-specific Vigilia assertions.
+
+## Export manifest and role artifact sets
+
+New format-1 artifacts include a canonical JSON manifest comment in the
+hashed replay payload. It inventories the selected/excluded operation counts,
+role count, transport types, renderer-introduced tools, parameter names and
+required runtime credential names. It deliberately omits command source,
+credential values and host names. It does not infer tools invoked by arbitrary
+shell programs, target capabilities or arbitrary filesystem dependencies.
+Successful rendering establishes syntactic exportability within the supported
+contract, not successful target execution.
+
+The source-checkout artifact helper reads the manifest without executing Bash:
+
+```bash
+python3 ci/workflow-export-artifacts.py inspect procedure.sh
+python3 ci/workflow-export-artifacts.py per-role --output-directory exports \
+    --role 1 --role 2 -- my-workflow target operation
+```
+
+The role set is published in a new private directory with numbered scripts and
+an index containing full-script and payload hashes. Each selected role is
+planned independently: this is not a distributed runtime scheduler or a
+snapshot of one atomic multi-role plan. Review the selectors and any
+non-deterministic plugin planning before use. Parameter values are supplied
+through the existing runtime environment mechanism, not the helper's argument
+list. Keep the parent directory trusted and inspect all scripts before transfer.
+
+The shared operation input record now serves native scheduling (including
+inspection) and the Bash exporter. Native string lowering, cwd-dependent
+policies, build-tree decisions and execution modes remain distinct. A full
+unified execution plan, with versioned semantics for native runtime state and
+non-shell operations, is a further migration, not an implied change to existing
+native behavior.
+
+## Native and real-transport verification
+
+The [execution tutorial](../tutorials/workflow-execution-and-composition.md#export-and-replay-a-procedure)
+now exercises native and exported procedures independently and compares literal
+arguments, file contents, working directories and the exact failure boundary.
+Engine diagnostic output is not treated as application stdout. The
+[spring–mass exercise](../tutorials/spring-mass-export.md) adds an independent
+physical contract and replay evidence. Both run in the technical tutorial suite.
+
+Optional transport verification requires existing, explicitly authorized local
+images, a dedicated SSH test account with host keys already trusted, or tmux.
+Each requested test fails rather than falling back to a mock; unrequested tests
+are skipped. The SSH fixture creates and removes only its own scratch directory;
+containers have no host mounts, no network and no image pull. The tmux fixture
+uses an isolated server and waits for an application artifact, not send-keys
+completion. Run any appropriate combination:
+
+```bash
+WV_EXPORT_DOCKER_IMAGE=ubuntu:24.04 python3 ci/tests/test-workflow-export-transports.py
+WV_EXPORT_PODMAN_IMAGE=ubuntu:24.04 python3 ci/tests/test-workflow-export-transports.py
+WV_EXPORT_SSH_DESTINATION=reviewer@test-host python3 ci/tests/test-workflow-export-transports.py
+WV_EXPORT_TMUX=1 python3 ci/tests/test-workflow-export-transports.py
+```
+
+These are real exporter transport checks, not native-vs-replay equivalence tests
+for all remote policies. Review your environment and use disposable resources.
+
+## Artifact identity and independent assurance
+
+The artifact helper can retain a reviewed script and bind its full SHA-256 to a
+finished, nonempty Vigilia run before sealing. Record the expected hash from a
+trusted source independently. These commands do not execute the script, sign
+anything, or claim that the report exercised the script; the applicable test
+specification must explicitly verify that relationship.
+
+```bash
+python3 ci/workflow-export-artifacts.py attach report procedure.sh --expected-sha256 "$reviewed_sha256"
+python3 ci/workflow-export-artifacts.py verify-binding report --expected-sha256 "$reviewed_sha256"
+```
+
+The binding records run and journal hashes and the public replay manifest. It
+refuses already sealed reports and verifies the full script including its
+wrapper. The existing evidence inventory covers the retained files. Use
+[assurance preparation, signing and approval](../../ci/CI-EVIDENCE.md) with an
+independently reviewed requirements catalog and policy if the engineering
+claim requires approval. Sealing the artifact binding does not establish
+coverage, authenticity, equivalence, or certification on its own. Never retain
+credentials or private keys in the evidence directory.

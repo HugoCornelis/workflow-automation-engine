@@ -1,5 +1,12 @@
 ---
-command: feature-testing-workflow builtin project_rename abcd
+# Exercise the documented manual bashrc update. The source directory keeps
+# its old name, so remove only the obsolete completion source line; do not
+# globally substitute the project name in absolute paths.
+command: >-
+  feature-testing-workflow builtin project_rename abcd
+  && sed -i '\|^\. .*/feature-testing-bash-completion\.sh$|d' "$HOME/.bashrc"
+  && ! grep -Fq '/feature-testing-bash-completion.sh' "$HOME/.bashrc"
+  && grep -Fxq '. /home/neurospaces/projects/workflow-automation-engine/source/snapshots/master/vigilia/specifications/workflow-configurations/feature-testing/abcd-bash-completion.sh' "$HOME/.bashrc"
 command_tests:
   - description: rename the project from feature-testing to abcd
     read: |
@@ -110,7 +117,8 @@ command_tests:
       ========================================================================================================================
       ========================================================================================================================
       ========================================================================================================================
-    timeout: 5
+    exit_code: 0
+    timeout: 15
     white_space: convert seen 0a to 0d 0a newlines
 comment: |+
   This type of comment element can be inserted at any level in the YAML files that define tests.

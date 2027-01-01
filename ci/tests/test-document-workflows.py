@@ -402,6 +402,32 @@ class TutorialWorkflowTests(unittest.TestCase):
         self.assertEqual(code, expected, out.getvalue() + err.getvalue())
         return out.getvalue(), err.getvalue()
 
+    def test_loose_native_report_markers_protect_ancestor_until_relocated(self):
+        # Simulate copied diagnostics in a temporary root without writing to
+        # the real /tmp or weakening protection of a genuine evidence tree.
+        temporary = self.root / 'temporary'
+        temporary.mkdir()
+        copies = self.root / 'diagnostic-copies'
+        copies.mkdir()
+        for name in ('run.json', 'results.jsonl'):
+            (temporary / name).write_text('{}\n')
+        workspace = temporary / 'workspace'
+        publication = runpy.run_path(str(ROOT / 'bin/vigilia-validate-publication'))
+        sweep = runpy.run_path(str(ROOT / 'bin/vigilia-sweep'))
+        self.assertTrue(sweep['protected_evidence_directory'](temporary))
+        with self.assertRaisesRegex(ValueError, 'outside native evidence'):
+            publication['outside_evidence'](workspace)
+        _, err = self.call('--trusted', '--workspace', str(workspace), '--through', 'inspect', expected=2)
+        self.assertIn(str(temporary), err)
+        self.assertFalse(workspace.exists())
+        for name in ('run.json', 'results.jsonl'):
+            (temporary / name).rename(copies / name)
+        self.assertTrue(sweep['protected_evidence_directory'](copies))
+        self.assertFalse(sweep['protected_evidence_directory'](temporary))
+        publication['outside_evidence'](workspace)
+        self.call('--trusted', '--workspace', str(workspace), '--through', 'inspect')
+        self.assertTrue((workspace / 'cpu-scheduling/inspected').is_file())
+
     def test_adapter_scheduling_help_completion_and_literal_dry_run(self):
         scheduled = []
         ns = {'execute_command_array': lambda commands, options: scheduled.append((commands, options)),

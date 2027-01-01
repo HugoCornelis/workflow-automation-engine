@@ -58,6 +58,27 @@ The profile names are mappings maintained by `run_harness.sh`, not built-in
 constraints on the specification format. `--tags` can also be used for
 `manual`, `tutorial`, `security`, subsystem names, or other classifications.
 
+## Keep temporary directories outside evidence
+
+Native execution, publication and sweep commands deliberately refuse to write
+inside retained evidence, including beneath ancestor directories with native
+report marker files. Copying `run.json`, `results.jsonl` or a manifest directly
+into `/tmp` can make unrelated temporary workspaces look like descendants of
+an evidence directory. Keep diagnostic copies in a dedicated directory, e.g.:
+
+```sh
+export_dir=$(mktemp -d "$HOME/vigilia-diagnostics.XXXXXXXX")
+cp -a "$evidence/run_harness.sh.log" "$evidence/report" "$export_dir/"
+```
+
+If a diagnostic unexpectedly identifies `/tmp` as protected evidence, inspect
+marker files at that level and relocate only confirmed loose diagnostic copies
+(or relocate the complete evidence directory as a unit). Do not remove
+unidentified files, modify a sealed report, or bypass the protection checks.
+Alternatively, use an existing unprotected directory as `TMPDIR` for the
+local test run. The report quality gate distinguishes non-success counts,
+assertion failures and execution errors; historical reports remain readable.
+
 ## Tag hierarchy and documentation
 
 Use the YAML array spelling `tags`, including for individual command tests:
@@ -213,8 +234,15 @@ command output or sensitive data. The script does not upload artifacts.
 Success requires both a successful `make check` and a valid native report
 with `global.status: Finished`, a positive executed command-test count and
 zero errors. A failed `make check` retains its original status; a missing or
-invalid report also prevents success. Hard kills or runner loss may prevent
-final evidence collection. CI platform artifact upload is configured separately.
+invalid report also prevents success. On failure after `make check` starts,
+CI prints the paths of available native diagnostic files. The report gate
+lists up to 20 native diagnostic IDs and module names and, when available,
+the separate assertion-failure and execution-error counts. It does not print
+command output or diffs. For detailed diagnosis, examine the current run's
+`run_harness.sh.log` and `report/report.yml` or select unsuccessful records
+from `report/results.jsonl`; the stage-level `make-check.log` alone may not
+identify the failing tests. Hard kills or runner loss may prevent final
+evidence collection. CI platform artifact upload is configured separately.
 
 The hosted jobs also seal the **entire** `ci-results/` tree after final
 Docker/dependency diagnostics and before artifact upload. The outer seal covers

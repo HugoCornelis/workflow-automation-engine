@@ -4482,7 +4482,8 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stderr)
                 counters = json.loads(p.stdout)
                 self.assertEqual(counters['test_counters']['current']['command_test'], 1)
-                self.assertEqual(counters['error_count'], int(outcome != 'passed'))
+                self.assertNotIn('error_count', counters)
+                self.assertEqual(counters['non_success_count'], int(outcome != 'passed'))
                 self.assertEqual(counters['failure_count'], int(outcome == 'failed'))
                 self.assertEqual(counters['execution_error_count'], int(outcome == 'error'))
                 # The CLI output is from the earlier runtime invocation.

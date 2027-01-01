@@ -397,7 +397,7 @@ my $global_console_window_library_configuration
 
 my $global_configuration_initialized;
 
-my $global_error_count = 0;
+my $global_non_success_count = 0;
 our $global_fd_output;
 my $global_previous_command_side_effects;
 my $global_test_report;
@@ -1676,7 +1676,7 @@ sub harness_command_images_build
     my $library = load_test_library($arguments, $reporter);
     my $selected = selected_docker_harnesses($library->{test_modules});
     # Do not do any builds if specification discovery already failed.
-    report_exit({exit_code => 1, reporter => $reporter}) if $global_error_count;
+    report_exit({exit_code => 1, reporter => $reporter}) if $global_non_success_count;
 
     my $buildable = grep { $_->{class}->{type} !~ /::Image\z/ } @$selected;
     my $completed = 0;
@@ -1810,7 +1810,7 @@ sub harness_command_run_tests
     my $module_definitions = $test_library->{test_modules};
     if (@$option_parameters)
     {
-        die "$0: cannot apply parameter overrides to a module with loader errors\n" if $global_error_count;
+        die "$0: cannot apply parameter overrides to a module with loader errors\n" if $global_non_success_count;
         my $record = apply_invocation_parameters($module_definitions, $option_parameters,
             !$option_show_parameters, $global_config->{tests_directory}, $option_module_paths->[0]);
         if ($global_result_recorder)
@@ -2600,9 +2600,9 @@ sub initialize_globals
 			  },
 	   global => {
 		      config => $global_config,
-		      error_count => $global_error_count,
+		      non_success_count => $global_non_success_count,
                       failure_count => 0,
-                      execution_error_count => $global_error_count,
+                      execution_error_count => $global_non_success_count,
 		      status => 'initializing',
 		      test_counters => {
 					current => {
@@ -2826,7 +2826,7 @@ sub report_exit
         $exit_code ||= 3;
     }
 
-    $exit_code ||= 1 if $global_error_count;
+    $exit_code ||= 1 if $global_non_success_count;
 
     if ($recorder)
     {
@@ -2861,18 +2861,18 @@ sub report_exit
 
     report_send_by_email($completion_reporter);
 
-    # The legacy error count remains the non-success aggregate used for gating.
+    # The non-success aggregate includes failures and errors and is used for gating.
     my $outcomes = Heterarch::Test::Reporting::format_outcome_counts(
-        $global_error_count, $global_test_report->{global}->{failure_count});
+        $global_non_success_count, $global_test_report->{global}->{failure_count});
 
-    if ($global_error_count)
+    if ($global_non_success_count)
     {
 	# exit with failure
 
 	$exit_code ||= 1;
 
         my $summary = $image_reporter
-            ? "$0: $global_error_count error(s)\n"
+            ? "$0: $global_non_success_count error(s)\n"
             : "$0: $global_test_report->{global}->{test_counters}->{current}->{command_test} test(s), $outcomes\n";
         report_completion_output($completion_reporter, $summary . "$0: exit_code $exit_code\n\n");
 
@@ -2885,7 +2885,7 @@ sub report_exit
     {
 	# exit, possibly success
 
-	my $summary = $image_reporter ? "$global_error_count error(s)" : $outcomes;
+	my $summary = $image_reporter ? "$global_non_success_count error(s)" : $outcomes;
         report_completion_output($completion_reporter, "$0: $summary\n\n");
 
 	exit $exit_code;
@@ -2966,12 +2966,12 @@ sub report_send_by_email
     {
 	# ask if sending an email is ok
 
-	my $default_answer_prompt = $global_error_count ? "Y/n" : "y/N";
+	my $default_answer_prompt = $global_non_success_count ? "Y/n" : "y/N";
 
 	my $outcomes = Heterarch::Test::Reporting::format_outcome_counts(
-            $global_error_count, $global_test_report->{global}->{failure_count});
+            $global_non_success_count, $global_test_report->{global}->{failure_count});
         print $global_fd_output "\n---\n  These tests generated $outcomes";
-	print $global_fd_output ( $global_error_count ? "  Because failures or errors were found, you should really consider sending an email to inform the developer of this software package\n" : "" );
+	print $global_fd_output ( $global_non_success_count ? "  Because failures or errors were found, you should really consider sending an email to inform the developer of this software package\n" : "" );
 	print $global_fd_output "\n  Ok to send an email to hugo.cornelis\@gmail.com for this test report,\n  this email will not reveal your identity to the recipient ?  [$default_answer_prompt]";
 
 	my $answer = readline(*STDIN);
@@ -8912,9 +8912,9 @@ sub ex_terminate
     {
 	my $error_counts = $error_module_names->{$error_module_name};
 
-	foreach my $error_count (sort keys %$error_counts)
+	foreach my $non_success_count (sort keys %$error_counts)
 	{
-	    my $error_report = $error_counts->{$error_count};
+	    my $error_report = $error_counts->{$non_success_count};
 
 	    my $context_path = $error_report->{context_path};
 
@@ -8975,7 +8975,7 @@ sub ex_terminate
 
 		# walk the error reports to obtain the text seen during testing
 
-		my $error_report = $global_test_report->{errors}->{error_reports}->{$error_count};
+		my $error_report = $global_test_report->{errors}->{error_reports}->{$non_success_count};
 
 		my $differences_report = $error_report->{differences_report};
 
@@ -15024,15 +15024,15 @@ sub report_test_completed {}
 sub report_tests_blocked {}
 
 
-sub get_error_count
+sub get_non_success_count
 {
     my $self = shift;
 
-    return $self->{error_count} || 0;
+    return $self->{non_success_count} || 0;
 }
 
 
-# get_error_count remains the historical aggregate diagnostic count.
+# The non-success count includes both assertion failures and execution errors.
 sub get_failure_count
 {
     my ($self) = @_;
@@ -15050,7 +15050,7 @@ sub format_outcome_counts
 sub outcome_counts
 {
     my ($self) = @_;
-    return format_outcome_counts($self->get_error_count(), $self->get_failure_count());
+    return format_outcome_counts($self->get_non_success_count(), $self->get_failure_count());
 }
 
 # Keep the structured completion summary separate from ordinary activity
@@ -15085,7 +15085,7 @@ sub new
 
     bless $self, $package;
 
-    $self->{error_count} = 0;
+    $self->{non_success_count} = 0;
     $self->{failure_count} = 0;
 
     return $self;
@@ -15225,24 +15225,24 @@ sub _differences_report
 
 
 	{
-	    my $error_count = $self->get_error_count();
+	    my $non_success_count = $self->get_non_success_count();
             my $label = outcome_label($arguments);
 
 	    my $processed_expected = [ split "\n", $expected, ];
 
-	    $processed_expected = join "\n*** $label $error_count: expected: ", "", @$processed_expected, "\n";
+	    $processed_expected = join "\n*** $label $non_success_count: expected: ", "", @$processed_expected, "\n";
 
 	    $differences_report->{processed_expected} = $processed_expected;
 
 	    my $processed_seen = [ split "\n", $seen, ];
 
-	    $processed_seen = join "\n*** $label $error_count: seen: ", "", @$processed_seen, "\n";
+	    $processed_seen = join "\n*** $label $non_success_count: seen: ", "", @$processed_seen, "\n";
 
 	    $differences_report->{processed_seen} = $processed_seen;
 
 	    my $processed_diff = [ split "\n", $diff, ];
 
-	    $processed_diff = join "\n*** $label $error_count: diff: ", "", @$processed_diff, "\n";
+	    $processed_diff = join "\n*** $label $non_success_count: diff: ", "", @$processed_diff, "\n";
 
 	    $differences_report->{processed_diff} = $processed_diff;
 	}
@@ -15293,18 +15293,18 @@ sub _global_error_add
     my $module_name = $error_report->{module_name};
     my $subdescription = $error_report->{subdescription};
 
-    $self->{error_count}++;
+    $self->{non_success_count}++;
     $self->{failure_count}++ if ($error_report->{outcome} // '') eq 'failed';
 
-    my $error_count = $self->{error_count};
+    my $non_success_count = $self->{non_success_count};
 
-    $global_error_count = $error_count;
+    $global_non_success_count = $non_success_count;
 
     # fill in the error report
 
-    $global_test_report->{global}->{error_count} = $error_count;
+    $global_test_report->{global}->{non_success_count} = $non_success_count;
     $global_test_report->{global}->{failure_count} = $self->get_failure_count();
-    $global_test_report->{global}->{execution_error_count} = $error_count - $self->get_failure_count();
+    $global_test_report->{global}->{execution_error_count} = $non_success_count - $self->get_failure_count();
 
     my $error_report_brief
 	= {
@@ -15321,9 +15321,9 @@ sub _global_error_add
 	$error_report_brief->{$subdescription}->{report} = $message;
     }
 
-    $global_test_report->{errors}->{modules}->{$module_name}->{$error_count} = $error_report_brief;
+    $global_test_report->{errors}->{modules}->{$module_name}->{$non_success_count} = $error_report_brief;
 
-    $global_test_report->{errors}->{error_reports}->{$error_count} = $error_report;
+    $global_test_report->{errors}->{error_reports}->{$non_success_count} = $error_report;
 }
 
 
@@ -15355,9 +15355,9 @@ sub _report_error_add
 	print Carp::cluck(@_);
     }
 
-    my $error_count = sprintf("%03s", $self->{error_count});
+    my $non_success_count = sprintf("%03s", $self->{non_success_count});
 
-    my $report_error_directory_suffix = "$error_count-" . Heterarch::Test::Library::sentence_summarize($error_report->{description}, 80);
+    my $report_error_directory_suffix = "$non_success_count-" . Heterarch::Test::Library::sentence_summarize($error_report->{description}, 80);
 
     my $error_directory = "$global_config->{reporting_directory}";
 
@@ -15877,14 +15877,14 @@ sub report_error_add
 
     my $package_name = $global_test_report->{description}->{package}->{name};
 
-    my $error_count = $self->{error_count};
+    my $non_success_count = $self->{non_success_count};
 
     my $label = Heterarch::Test::Reporting::outcome_label($arguments);
-    print $fd_output "*** $label $error_count: $error ($description, package $package_name, $module_name, non_success_count $global_error_count)\n";
+    print $fd_output "*** $label $non_success_count: $error ($description, package $package_name, $module_name, non_success_count $global_non_success_count)\n";
 
     my $context_path = $arguments->{context_path};
 
-    print $fd_output "*** $label $error_count: $context_path\n";
+    print $fd_output "*** $label $non_success_count: $context_path\n";
 
     _error_report_differences($fd_output, $error_report);
 
@@ -16106,7 +16106,7 @@ sub report_error_add
 
     my $arguments = shift;
 
-    $self->{error_count}++;
+    $self->{non_success_count}++;
     $self->{failure_count}++ if ($arguments->{outcome} // '') eq 'failed';
 
     if ($self->{result_recorder} && !$arguments->{junit_assertion_failure})
@@ -16359,10 +16359,10 @@ sub report_error_add
 
     my $package_name = $global_test_report->{description}->{package}->{name};
 
-    my $error_count = $self->{error_count};
+    my $non_success_count = $self->{non_success_count};
 
     my $label = Heterarch::Test::Reporting::outcome_label($arguments);
-    my $message = "$label $error_count: $error ($description, package $package_name, $module_name, non_success_count $global_error_count)";
+    my $message = "$label $non_success_count: $error ($description, package $package_name, $module_name, non_success_count $global_non_success_count)";
 
     $self->message("message_error", { message => $message, }, );
     $self->_report_test_counts();
@@ -17109,7 +17109,7 @@ sub harness_command_derive
 
     if (@$option_parameters)
     {
-        die "$0: cannot apply parameter overrides to a module with loader errors\n" if $global_error_count;
+        die "$0: cannot apply parameter overrides to a module with loader errors\n" if $global_non_success_count;
         my $record = apply_invocation_parameters($test_library->{test_modules}, $option_parameters,
             0, $global_config->{tests_directory}, $option_module_paths->[0]);
         Neurospaces::Tester::Processing::write_index("$global_config->{reporting_directory}/parameter-overrides.json", $record);

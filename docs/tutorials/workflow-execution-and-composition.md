@@ -44,6 +44,41 @@ def build_all(argv):
     execute_command_array(commands, {'role': global_roles['laptop']})
 
 
+def build_equivalence(argv):
+    commands = [
+        'mkdir -p artifacts',
+        'cd artifacts',
+        "printf '%s\\n' \"O'Brien\" '' '$HOME' '*.txt' > arguments.txt",
+        'cat arguments.txt | tr a-z A-Z > upper.txt',
+        'printf "%s" "$(printf computed)" > substitution.txt',
+        'printf "%s" diagnostic >&2',
+    ]
+    execute_command_array(commands, {'role': global_roles['laptop']})
+
+
+def build_failure(argv):
+    # Native system execution can launch a simple command directly. Explicitly
+    # invoke Bash for its exit builtin, so both execution modes return 7.
+    execute_command_array(['printf before > before.txt', "bash -c 'exit 7'", 'touch after.txt'],
+                          {'role': global_roles['laptop'], 'propagate_exit_code': True})
+
+
+def build_equivalence_help(command, argv):
+    return 'Produce literal argument and transformation artifacts.'
+
+
+def build_equivalence_completor(command, argv, analysis):
+    return {}
+
+
+def build_failure_help(command, argv):
+    return 'Stop after a deliberately failing shell operation.'
+
+
+def build_failure_completor(command, argv, analysis):
+    return {}
+
+
 def build_all_help(command, argv):
     return 'Prepare and inspect the output in the local role.'
 
@@ -84,12 +119,13 @@ Try `workflow Command::Buildroot --help-builtin-package`, `workflow Command::Lin
 
 ## Export and replay a procedure
 
-After the preceding exercise, the `build all` operation schedules a sequence
-of local shell commands. Export that sequence to an explicit filename and
-inspect it before replay. The following optional example uses a separate
-working directory so the native execution's artifact cannot satisfy the
-replay check accidentally.
+After the preceding exercise, export and replay the same local procedure in
+separate directories. The native engine emits command diagnostics which are
+not application stdout/stderr; compare the application artifacts, exact
+failure status and failure boundary instead. The direct expected values
+prevent two identically incorrect implementations from passing.
 
+<!-- workflow: id=export-replay tags=tutorial,local,ci:smoke,ci:regression -->
 ```bash
 wv-compose-workflow build all --export-sh=procedure.sh
 bash -n procedure.sh
@@ -101,7 +137,31 @@ mkdir replay
     ../procedure.sh --verbose
     test "$(cat output/status)" = ready
 )
+cmp output/status replay/output/status
+
+# A second workflow checks quoting, substitutions, pipelines and cwd state.
+wv-compose-workflow build equivalence --export-sh=equivalence.sh
+wv-compose-workflow build equivalence
+mkdir replay/equivalence
+(cd replay/equivalence && ../../equivalence.sh)
+diff -r artifacts replay/equivalence/artifacts
+printf '%s\n' "O'Brien" '' '$HOME' '*.txt' > expected-arguments.txt
+cmp expected-arguments.txt artifacts/arguments.txt
+test "$(cat artifacts/substitution.txt)" = computed
+
+# Verify exact exit propagation and the absence of post-failure side effects.
+wv-compose-workflow build failure --export-sh=failure.sh
+native_status=0
+wv-compose-workflow build failure || native_status=$?
+mkdir replay/failure
+replay_status=0
+(cd replay/failure && ../../failure.sh) || replay_status=$?
+test "$native_status" -eq 7
+test "$replay_status" -eq 7
+cmp before.txt replay/failure/before.txt
+test ! -e after.txt && test ! -e replay/failure/after.txt
 ```
+<!-- workflow: end -->
 
 The generated script does not need the Python plugin or `workflow` at replay
 time for this example. More complex workflows can retain external file, tool

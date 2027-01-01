@@ -7,6 +7,7 @@ These pages are for engineers who have completed the [first examples](../../READ
 | [Native knowledge authoring](knowledge-authoring.md) | Templates, previews, validation, independent requirements, review and evidence | Generate a procedure and specification from an empty directory |
 | [`workflow` extension programming](workflow-extension-programming.md) | Python, Perl, shell, arguments, help, completion | Implement a parameterized operation |
 | [`workflow` execution and composition](workflow-execution-and-composition.md) | Roles, scheduling, exports, reusable packages, outcome-dependent execution | Inspect and execute a role-based procedure |
+| [Portable spring–mass replay](spring-mass-export.md) | Single-role export, native/replay comparison, independent evidence | Review a portable scientific calculation |
 | [`vigilia` specification development](vigilia-specification-development.md) | Exact, regex, interactive and artifact checks, tags, reports, manual generation | Define, publish and verify product behavior |
 | [Executable technical documentation](../document-workflows.md) | Named and tagged procedures in Markdown | Select, extract and execute documentation |
 | [AI-assisted engineering](ai-assisted-engineering.md) | Drafting, knowledge queries and review | Verify a proposed change without an AI account |
