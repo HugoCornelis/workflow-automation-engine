@@ -58,6 +58,27 @@ The profile names are mappings maintained by `run_harness.sh`, not built-in
 constraints on the specification format. `--tags` can also be used for
 `manual`, `tutorial`, `security`, subsystem names, or other classifications.
 
+## Keep temporary directories outside evidence
+
+Native execution, publication and sweep commands deliberately refuse to write
+inside retained evidence, including beneath ancestor directories with native
+report marker files. Copying `run.json`, `results.jsonl` or a manifest directly
+into `/tmp` can make unrelated temporary workspaces look like descendants of
+an evidence directory. Keep diagnostic copies in a dedicated directory, e.g.:
+
+```sh
+export_dir=$(mktemp -d "$HOME/vigilia-diagnostics.XXXXXXXX")
+cp -a "$evidence/run_harness.sh.log" "$evidence/report" "$export_dir/"
+```
+
+If a diagnostic unexpectedly identifies `/tmp` as protected evidence, inspect
+marker files at that level and relocate only confirmed loose diagnostic copies
+(or relocate the complete evidence directory as a unit). Do not remove
+unidentified files, modify a sealed report, or bypass the protection checks.
+Alternatively, use an existing unprotected directory as `TMPDIR` for the
+local test run. The report quality gate distinguishes non-success counts,
+assertion failures and execution errors; historical reports remain readable.
+
 ## Tag hierarchy and documentation
 
 Use the YAML array spelling `tags`, including for individual command tests:
