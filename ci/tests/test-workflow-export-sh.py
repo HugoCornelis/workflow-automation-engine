@@ -2,6 +2,7 @@
 """Focused tests of the exact native Perl shell exporter, without engine setup."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -54,6 +55,78 @@ def replay(script, directory, *args, env=None):
 
 
 class ExportShellTests(unittest.TestCase):
+    def test_scheduler_uses_batch_export_without_native_execution(self):
+        # Exercise the actual dispatch boundary as well as the renderer. The
+        # old per-command writer must not be needed to publish a schedule.
+        source = (ROOT / 'bin/workflow').read_text(encoding='utf-8')
+        dispatcher = re.search(r'^sub execute_all_scheduled_commands\n\{.*?^\}',
+                               source, re.M | re.S).group()
+        code = ('package Engine; use strict; use warnings;\n'
+                'our ($global_execution_context, $global_technical_project_configuration, '
+                '$global_program_name);\n' + exporter_source() + dispatcher + r'''
+use JSON::PP;
+sub execute_scheduled_command { die "native execution during export\n"; }
+local $/;
+my $request = decode_json(<STDIN>);
+$global_execution_context = {
+    options => {option_export_sh => $request->{filename}},
+    variables => {global_execute_scheduled_commands => 1},
+};
+$global_technical_project_configuration = {export_sh_variables => []};
+$global_program_name = 'workflow';
+my $schedule = [map { {export_sh_plan => $_} } @{$request->{records}}];
+my $results = execute_all_scheduled_commands($schedule, $request->{roles});
+my $published = $global_execution_context->{variables}{'Engine::global_exported_sh_filename'};
+my $second = eval { execute_all_scheduled_commands($schedule, $request->{roles}); 1 };
+my $refusal = $@;
+print encode_json({results => $results, schedule => $schedule, published => $published,
+                   second => $second, refusal => $refusal});
+''')
+        records = [record('mkdir -p output'), record("printf '%s' ready > output/status")]
+        roles = {'local': {'name': 'local', 'number': 1}}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = base / 'export.sh'
+            request = dict(filename=str(target), records=records, roles=roles)
+            result = subprocess.run(['perl', '-e', code], input=json.dumps(request),
+                                    cwd=tmp, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(result.stdout)
+            self.assertEqual(data['published'], str(target))
+            self.assertEqual(len(data['results']), 2)
+            self.assertEqual([r['exit_status'] for r in data['results']], [0, 0])
+            self.assertEqual([r['operation_result'] for r in data['schedule']], data['results'])
+            self.assertIsNone(data['second'])
+            self.assertIn('multiple schedule batches are unsupported', data['refusal'])
+            self.assertFalse((base / 'output').exists())
+            self.assertEqual(target.read_text(), render(records, roles=roles))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+            replayed = subprocess.run(['bash', str(target)], cwd=tmp,
+                                      capture_output=True, text=True, timeout=30)
+            self.assertEqual(replayed.returncode, 0, replayed.stderr)
+            self.assertEqual((base / 'output/status').read_text(), 'ready')
+
+    def test_sensitive_names_require_runtime_values(self):
+        for name in ('PASSWORD', 'DB_PASSWD', 'CLIENT_SECRET', 'ACCESS_TOKEN',
+                     'SERVICE_CREDENTIAL', 'SSH_PRIVATE_KEY', 'APP_API_KEY'):
+            with self.subTest(name=name):
+                value = 'fixture-sensitive-value'
+                result = invoke([record('printf \'%s\' "${' + name + '}"')],
+                                variables=[{name: value}])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = json.loads(result.stdout)
+                self.assertNotIn(value, data['script'])
+                self.assertEqual(data['manifest']['parameters'],
+                                 [{'name': name, 'required_environment': 1}])
+                env = dict(os.environ)
+                env.pop(name, None)
+                with tempfile.TemporaryDirectory() as tmp:
+                    missing = replay(data['script'], tmp, env=env)
+                    self.assertNotEqual(missing.returncode, 0)
+                    supplied = replay(data['script'], tmp, env=dict(env, **{name: 'runtime'}))
+                    self.assertEqual(supplied.returncode, 0, supplied.stderr)
+                    self.assertEqual(supplied.stdout, 'runtime')
+
     def test_dry_run_never_evaluates_shell_source(self):
         operations = ["printf x > redirected", "printf x; touch after_semicolon",
                       "true && touch after_and", "printf x | tee piped",
